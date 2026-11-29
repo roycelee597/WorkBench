@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .models import AliveState, Demo, Kill, Player, Round, Shot
+from .module_control import check_cancelled
 
 _CS2_HEADER = b"PBDEMS2\x00"
 _TICK_RATE = 64.0
@@ -245,6 +246,7 @@ def _make_rounds(
 
 def recorded_crosshairs(path: Path, targets: Iterable[tuple[str, int]]) -> set[tuple[str, int]]:
     """一次读取多个玩家和片段起点，返回有录像准星设置的玩家与 tick。"""
+    check_cancelled()
     requested = {(player, tick) for player, tick in targets if _steam_id(player) == player}
     if not requested:
         return set()
@@ -267,6 +269,7 @@ def recorded_crosshairs(path: Path, targets: Iterable[tuple[str, int]]) -> set[t
             raise
         return set()
 
+    check_cancelled()
     available = set()
     for row in rows:
         player_id = _steam_id(row.get("steamid"))
@@ -285,6 +288,7 @@ def has_recorded_crosshair(path: Path, player_id: str, tick: int) -> bool:
 
 
 def parse_demo(path: Path) -> Demo:
+    check_cancelled()
     try:
         with path.open("rb") as source:
             header = source.read(16)
@@ -302,6 +306,7 @@ def parse_demo(path: Path) -> Demo:
             player=["team_num", "entity_id"],
             other=["is_warmup_period", "total_rounds_played"],
         )
+        check_cancelled()
         events = {kind: frame.to_dict("records") for kind, frame in raw_events}
         bounds = _round_bounds(events)
         if not bounds:
@@ -315,6 +320,7 @@ def parse_demo(path: Path) -> Demo:
             ["team_num", "is_alive", "entity_id", "is_connected"],
             ticks=sorted(sample_ticks),
         ).to_dict("records")
+        check_cancelled()
         info_rows = parser.parse_player_info().to_dict("records")
     except DemoParseError:
         raise
@@ -324,6 +330,7 @@ def parse_demo(path: Path) -> Demo:
             raise
         raise DemoParseError("解析 CS2 录像失败，文件可能损坏或版本不受支持。") from None
 
+    check_cancelled()
     return Demo(
         tick_rate=_TICK_RATE,
         players=_players(info_rows, tick_rows),

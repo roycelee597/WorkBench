@@ -82,6 +82,7 @@ def plan_batch(
     *,
     victim_before: float,
     victim_after: float,
+    victim_compilation: bool = True,
 ) -> tuple[BatchClip, ...]:
     rate = demo.tick_rate
     if not isfinite(rate) or rate <= 0:
@@ -131,6 +132,8 @@ def plan_batch(
                 player_id,
             )
         )
+        if not victim_compilation:
+            continue
         kills = [
             (index, kill)
             for index, kill in enumerate(_enemy_kills(round_, player_id))

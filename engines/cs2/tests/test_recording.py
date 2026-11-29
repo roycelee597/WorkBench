@@ -274,7 +274,7 @@ def test_cross_volume_publication_has_no_partial_target(tmp_path, monkeypatch):
         temporary.write_bytes(b"partial")
         raise OSError(errno.ENOSPC, "synthetic full drive")
 
-    monkeypatch.setattr(recording.shutil, "copyfile", fail)
+    monkeypatch.setattr(recording, "copy_file", fail)
     with pytest.raises(OSError, match="full drive"):
         recording._publish_video(source, target)
     assert not list(output.iterdir())

@@ -3,14 +3,24 @@ import errno
 import json
 import sys
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .batch_plan import format_highlights, number_highlights, plan_batch, select_highlights
+from .disk_space import recording_space_requirements, report_recording_space
 from .gameinfo import GameInfoError, run_gameinfo_watchdog
 from .models import Demo
+from .module_control import check_cancelled, module_cancellation
+from .module_tasks import (
+    ModuleBatch,
+    ModuleTask,
+    ModuleTool,
+    read_batch_file,
+    read_module_task,
+    validate_tool,
+)
 from .parser import DemoParseError, parse_demo
 from .record_task import (
     WORK_SUBDIR,
@@ -19,7 +29,7 @@ from .record_task import (
     read_record_task,
     validate_record_path,
 )
-from .recording import record_segment, recover_recording
+from .recording import _demo_size, _staging_root, record_segment, recover_recording
 from .rules import HIGHLIGHT_TYPES, Rules, parse_rules
 from .scoring import score_demo
 
@@ -47,7 +57,7 @@ def task_path_field(task: dict, key: str, directory: Path) -> Path:
     return directory / value
 
 
-def read_task(path: Path) -> InspectTask | RecordTask:
+def read_task(path: Path) -> InspectTask | RecordTask | ModuleBatch:
     try:
         path = validate_record_path(path)
         task = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -57,10 +67,17 @@ def read_task(path: Path) -> InspectTask | RecordTask:
     try:
         if not isinstance(task, dict) or type(task.get("schema_version")) is not int:
             raise ValueError("任务必须包含整数 schema_version。")
-        if task["schema_version"] != 1 or task.get("mode") not in ("inspect", "record"):
-            raise ValueError("当前引擎支持 schema_version 为 1 的 inspect 和 record 任务。")
+        if task["schema_version"] != 1 or task.get("mode") not in (
+            "inspect",
+            "record",
+            "preflight",
+            "record-batch",
+        ):
+            raise ValueError("当前引擎支持 schema_version 为 1 的解析、预检和录制任务。")
         if task["mode"] == "record":
             return read_record_task(task, path.parent)
+        if task["mode"] in ("preflight", "record-batch"):
+            return read_batch_file(task, path.parent)
 
         demo_path = task_path_field(task, "demo_path", path.parent)
         if demo_path.suffix.lower() != ".dem":
@@ -146,27 +163,33 @@ def _parse_demo(path: Path) -> Demo:
         raise InspectError("DEMO_PARSE_FAILED", str(error)) from None
 
 
-def inspect_demo(task: InspectTask) -> None:
-    progress("parse", 0, "正在解析 demo。")
+def inspect_demo(
+    task: InspectTask,
+    *,
+    persist: bool = True,
+    report: Callable[[str, int, str], None] = progress,
+) -> None:
+    report("parse", 0, "正在解析 demo。")
     demo = _parse_demo(task.demo_path)
-    progress("parse", 1, "demo 解析完成。")
+    report("parse", 1, "demo 解析完成。")
 
     players = [asdict(player) for player in demo.players]
     highlights = []
     if task.player_id is not None:
         if not any(player.steamid64 == task.player_id for player in demo.players):
             raise InspectError("PLAYER_NOT_FOUND", "demo 里没有找到所选玩家。")
-        progress("score", 0, "正在计算高光。")
+        report("score", 0, "正在计算高光。")
         highlights = number_highlights(
             score_demo(
                 demo, task.player_id, task.highlights, task.rules, victim_pov=task.victim_pov
             )
         )
     result = {"players": players, "highlights": highlights}
-    write_result(task.work_dir / "parsed.json", asdict(demo))
-    write_result(task.work_dir / "highlights.json", result)
+    if persist:
+        write_result(task.work_dir / "parsed.json", asdict(demo))
+        write_result(task.work_dir / "highlights.json", result)
     if task.player_id is not None:
-        progress("score", 1, "高光计算完成。")
+        report("score", 1, "高光计算完成。")
     emit("result", inspect=result)
 
 
@@ -218,6 +241,112 @@ def _batch_player(demo: Demo, value: str) -> str:
     if not matches:
         raise InspectError("PLAYER_NOT_FOUND", "demo 里没有找到指定玩家。")
     return matches[0]
+
+
+def _module_progress(stage: str, current: int, total: int, message: str) -> None:
+    emit("progress", stage=stage, done=current, total=total, current=message, message=message)
+
+
+def _module_batch_result(result: dict) -> None:
+    summary = result.get("summary", str(Path(result["output_dir"]) / "batch-results.json"))
+    emit("result", batch={**result, "summary": summary})
+
+
+def _module_batch(task: ModuleBatch) -> int:
+    from .batch import record_batch, recordable_clip
+
+    _module_progress("parse", 0, 1, "正在解析 demo 并计算高光。")
+    demo = _parse_demo(task.demo_path)
+    if not any(player.steamid64 == task.player_id for player in demo.players):
+        raise InspectError("PLAYER_NOT_FOUND", "demo 里没有找到所选玩家。")
+    highlights = number_highlights(
+        score_demo(demo, task.player_id, HIGHLIGHT_TYPES, Rules(), victim_pov=False)
+    )
+    clips = plan_batch(
+        demo,
+        task.player_id,
+        select_highlights(highlights, ",".join(map(str, task.selected_ids)), False),
+        victim_before=3,
+        victim_after=task.victim_after,
+        victim_compilation=task.victim_compilation,
+    )
+    _module_progress("parse", 1, 1, "高光准备完成。")
+    check_cancelled()
+    for tool, path in (
+        ("cs2", task.cs2_path),
+        ("hlae", task.hlae_path),
+        ("ffmpeg", task.ffmpeg_path),
+    ):
+        validate_tool(ModuleTool(tool, path))
+
+    template = RecordTask(
+        demo_path=task.demo_path,
+        work_dir=_staging_root(task.work_dir),
+        output_dir=task.output_dir,
+        cs2_path=task.cs2_path,
+        hlae_path=task.hlae_path,
+        ffmpeg_path=task.ffmpeg_path,
+        player_id=task.player_id,
+        segment=clips[0].segment,
+        method="auto",
+        aspect=task.aspect,
+        xray=task.xray,
+        keep_raw=task.keep_raw,
+    )
+    if task.operation == "preflight":
+        volumes = report_recording_space(
+            recording_space_requirements(
+                validate_record_path(template.output_dir / template.demo_path.stem),
+                template.work_dir,
+                (clip.segment.duration_s for clip in clips if recordable_clip(clip)),
+                capture_size=template.capture_size,
+                demo_bytes=_demo_size(template.demo_path),
+                keep_raw=template.keep_raw,
+            )
+        )
+        emit(
+            "result",
+            preflight={
+                "volumes": volumes,
+                "sufficient": not any(item["missingBytes"] for item in volumes),
+            },
+        )
+        return 0
+
+    result = record_batch(
+        template,
+        clips,
+        _worker_command(),
+        _module_progress,
+        lambda message: emit("warning", code="RECORD_NOTICE", message=message),
+        victim_compilation=task.victim_compilation,
+        on_cancel=_module_batch_result,
+    )
+    _module_batch_result(result)
+    if error := result.get("error"):
+        emit("error", **error)
+        return 1
+    if "player" not in result["compilations"]:
+        emit("error", code="BATCH_FAILED", message="没有可用的玩家合集成品。")
+        return 1
+    return 0
+
+
+def run_module_task(task: ModuleTask) -> int:
+    check_cancelled()
+    if isinstance(task, ModuleBatch):
+        return _module_batch(task)
+    if isinstance(task, ModuleTool):
+        emit("result", tool=validate_tool(task))
+    else:
+        inspect_demo(
+            InspectTask(
+                task.demo_path, Path.cwd(), task.player_id, HIGHLIGHT_TYPES, Rules(), False
+            ),
+            persist=False,
+            report=lambda stage, done, message: _module_progress(stage, done, 1, message),
+        )
+    return 0
 
 
 def run_batch_command(args: argparse.Namespace) -> int:
@@ -339,8 +468,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     watchdog.add_argument("--gameinfo", required=True, type=Path)
     watchdog.add_argument("--state-dir", required=True, type=Path)
     watchdog.add_argument("--job-name")
-    args = parser.parse_args(argv)
-    if args.command == "gameinfo-watchdog":
+    arguments = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(arguments) if arguments else None
+    if args is not None and args.command == "gameinfo-watchdog":
         try:
             return run_gameinfo_watchdog(
                 validate_record_path(args.gameinfo),
@@ -350,6 +480,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (RecordError, OSError, RuntimeError):
             return 1
     try:
+        if args is None:
+            task, cancel_file = read_module_task(sys.stdin.buffer)
+            with module_cancellation(cancel_file):
+                return run_module_task(task)
         if args.command == "recover-gameinfo":
             handled = recover_recording(args.cs2_path, accept_current=args.accept_current)
             emit("result", recovery={"restored": handled})
@@ -357,7 +491,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_batch_command(args)
         else:
             task = read_task(args.task)
-            if isinstance(task, RecordTask):
+            if isinstance(task, (RecordTask, ModuleBatch)):
                 output = (
                     validate_record_path(args.output_dir) if args.output_dir else task.output_dir
                 )
@@ -371,6 +505,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     xray=task.xray if args.xray is None else args.xray,
                     keep_raw=task.keep_raw if args.keep_raw is None else args.keep_raw,
                 )
+                if isinstance(task, ModuleBatch):
+                    return run_module_task(task)
                 run_recording(task)
             else:
                 if any(
