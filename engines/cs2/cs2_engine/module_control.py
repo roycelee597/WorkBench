@@ -23,6 +23,10 @@ def check_cancelled() -> None:
         raise KeyboardInterrupt
 
 
+def native_host_task() -> bool:
+    return _cancel_file.get() is not None
+
+
 def copy_file(source: Path, target: Path) -> None:
     if _cancel_file.get() is None:
         shutil.copyfile(source, target)

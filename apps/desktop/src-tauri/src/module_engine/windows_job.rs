@@ -16,7 +16,7 @@ use windows_sys::Win32::{
     Security::SECURITY_ATTRIBUTES,
     System::{
         JobObjects::{
-            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
             SetInformationJobObject, TerminateJobObject,
         },
@@ -120,6 +120,12 @@ pub struct Process {
     pub stderr: Option<File>,
 }
 
+#[derive(Default)]
+pub struct LaunchOptions {
+    pub capture_stderr: bool,
+    pub allow_recovery_breakaway: bool,
+}
+
 fn environment(extra: &[(&str, OsString)]) -> Vec<u16> {
     // 只传系统目录。宿主凭据和开发环境变量不会继承。
     let mut block = Vec::new();
@@ -169,7 +175,7 @@ pub fn launch(
     directory: &Path,
     arguments: &[OsString],
     extra_env: &[(&str, OsString)],
-    capture_stderr: bool,
+    options: LaunchOptions,
 ) -> io::Result<Process> {
     let app = wide(executable.as_os_str());
     let mut argv = Vec::new();
@@ -183,7 +189,7 @@ pub fn launch(
     let env = environment(extra_env);
     let (in_child, in_parent) = pipe()?;
     let (out_parent, out_child) = pipe()?;
-    let (err_parent, err_child) = if capture_stderr {
+    let (err_parent, err_child) = if options.capture_stderr {
         let (read, write) = pipe()?;
         (Some(read), write)
     } else {
@@ -213,6 +219,10 @@ pub fn launch(
         let job = OwnedHandle::from_raw_handle(job);
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if options.allow_recovery_breakaway {
+            // 仅通过显式创建标志启动的 CS2 恢复看护进程能离开宿主 Job。
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        }
         last_error_if(SetInformationJobObject(
             job.as_raw_handle(),
             JobObjectExtendedLimitInformation,
@@ -287,14 +297,22 @@ mod tests {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
 
     #[test]
-    fn cancel_stops_root_and_descendant() {
+    fn cancel_stops_recording_descendants_and_leaves_recovery_to_finish() {
         let fixture = tempfile::tempdir().unwrap();
         let source = fixture.path().join("fixture.rs");
         let executable = fixture.path().join("fixture.exe");
         std::fs::write(&source, r#"
-use std::{io::{self, BufRead, Write}, process::Command, time::Duration};
+use std::{io::{self, BufRead, Read, Write}, os::windows::process::CommandExt,
+          process::{Command, Stdio}, time::Duration};
 fn main() {
-    if std::env::args().nth(1).as_deref() != Some("descendant") {
+    let mode = std::env::args().nth(1);
+    if mode.as_deref() == Some("recovery") {
+        io::stdin().read_to_end(&mut Vec::new()).unwrap();
+        std::fs::write("restoring", b"synthetic recovery complete").unwrap();
+        std::fs::rename("restoring", "restored").unwrap();
+        return;
+    }
+    let _recovery = if mode.as_deref() != Some("descendant") {
         assert_eq!(std::env::args().nth(1).as_deref(), Some("传入 \"quoted\" path\\"));
         assert_eq!(
             std::fs::canonicalize(std::env::var_os("TEMP").unwrap()).unwrap(),
@@ -304,10 +322,14 @@ fn main() {
         eprintln!("stderr fixture");
         let mut input = String::new();
         io::stdin().lock().read_line(&mut input).unwrap();
+        let recovery = Command::new(std::env::current_exe().unwrap()).arg("recovery")
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(0x01000000).spawn().unwrap();
         let child = Command::new(std::env::current_exe().unwrap()).arg("descendant").spawn().unwrap();
         println!("{}", child.id());
         io::stdout().flush().unwrap();
-    }
+        Some(recovery)
+    } else { None };
     std::thread::sleep(Duration::from_secs(60));
 }
 "#).unwrap();
@@ -331,7 +353,10 @@ fn main() {
             fixture.path(),
             &["传入 \"quoted\" path\\".into()],
             &[("TEMP", fixture.path().as_os_str().to_owned())],
-            true,
+            LaunchOptions {
+                capture_stderr: true,
+                allow_recovery_breakaway: true,
+            },
         )
         .unwrap();
         stdin.write_all(b"{}\n").unwrap();
@@ -349,6 +374,8 @@ fn main() {
         });
         let line = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         let pid = line.trim().parse().unwrap();
+        let recovery_log = fixture.path().join("restored");
+        assert!(!recovery_log.exists());
         unsafe {
             let child = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
             assert!(!child.is_null());
@@ -363,5 +390,13 @@ fn main() {
                 WAIT_OBJECT_0
             );
         }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !recovery_log.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            std::fs::read(recovery_log).unwrap(),
+            b"synthetic recovery complete"
+        );
     }
 }

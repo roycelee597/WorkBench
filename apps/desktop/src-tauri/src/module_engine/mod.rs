@@ -863,7 +863,10 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                         &module.data_dir,
                         run.as_ref().map_or(&[], |run| run.arguments.as_slice()),
                         &environment,
-                        run.is_some(),
+                        windows_job::LaunchOptions {
+                            capture_stderr: run.is_some(),
+                            allow_recovery_breakaway: is_cs2,
+                        },
                     )
                     .map_err(|_| {
                         EngineError::new(
@@ -1118,8 +1121,14 @@ fn main() {
         for (behavior, code) in [("graceful", 0), ("ignore", 1)] {
             let control = RunControl::new(fixture.path(), None).unwrap();
             let args = [behavior.into(), control.cancel_file().into_os_string()];
-            let process =
-                windows_job::launch(&executable, fixture.path(), &args, &[], false).unwrap();
+            let process = windows_job::launch(
+                &executable,
+                fixture.path(),
+                &args,
+                &[],
+                windows_job::LaunchOptions::default(),
+            )
+            .unwrap();
             let (exit, timed_out) = wait_for_engine(
                 &process.process,
                 &process.job,

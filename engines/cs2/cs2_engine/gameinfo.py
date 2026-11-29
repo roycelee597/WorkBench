@@ -18,6 +18,7 @@ from types import TracebackType
 from typing import BinaryIO
 from uuid import uuid4
 
+from .module_control import native_host_task
 from .native_capture import cleanup_native_outputs
 from .windows_job import WindowsJob
 
@@ -415,6 +416,10 @@ class GameInfoProtection:
             argv.extend(("--job-name", self._job_name))
         # 单文件版守护进程需要独立的解包目录，才能在录制引擎退出后继续恢复。
         env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        if os.name == "nt" and native_host_task():
+            # 宿主崩溃时会关闭外层 Job。看护进程继续通过管道检测引擎退出并恢复。
+            flags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
         try:
             worker = subprocess.Popen(
                 argv,
@@ -422,7 +427,7 @@ class GameInfoProtection:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 close_fds=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                creationflags=flags,
                 start_new_session=os.name != "nt",
                 env=env,
             )

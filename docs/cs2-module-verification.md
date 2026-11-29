@@ -23,6 +23,8 @@ pnpm --filter desktop tauri dev --config $cs2CheckConfig
 4. 点击「安装官方 CS2 模块」，核对确认框的「完全信任」提示和引擎摘要。确认后，CS2 入口恢复，并显示初始设置。撤销「启动和管理本地引擎」或「通过文件选择框取得路径授权」后，相关调用应得到 `PERMISSION_DENIED` 提示。
 5. 合成测试已覆盖编号选择、空间不足、录制互斥、取消和保留已发布成品。工作目录沿用录制引擎的 ASCII 路径要求。如果成品目录带中文，仍可保存视频，请另选一个英文工作目录。
 
+主程序强制退出时，Windows Job 负责结束录制和编码。独立的配置恢复看护进程通过管道检测引擎退出，继续处理相应的 `gameinfo.gi` 恢复记录。
+
 ## iframe 安全边界
 
 在上述隔离开发窗口打开 CS2 模块。在 WebView2 开发者工具的 **Console** 中，从执行上下文下拉列表选择 `wbpkg.localhost` 的 CS2 iframe。检查 `window.top !== window` 为 `true`、`window.origin` 为 `"null"`，并检查读取 `parent.document` 抛出 `SecurityError`。当前 Windows WebView2 可能会注入 `window.__TAURI_INTERNALS__` 和 `window.ipc`，所以应当验证只读调用能否到达宿主。
