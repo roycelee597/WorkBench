@@ -49,7 +49,7 @@ pnpm dev
 pnpm --filter desktop tauri dev
 ```
 
-首次启动会生成官方金融模块、下载 Rust 依赖并编译。成功后应打开标题为 **WorkBench** 的窗口，默认进入综合工作台的“今天”页签。
+首次启动会生成官方金融和 CS2 模块、下载 Rust 依赖并编译。成功后应打开标题为 **WorkBench** 的窗口，默认进入综合工作台的“今天”页签。
 开发服务器使用 `http://localhost:1420`。关闭窗口会隐藏到托盘；结束开发时可从托盘菜单退出，再在终端按 `Ctrl+C`。
 
 ## 开发命令
@@ -58,13 +58,13 @@ pnpm --filter desktop tauri dev
 | ----------------------------------------------- | -------------------------------------------- |
 | `pnpm dev`                                      | 启动 Tauri 桌面开发模式                      |
 | `pnpm build`                                    | 构建桌面应用及默认安装包                     |
-| `pnpm finance:package`                          | 生成内附的官方金融模块包                     |
+| `pnpm official:package`                         | 生成内附的官方金融和 CS2 模块包              |
 | `pnpm lint`                                     | 检查 ESLint 规则，禁止显式 `any`             |
 | `pnpm typecheck`                                | 检查桌面端和所有工作区的严格 TypeScript 类型 |
 | `pnpm test`                                     | 运行 Vitest                                  |
 | `pnpm format`                                   | 格式化代码与新增文档，统一 LF 换行           |
 | `pnpm --filter desktop build`                   | 仅构建桌面端前端资源                         |
-| `pnpm --filter desktop tauri build --no-bundle` | 编译桌面程序，先运行 `pnpm finance:package`  |
+| `pnpm --filter desktop tauri build --no-bundle` | 编译桌面程序，先运行 `pnpm official:package` |
 
 `pnpm test` 包含数据仓库、回收站、重复日程、Markdown 往返、数据接口和自动保存测试。
 新增逻辑必须同时添加 Vitest 单元测试。现有 `ARCHITECTURE.md`、`AGENTS.md` 和 `.gitignore` 不由格式化命令改写。
@@ -76,7 +76,7 @@ pnpm install --frozen-lockfile
 pnpm lint
 pnpm typecheck
 pnpm test
-pnpm finance:package
+pnpm official:package
 pnpm --filter desktop tauri build --no-bundle
 pnpm --filter desktop tauri dev
 ```
@@ -86,7 +86,8 @@ pnpm --filter desktop tauri dev
 3. 按 [日程手动验证步骤](docs/calendar-verification.md) 检查三种视图、编辑／拖动／缩放、重复范围、默认提醒及日程恢复。该文档包含 FullCalendar 的选型与 MIT 许可证说明。
 4. 按 [提醒与托盘验证步骤](docs/reminders-verification.md) 检查四个分组、真实到点通知条、贪睡、错过补发与自启。
 5. 按 [今天页与快速新建验证](docs/today-verification.md) 检查跨午夜刷新、三类跳转、快捷键改键与快速保存。
-6. 从托盘菜单退出，再在终端按 `Ctrl+C`，确认开发进程退出。
+6. 按 [CS2 模块开发验收](docs/cs2-module-verification.md) 在隔离实例里检查工具路径、模块权限以及安装卸载。
+7. 从托盘菜单退出，再在终端按 `Ctrl+C`，确认开发进程退出。
 
 GitHub Actions 会在 `windows-latest` 上检查安装、lint、类型、测试和桌面编译。
 

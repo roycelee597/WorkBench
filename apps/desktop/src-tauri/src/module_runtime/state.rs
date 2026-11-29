@@ -1,12 +1,14 @@
 use super::{
     archive::{
-        StagedPackage, linked, module_file, ordinary_dir, stage_official_package, verify_engine,
+        StagedPackage, bundled_version, linked, module_file, ordinary_dir, stage_official_package,
+        verify_engine,
     },
     manifest::{CORE_ID, Credential, FINANCE_ID, Manifest, OFFICIAL_IDS, valid_id},
     official::{
         LegacyFinancePaths, OfficialModuleDescriptor, delete_legacy_finance_token, descriptor,
     },
 };
+use semver::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -70,6 +72,7 @@ struct PendingPackage {
     ticket: String,
     expires_at: Instant,
     staged: StagedPackage,
+    official_migration: Option<u8>,
 }
 
 #[derive(Default)]
@@ -151,7 +154,7 @@ fn ensure_dir(path: &Path) -> Result<(), String> {
     }
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>, String> {
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>, String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() && !linked(&metadata) && metadata.len() <= limit => {}
         Ok(_) => return Err("模块状态文件不是普通文件或大小超限".into()),
@@ -172,7 +175,7 @@ fn read_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>, 
         .map_err(|_| "模块状态不是有效 JSON".into())
 }
 
-fn write_json(path: &Path, value: &impl Serialize, limit: u64) -> Result<(), String> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize, limit: u64) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|_| "无法编码模块状态")?;
     if bytes.len() as u64 > limit {
         return Err(if limit == MAX_STORAGE {
@@ -359,7 +362,10 @@ impl ModuleStore {
         startup: bool,
         package_path: impl FnOnce() -> Result<PathBuf, String>,
     ) -> Result<Option<ModuleRecord>, String> {
-        if let Some(active) = self.active.get(official.id) {
+        let previous = self.active.get(official.id).cloned();
+        if let Some(active) = &previous
+            && (!startup || !official.upgrades)
+        {
             return Ok(Some(active.record()));
         }
         if self.pending.contains_key(official.id) {
@@ -370,39 +376,34 @@ impl ModuleStore {
             };
         }
         if startup
+            && previous.is_none()
             && read_json::<bool>(&self.uninstall_choice(official.id), MAX_RECORD)?.unwrap_or(false)
         {
             return Ok(None);
         }
         let result = (|| {
             let path = package_path()?;
-            let staged = stage_official_package(
-                &path,
-                &self.staging_dir(),
-                &self.host_version,
-                official.id,
-            )?;
-            if staged
-                .manifest
-                .engine
-                .as_ref()
-                .is_none_or(|engine| engine.concurrency != 1)
-                || ["engine", "finance"]
-                    .iter()
-                    .any(|p| !staged.manifest.permissions.iter().any(|grant| grant == p))
-            {
-                return Err("附带的官方模块缺少引擎声明或权限".into());
+            if let Some(active) = &previous {
+                let installed =
+                    Version::parse(&active.manifest.version).map_err(|_| "已安装的模块版本无效")?;
+                let offered = bundled_version(&path, &self.host_version, official.id)?;
+                if !offered.cmp_precedence(&installed).is_gt() {
+                    return Ok(active.record());
+                }
+                let staged = self.verified_official_package(official, &path)?;
+                if Version::parse(&staged.manifest.version)
+                    .is_ok_and(|version| version.cmp_precedence(&installed).is_gt())
+                {
+                    return self.publish_upgrade(staged, active);
+                }
+                return Err("附带的模块包在更新时发生变化".into());
             }
-            // 行情、系统凭据和业务库原位接管。完整验包后，原子发布记录是迁移提交点。
+            let staged = self.verified_official_package(official, &path)?;
             self.publish(staged, Some(official.migration))
         })();
         match result {
             Ok(record) => {
-                self.official_errors.remove(official.id);
-                // 发布已经完成。若删除标记失败，重启仍以已安装记录为准。
-                if let Err(error) = remove_file(&self.uninstall_choice(official.id)) {
-                    eprintln!("模块 {} 已安装，无法清理旧卸载标记：{error}", official.id);
-                }
+                self.finish_official_install(official.id);
                 Ok(Some(record))
             }
             Err(error) => {
@@ -411,6 +412,71 @@ impl ModuleStore {
                 Err(error)
             }
         }
+    }
+
+    fn verified_official_package(
+        &self,
+        official: &OfficialModuleDescriptor,
+        path: &Path,
+    ) -> Result<StagedPackage, String> {
+        let staged =
+            stage_official_package(path, &self.staging_dir(), &self.host_version, official.id)?;
+        if staged
+            .manifest
+            .engine
+            .as_ref()
+            .is_none_or(|engine| engine.concurrency != 1)
+            || official
+                .required_permissions
+                .iter()
+                .any(|permission| !staged.manifest.permissions.iter().any(|p| p == permission))
+        {
+            return Err("附带的官方模块缺少引擎声明或权限".into());
+        }
+        Ok(staged)
+    }
+
+    fn finish_official_install(&mut self, id: &str) {
+        self.official_errors.remove(id);
+        // 发布已经完成。若删除标记失败，重启仍以已安装记录为准。
+        if let Err(error) = remove_file(&self.uninstall_choice(id)) {
+            eprintln!("模块 {id} 已安装，无法清理旧卸载标记：{error}");
+        }
+    }
+
+    fn publish_upgrade(
+        &mut self,
+        staged: StagedPackage,
+        previous: &ActiveModule,
+    ) -> Result<ModuleRecord, String> {
+        let manifest = staged.manifest;
+        let directory = self.root.join(&manifest.id);
+        ordinary_dir(&directory)?;
+        let destination = directory.join(&manifest.version);
+        // 只清理上次未提交的新版本目录。数据、缓存和旧版本入口仍可用。
+        remove_dir(&destination)?;
+        fs::rename(staged.dir.path().join(&manifest.version), &destination)
+            .map_err(|_| "无法发布模块新版本")?;
+        let record = Installed {
+            grants: previous
+                .grants
+                .iter()
+                .filter(|grant| manifest.permissions.contains(grant))
+                .cloned()
+                .collect(),
+            manifest,
+            official_migration: previous.official_migration,
+        };
+        let module = ActiveModule::new(&self.root, record.clone())?;
+        // 记录原子替换后，重启使用新版本。私有数据目录继续原样使用。
+        write_json(&directory.join(RECORD), &record, MAX_RECORD)?;
+        let result = module.record();
+        let id = module.manifest.id.clone();
+        self.active.insert(id.clone(), module);
+        if let Err(error) = remove_dir(&previous.install_dir) {
+            eprintln!("模块 {id} 已更新，旧版本目录将在卸载时清理：{error}");
+        }
+        Ok(result)
     }
 
     pub fn active(&self, id: &str) -> Result<&ActiveModule, String> {
@@ -436,6 +502,23 @@ impl ModuleStore {
     }
 
     pub fn preview(&mut self, staged: StagedPackage) -> Result<Preview, String> {
+        self.store_preview(staged, None)
+    }
+
+    pub(super) fn preview_official(
+        &mut self,
+        official: &OfficialModuleDescriptor,
+        path: &Path,
+    ) -> Result<Preview, String> {
+        let staged = self.verified_official_package(official, path)?;
+        self.store_preview(staged, Some(official.migration))
+    }
+
+    fn store_preview(
+        &mut self,
+        staged: StagedPackage,
+        official_migration: Option<u8>,
+    ) -> Result<Preview, String> {
         let id = &staged.manifest.id;
         if self.active.contains_key(id)
             || self.pending.contains_key(id)
@@ -449,6 +532,7 @@ impl ModuleStore {
             ticket: ticket.clone(),
             expires_at: Instant::now() + PREVIEW_TIMEOUT,
             staged,
+            official_migration,
         });
         Ok(Preview { ticket, manifest })
     }
@@ -472,7 +556,11 @@ impl ModuleStore {
             return Err("模块安装确认已失效，请重新选择包".into());
         }
         let current = self.preview.take().ok_or("模块安装确认不存在")?;
-        self.publish(current.staged, None)
+        let record = self.publish(current.staged, current.official_migration)?;
+        if current.official_migration.is_some() {
+            self.finish_official_install(&record.manifest.id);
+        }
+        Ok(record)
     }
 
     fn publish(
@@ -729,6 +817,40 @@ mod tests {
         }
     }
 
+    fn cs2_bundle(folder: &Path, version: &str, valid_hash: bool) -> PathBuf {
+        use super::super::official::CS2;
+        let path = folder.join(format!("cs2-{version}.wbpkg"));
+        let engine = b"offline synthetic engine";
+        let sha256 = if valid_hash {
+            format!("{:x}", Sha256::digest(engine))
+        } else {
+            "0".repeat(64)
+        };
+        let manifest = serde_json::to_vec(&json!({
+            "id": CS2.id,
+            "name": "合成 CS2 测试模块",
+            "version": version,
+            "minHostVersion": "0.1.0",
+            "entry": "ui/index.html",
+            "permissions": CS2.required_permissions,
+            "engine": {"path":"engine/cs2-engine.exe", "sha256":sha256, "concurrency":1}
+        }))
+        .unwrap();
+        let mut writer = ZipWriter::new(File::create(&path).unwrap());
+        for (name, data) in [
+            ("manifest.json", manifest.as_slice()),
+            ("ui/index.html", b"<p>fixture</p>"),
+            ("engine/cs2-engine.exe", engine),
+        ] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+        path
+    }
+
     fn reopen(dir: &TempDir, identifier: &str) -> ModuleStore {
         let mut store = ModuleStore::new(
             dir.path().join("modules"),
@@ -897,6 +1019,145 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn cs2_replaces_only_a_verified_newer_version_and_keeps_state() {
+        use super::super::official::CS2;
+        let (dir, mut store) = fixture();
+        let first = cs2_bundle(dir.path(), "0.1.0", true);
+        assert!(
+            super::super::archive::stage_package(
+                &first,
+                &store.staging_dir(),
+                store.host_version()
+            )
+            .is_err()
+        );
+        store
+            .ensure_official(&CS2, true, || Ok(first.clone()))
+            .unwrap();
+        let before = store.active(CS2.id).unwrap();
+        let settings = json!({"aspect": "4:3-stretched", "output": "synthetic-output"});
+        storage_write(before, "options".into(), Some(settings.clone()), false).unwrap();
+        let confirmed = before.data_dir.join("confirmed-paths.json");
+        let old_install = before.install_dir.clone();
+        fs::write(&confirmed, b"synthetic authorized paths").unwrap();
+        store.revoke(CS2.id, "engine.exec_paths").unwrap();
+
+        let changed = cs2_bundle(dir.path(), "0.2.0", false);
+        assert!(
+            store
+                .ensure_official(&CS2, true, || Ok(changed))
+                .unwrap_err()
+                .contains("SHA-256")
+        );
+        assert_eq!(store.active(CS2.id).unwrap().manifest.version, "0.1.0");
+        assert!(old_install.is_dir());
+
+        let update = cs2_bundle(dir.path(), "0.2.0", true);
+        store.ensure_official(&CS2, true, || Ok(update)).unwrap();
+        assert!(!old_install.exists());
+        drop(store);
+
+        let mut store = reopen(&dir, "com.example.cs2-lifecycle");
+        store.ensure_official(&CS2, true, || Ok(first)).unwrap();
+        let after = store.active(CS2.id).unwrap();
+        assert_eq!(after.manifest.version, "0.2.0");
+        assert_eq!(storage_read(after).unwrap().get("options"), Some(&settings));
+        assert_eq!(fs::read(confirmed).unwrap(), b"synthetic authorized paths");
+        assert!(
+            !after
+                .grants
+                .iter()
+                .any(|grant| grant == "engine.exec_paths")
+        );
+    }
+
+    #[test]
+    fn cs2_manual_reinstall_requires_a_ticket_and_keeps_external_files() {
+        use super::super::official::CS2;
+        let (dir, mut store) = fixture();
+        let package = cs2_bundle(dir.path(), "0.1.0", true);
+        store
+            .ensure_official(&CS2, true, || Ok(package.clone()))
+            .unwrap();
+        let active = store.active(CS2.id).unwrap();
+        storage_write(active, "options".into(), Some(json!(true)), false).unwrap();
+        let cache = active.cache_dir.join("fixture.log");
+        fs::write(&cache, b"synthetic log").unwrap();
+        let external = [
+            dir.path().join("demos/fixture.dem"),
+            dir.path().join("videos/fixture.mp4"),
+            dir.path().join("recording-data/fixture.mp4"),
+        ];
+        for file in &external {
+            fs::create_dir(file.parent().unwrap()).unwrap();
+            fs::write(file, b"synthetic user file").unwrap();
+        }
+
+        assert!(store.mark_uninstall(CS2.id).unwrap());
+        store.cleanup_native(CS2.id).unwrap();
+        store.finish_uninstall(CS2.id).unwrap();
+        assert!(!store.root.join(CS2.id).exists());
+        assert!(!cache.exists());
+        for file in &external {
+            assert_eq!(fs::read(file).unwrap(), b"synthetic user file");
+        }
+        assert!(
+            store
+                .ensure_official(&CS2, true, || panic!("尊重用户卸载选择"))
+                .unwrap()
+                .is_none()
+        );
+        let preview = store.preview_official(&CS2, &package).unwrap();
+        assert!(store.active(CS2.id).is_err());
+        assert!(store.install("invalid-ticket").is_err());
+        store.install(&preview.ticket).unwrap();
+        assert!(!store.uninstall_choice(CS2.id).exists());
+        assert!(
+            storage_read(store.active(CS2.id).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn bundled_cs2_entry_blocks_network_ipc_and_keeps_an_opaque_origin() {
+        use super::super::{official::CS2, read_asset};
+        let dir = tempfile::tempdir().unwrap();
+        let state = ModuleState::default();
+        state
+            .initialize(
+                dir.path().join("modules"),
+                "com.example.cs2-csp".into(),
+                "0.1.0".into(),
+                None,
+            )
+            .unwrap();
+        let package = cs2_bundle(dir.path(), "0.1.0", true);
+        let (uri, scope) = state
+            .with_store(|store| {
+                store.ensure_official(&CS2, true, || Ok(package))?;
+                let module = store.active(CS2.id)?;
+                let authority = if cfg!(any(windows, target_os = "android")) {
+                    format!("localhost/{}", CS2.id)
+                } else {
+                    CS2.id.into()
+                };
+                let uri = format!("wbpkg://{authority}/{}/ui/index.html", module.token)
+                    .parse()
+                    .unwrap();
+                Ok((uri, module.origin_path()))
+            })
+            .unwrap();
+        let (_, mime, csp) = read_asset(&state, &uri).unwrap();
+        assert_eq!(mime, "text/html; charset=utf-8");
+        let directives = csp.split(';').map(str::trim).collect::<Vec<_>>();
+        assert!(directives.contains(&"connect-src 'none'"));
+        assert!(directives.contains(&"sandbox allow-scripts allow-forms"));
+        assert!(directives.contains(&format!("script-src {scope}").as_str()));
+        assert!(!csp.contains("ipc.localhost"));
     }
 
     #[cfg(windows)]

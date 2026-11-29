@@ -1,9 +1,12 @@
+mod cs2;
 #[cfg(windows)]
 mod windows_job;
 
 use crate::{
     finance::{self, EngineInput, FinanceRun, RunControl},
-    module_runtime::{FINANCE_ID, ModuleState, local_path, only_main, pick_path, verify_engine},
+    module_runtime::{
+        CS2_ID, FINANCE_ID, ModuleState, local_path, only_main, pick_path, verify_engine,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +27,7 @@ use uuid::Uuid;
 const MAX_LINE: usize = 64 * 1024;
 // 金融完整回补的 done 行含 20 多条序列自 2005 年起的新日期摘要。
 const MAX_FINANCE_LINE: usize = 4 * 1024 * 1024;
+const MAX_CS2_LINE: usize = 4 * 1024 * 1024;
 const MAX_TASKS: usize = 16;
 const MAX_HANDLES: usize = 32;
 const PATH_TTL: Duration = Duration::from_secs(300);
@@ -79,6 +83,14 @@ impl From<&str> for EngineError {
     }
 }
 
+fn access_error(message: String) -> EngineError {
+    if message.contains("权限") {
+        EngineError::new("PERMISSION_DENIED", &message)
+    } else {
+        message.into()
+    }
+}
+
 #[derive(Default)]
 pub struct EngineState {
     modules: Mutex<HashMap<String, ModuleTasks>>,
@@ -88,6 +100,7 @@ pub struct EngineState {
 #[derive(Default)]
 struct ModuleTasks {
     paths: HashMap<String, SelectedPath>,
+    cs2_paths: cs2::Authorizations,
     tasks: VecDeque<Task>,
     stopping: Option<Uuid>,
 }
@@ -103,7 +116,8 @@ struct Task {
     status: Arc<SharedStatus>,
     #[cfg(windows)]
     job: Arc<windows_job::Job>,
-    finance: Option<Arc<RunControl>>,
+    control: Option<Arc<RunControl>>,
+    cs2_output: Option<PathBuf>,
     updating: bool,
 }
 
@@ -185,10 +199,19 @@ impl TaskStatus {
                     _ => Value::Null,
                 };
                 self.progress = Some(json!({
-                    "done": value["done"].as_u64(),
+                    "done": value["done"].as_u64().or_else(|| value["current"].as_u64()),
                     "total": value["total"].as_u64(),
                     "current": current,
                 }));
+                if let Some(progress) = &mut self.progress {
+                    for field in ["stage", "message"] {
+                        if let Some(text) = value[field].as_str().filter(|text| {
+                            text.len() <= MAX_MESSAGE && !text.chars().any(char::is_control)
+                        }) {
+                            progress[field] = json!(text);
+                        }
+                    }
+                }
             }
             Some("done" | "result") => {
                 if value["status"] == "failed" {
@@ -223,6 +246,13 @@ struct TaskParams {
     task_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenOutputParams {
+    task_id: String,
+    path: Option<String>,
+}
+
 fn selected_paths(
     tasks: &mut ModuleTasks,
     params: &StartParams,
@@ -253,14 +283,45 @@ fn selected_paths(
 }
 
 #[tauri::command]
-pub async fn module_dialog_open(
+pub(crate) async fn module_dialog_open(
     window: WebviewWindow,
     id: String,
-) -> Result<Option<Value>, String> {
+    cs2: Option<cs2::Picker>,
+) -> Result<Option<Value>, EngineError> {
     only_main(&window)?;
     let app = window.app_handle();
     let modules = app.state::<ModuleState>();
-    modules.with_active(&id, "dialog.open", |_| Ok(()))?;
+    if let Some(option) = cs2 {
+        let data = modules
+            .with_active(&id, "dialog.open", |module| {
+                Ok(
+                    cs2::require(&id, &module.grants, option.role.executable().is_some())
+                        .map(|()| module.data_dir.clone()),
+                )
+            })
+            .map_err(access_error)??;
+        let Some(picked) = cs2::choose(app, &data, &option).await? else {
+            return Ok(None);
+        };
+        return modules
+            .with_active(&id, "dialog.open", |module| {
+                Ok((|| -> Result<Option<Value>, EngineError> {
+                    cs2::require(&id, &module.grants, option.role.executable().is_some())?;
+                    module.ensure_runtime_dirs()?;
+                    let state = app.state::<EngineState>();
+                    let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
+                    let tasks = all.entry(id.clone()).or_default();
+                    if tasks.stopping.is_some() || state.exiting.load(Ordering::SeqCst) {
+                        return Err(EngineError::new("ENGINE_BUSY", "应用或模块正在关闭"));
+                    }
+                    cs2::save(&module.data_dir, &mut tasks.cs2_paths, option.role, picked).map(Some)
+                })())
+            })
+            .map_err(access_error)?;
+    }
+    modules
+        .with_active(&id, "dialog.open", |_| Ok(()))
+        .map_err(access_error)?;
     let Some(path) = pick_path(app, false, None).await? else {
         return Ok(None);
     };
@@ -274,31 +335,33 @@ pub async fn module_dialog_open(
     if !path.is_file() {
         return Err("请选择本地文件".into());
     }
-    modules.with_active(&id, "dialog.open", |_| {
-        let state = app.state::<EngineState>();
-        let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
-        let tasks = all.entry(id.clone()).or_default();
-        tasks
-            .paths
-            .retain(|_, selected| selected.expiry > Instant::now());
-        if tasks.paths.len() >= MAX_HANDLES {
-            return Err("待使用的路径太多，请稍后重试".into());
-        }
-        let handle = Uuid::new_v4().to_string();
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        tasks.paths.insert(
-            handle.clone(),
-            SelectedPath {
-                path,
-                expiry: Instant::now() + PATH_TTL,
-            },
-        );
-        Ok(Some(json!({ "handle": handle, "name": name })))
-    })
+    modules
+        .with_active(&id, "dialog.open", |_| {
+            let state = app.state::<EngineState>();
+            let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
+            let tasks = all.entry(id.clone()).or_default();
+            tasks
+                .paths
+                .retain(|_, selected| selected.expiry > Instant::now());
+            if tasks.paths.len() >= MAX_HANDLES {
+                return Err("待使用的路径太多，请稍后重试".into());
+            }
+            let handle = Uuid::new_v4().to_string();
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            tasks.paths.insert(
+                handle.clone(),
+                SelectedPath {
+                    path,
+                    expiry: Instant::now() + PATH_TTL,
+                },
+            );
+            Ok(Some(json!({ "handle": handle, "name": name })))
+        })
+        .map_err(access_error)
 }
 
 pub(crate) fn read_event(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<bool> {
@@ -401,6 +464,8 @@ fn capture(
     shared: Arc<SharedStatus>,
     job: Arc<windows_job::Job>,
     finance: Option<FinanceRun>,
+    control: Option<Arc<RunControl>>,
+    is_cs2: bool,
 ) {
     let finance = finance.as_ref();
     std::thread::scope(|scope| {
@@ -413,7 +478,9 @@ fn capture(
         let output = scope.spawn(|| {
             let mut reader = BufReader::new(stdout);
             let mut line = Vec::new();
-            let limit = if finance.is_some() {
+            let limit = if is_cs2 {
+                MAX_CS2_LINE
+            } else if finance.is_some() {
                 MAX_FINANCE_LINE
             } else {
                 MAX_LINE
@@ -448,11 +515,15 @@ fn capture(
         let (exit, timed_out) = wait_for_engine(
             &process,
             &job,
-            finance.map(|run| run.control.as_ref()),
+            control.as_deref(),
             finance
                 .filter(|run| !run.updating)
                 .map(|_| finance::VERIFY_TIMEOUT),
-            finance::CANCEL_GRACE,
+            if is_cs2 {
+                Duration::from_secs(60)
+            } else {
+                finance::CANCEL_GRACE
+            },
         );
         // 即使主进程自行退出，也结束仍持有本次管道的后代。
         let _ = job.stop();
@@ -462,7 +533,9 @@ fn capture(
         }
         if let Ok(mut status) = shared.state.lock() {
             let cancelled = status.cancel_requested
-                || finance.is_some_and(|run| run.control.requested_at().is_some());
+                || control
+                    .as_ref()
+                    .is_some_and(|control| control.requested_at().is_some());
             let verify_missing_result = finance.is_some_and(|run| !run.updating)
                 && !status
                     .result
@@ -485,8 +558,10 @@ fn capture(
                     .error
                     .get_or_insert_with(|| EngineError::new("ENGINE_EXIT", "引擎未正常完成"));
             }
+            if let Some(control) = &control {
+                control.cleanup();
+            }
             if let Some(finance) = finance {
-                finance.control.cleanup();
                 finance.forward(
                     &app,
                     &json!({
@@ -495,7 +570,9 @@ fn capture(
                 );
             }
             status.state = if cancelled && !timed_out {
-                status.result = None;
+                if !is_cs2 {
+                    status.result = None;
+                }
                 status.error = None;
                 State::Cancelled
             } else if status.error.is_some() {
@@ -525,12 +602,12 @@ fn cancel(task: &Task, status: &mut TaskStatus) -> Result<(), EngineError> {
     if status.state != State::Running || status.cancel_requested {
         return Ok(());
     }
-    if let Some(control) = &task.finance {
+    if let Some(control) = &task.control {
         status.cancel_requested = true;
         control.request_stop().map_err(|_| {
             EngineError::new(
                 "ENGINE_CANCEL_FAILED",
-                "无法写入停止信号，将尝试强制结束金融引擎",
+                "无法写入停止信号，将尝试强制结束引擎",
             )
         })?;
     } else {
@@ -550,11 +627,12 @@ pub fn stop_module(app: &AppHandle, id: &str) -> Result<(), String> {
         };
         let marker = *tasks.stopping.get_or_insert_with(Uuid::new_v4);
         tasks.paths.clear();
+        tasks.cs2_paths = cs2::Authorizations::default();
         for task in &tasks.tasks {
             let mut status = task.status.state.lock().map_err(|_| "引擎任务状态不可用")?;
-            // 金融的停止文件无法写入时仍有已经启动的 Job 强制结束计时器。
+            // 停止文件无法写入时仍有已经启动的 Job 强制结束计时器。
             if let Err(error) = cancel(task, &mut status)
-                && task.finance.is_none()
+                && task.control.is_none()
             {
                 return Err(error.message);
             }
@@ -605,11 +683,14 @@ enum Started {
 fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, EngineError> {
     let modules = app.state::<ModuleState>();
     let state = app.state::<EngineState>();
-    if id != FINANCE_ID && !params.exec_paths.is_empty() {
-        let paths = modules.with_active(id, "engine.exec_paths", |_| {
-            let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
-            Ok(selected_paths(all.entry(id.to_owned()).or_default(), &params)?.1)
-        })?;
+    let is_cs2 = id == CS2_ID;
+    if id != FINANCE_ID && !is_cs2 && !params.exec_paths.is_empty() {
+        let paths = modules
+            .with_active(id, "engine.exec_paths", |_| {
+                let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
+                Ok(selected_paths(all.entry(id.to_owned()).or_default(), &params)?.1)
+            })
+            .map_err(access_error)?;
         let paths = paths
             .iter()
             .map(|path| path.display().to_string())
@@ -643,143 +724,201 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
     } else {
         None
     };
-    let started = modules.with_active(id, "engine", |module| {
-        Ok((|| -> Result<Started, EngineError> {
-            if finance.is_some() && !module.grants.iter().any(|grant| grant == "finance") {
-                return Err(EngineError::new("PERMISSION_DENIED", "金融指标权限已撤销"));
-            }
-            if !params.exec_paths.is_empty()
-                && !module.grants.iter().any(|p| p == "engine.exec_paths")
-            {
-                return Err("缺少权限 engine.exec_paths".into());
-            }
-            if (!params.paths.is_empty() || !params.exec_paths.is_empty())
-                && !module.grants.iter().any(|p| p == "dialog.open")
-            {
-                return Err("缺少权限 dialog.open".into());
-            }
-            let spec = module
-                .manifest
-                .engine
-                .as_ref()
-                .ok_or("模块未声明本地引擎")?;
-            let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
-            let tasks = all.entry(id.to_owned()).or_default();
-            if state.exiting.load(Ordering::SeqCst) || tasks.stopping.is_some() {
-                return Err(EngineError::new("ENGINE_BUSY", "应用或模块正在关闭"));
-            }
-            if tasks.tasks.iter().filter(|task| active(task)).count()
-                >= usize::from(spec.concurrency)
-            {
-                if let Some(request) = &finance
-                    && request.updating()
-                    && let Some(task) = tasks
-                        .tasks
-                        .iter()
-                        .find(|task| task.updating && active(task))
-                {
-                    return Ok(Started::AlreadyRunning(task.id.clone()));
+    let started = modules
+        .with_active(id, "engine", |module| {
+            Ok((|| -> Result<Started, EngineError> {
+                if finance.is_some() && !module.grants.iter().any(|grant| grant == "finance") {
+                    return Err(EngineError::new("PERMISSION_DENIED", "金融指标权限已撤销"));
                 }
-                return Err(EngineError::new(
-                    "ENGINE_BUSY",
-                    if finance.is_some() {
-                        "金融引擎正在运行，请稍后重试"
-                    } else {
-                        "引擎已达到并发上限"
-                    },
-                ));
-            }
-            let (paths, exec_paths) = selected_paths(tasks, &params)?;
-            let executable = verify_engine(&module.install_dir, spec)?;
-            #[cfg(not(windows))]
-            {
-                let _ = (executable, paths, exec_paths);
-                Err("本地引擎目前只支持 Windows".into())
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                // 校验后直到进程成功创建，禁止覆盖或删除引擎文件。
-                let _file = std::fs::OpenOptions::new()
-                    .read(true)
-                    .share_mode(1)
-                    .open(&executable)
-                    .map_err(|_| "无法锁定待启动的引擎文件")?;
-                let executable = verify_engine(&module.install_dir, spec)?;
-                let run = finance
+                if is_cs2 {
+                    let tool_operation = params.input["operation"]
+                        .as_str()
+                        .is_some_and(|op| op != "inspect");
+                    cs2::require(id, &module.grants, tool_operation)?;
+                }
+                if !params.exec_paths.is_empty()
+                    && !module.grants.iter().any(|p| p == "engine.exec_paths")
+                {
+                    return Err(EngineError::new(
+                        "PERMISSION_DENIED",
+                        "缺少权限 engine.exec_paths",
+                    ));
+                }
+                if (!params.paths.is_empty() || !params.exec_paths.is_empty())
+                    && !module.grants.iter().any(|p| p == "dialog.open")
+                {
+                    return Err(EngineError::new(
+                        "PERMISSION_DENIED",
+                        "缺少权限 dialog.open",
+                    ));
+                }
+                let spec = module
+                    .manifest
+                    .engine
                     .as_ref()
-                    .map(|request| FinanceRun::prepare(app, request))
-                    .transpose()?;
-                let payload = run.as_ref().map(FinanceRun::input).unwrap_or_else(|| {
-                    json!({
-                        "input": params.input, "paths": paths, "execPaths": exec_paths,
-                    })
-                });
-                let mut input = serde_json::to_vec(&payload).map_err(|_| "引擎输入无效")?;
-                if input.len() >= MAX_LINE {
-                    return Err("引擎输入超过 64 KiB".into());
+                    .ok_or("模块未声明本地引擎")?;
+                let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
+                let tasks = all.entry(id.to_owned()).or_default();
+                if state.exiting.load(Ordering::SeqCst) || tasks.stopping.is_some() {
+                    return Err(EngineError::new("ENGINE_BUSY", "应用或模块正在关闭"));
                 }
-                input.push(b'\n');
-                module.ensure_runtime_dirs()?;
-                let environment = run.as_ref().map(FinanceRun::environment);
-                let windows_job::Process {
-                    job,
-                    process,
-                    stdin,
-                    stdout,
-                    stderr,
-                } = windows_job::launch(
-                    &executable,
-                    &module.data_dir,
-                    run.as_ref().map_or(&[], |run| run.arguments.as_slice()),
-                    environment.as_ref().map_or(&[], |vars| vars.as_slice()),
-                    run.is_some(),
-                )
-                .map_err(|_| {
-                    EngineError::new("ENGINE_START_FAILED", "无法将模块引擎作为 Windows Job 启动")
-                })?;
-                let updating = run.as_ref().is_some_and(|run| run.updating);
-                let control = run.as_ref().map(|run| run.control.clone());
-                let job = Arc::new(job);
-                let status = Arc::new(SharedStatus::default());
-                let worker_status = status.clone();
-                let worker_job = job.clone();
-                let worker_app = app.clone();
-                std::thread::Builder::new()
-                    .spawn(move || {
-                        capture(
-                            worker_app,
-                            process,
-                            stdin,
-                            stdout,
-                            stderr,
-                            input,
-                            worker_status,
-                            worker_job,
-                            run,
-                        )
-                    })
-                    .map_err(|_| "无法创建引擎监控线程")?;
-                for handle in params.paths.iter().chain(&params.exec_paths) {
-                    tasks.paths.remove(handle);
-                }
-                if tasks.tasks.len() >= MAX_TASKS
-                    && let Some(index) = tasks.tasks.iter().position(|task| !active(task))
+                if tasks.tasks.iter().filter(|task| active(task)).count()
+                    >= usize::from(if is_cs2 { 1 } else { spec.concurrency })
                 {
-                    tasks.tasks.remove(index);
+                    if let Some(request) = &finance
+                        && request.updating()
+                        && let Some(task) = tasks
+                            .tasks
+                            .iter()
+                            .find(|task| task.updating && active(task))
+                    {
+                        return Ok(Started::AlreadyRunning(task.id.clone()));
+                    }
+                    return Err(EngineError::new(
+                        "ENGINE_BUSY",
+                        if finance.is_some() {
+                            "金融引擎正在运行，请稍后重试"
+                        } else if is_cs2 {
+                            "CS2 引擎已有任务运行，请在当前任务结束后再试"
+                        } else {
+                            "引擎已达到并发上限"
+                        },
+                    ));
                 }
-                let task = Task {
-                    id: Uuid::new_v4().to_string(),
-                    status,
-                    job,
-                    finance: control,
-                    updating,
+                let (paths, exec_paths) = if is_cs2 {
+                    tasks.cs2_paths.paths(&params, &module.data_dir)?
+                } else {
+                    selected_paths(tasks, &params)?
                 };
-                tasks.tasks.push_back(task.clone());
-                Ok(Started::Task(task))
-            }
-        })())
-    })??;
+                let executable = verify_engine(&module.install_dir, spec)?;
+                #[cfg(not(windows))]
+                {
+                    let _ = (executable, paths, exec_paths);
+                    Err("本地引擎目前只支持 Windows".into())
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    // 校验后直到进程成功创建，禁止覆盖或删除引擎文件。
+                    let _file = std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(1)
+                        .open(&executable)
+                        .map_err(|_| "无法锁定待启动的引擎文件")?;
+                    let executable = verify_engine(&module.install_dir, spec)?;
+                    let run = finance
+                        .as_ref()
+                        .map(|request| FinanceRun::prepare(app, request))
+                        .transpose()?;
+                    module.ensure_runtime_dirs()?;
+                    let cs2_output = if is_cs2 && params.input["operation"] == "record" {
+                        paths.get(1).cloned()
+                    } else {
+                        None
+                    };
+                    let control = if is_cs2 {
+                        Some(Arc::new(
+                            RunControl::new(&module.cache_dir, None)
+                                .map_err(|_| "无法创建 CS2 引擎临时目录")?,
+                        ))
+                    } else {
+                        run.as_ref().map(|run| run.control.clone())
+                    };
+                    let mut payload = run.as_ref().map(FinanceRun::input).unwrap_or_else(|| {
+                        json!({
+                            "input": params.input, "paths": paths, "execPaths": exec_paths,
+                        })
+                    });
+                    let mut environment = run
+                        .as_ref()
+                        .map(|run| run.environment().to_vec())
+                        .unwrap_or_default();
+                    if is_cs2 && let Some(control) = &control {
+                        let cancel_file = control.cancel_file();
+                        payload["cancelFile"] = json!(cancel_file);
+                        let scratch = cancel_file.parent().ok_or("找不到 CS2 引擎临时目录")?;
+                        environment.extend([
+                            ("TEMP", scratch.as_os_str().to_owned()),
+                            ("TMP", scratch.as_os_str().to_owned()),
+                        ]);
+                        for key in ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "ProgramData"] {
+                            if let Some(value) = std::env::var_os(key) {
+                                environment.push((key, value));
+                            }
+                        }
+                    }
+                    let mut input = serde_json::to_vec(&payload).map_err(|_| "引擎输入无效")?;
+                    if input.len() >= MAX_LINE {
+                        return Err("引擎输入超过 64 KiB".into());
+                    }
+                    input.push(b'\n');
+                    let windows_job::Process {
+                        job,
+                        process,
+                        stdin,
+                        stdout,
+                        stderr,
+                    } = windows_job::launch(
+                        &executable,
+                        &module.data_dir,
+                        run.as_ref().map_or(&[], |run| run.arguments.as_slice()),
+                        &environment,
+                        run.is_some(),
+                    )
+                    .map_err(|_| {
+                        EngineError::new(
+                            "ENGINE_START_FAILED",
+                            "无法将模块引擎作为 Windows Job 启动",
+                        )
+                    })?;
+                    let updating = run.as_ref().is_some_and(|run| run.updating);
+                    let job = Arc::new(job);
+                    let status = Arc::new(SharedStatus::default());
+                    let worker_status = status.clone();
+                    let worker_job = job.clone();
+                    let worker_app = app.clone();
+                    let worker_control = control.clone();
+                    std::thread::Builder::new()
+                        .spawn(move || {
+                            capture(
+                                worker_app,
+                                process,
+                                stdin,
+                                stdout,
+                                stderr,
+                                input,
+                                worker_status,
+                                worker_job,
+                                run,
+                                worker_control,
+                                is_cs2,
+                            )
+                        })
+                        .map_err(|_| "无法创建引擎监控线程")?;
+                    if !is_cs2 {
+                        for handle in params.paths.iter().chain(&params.exec_paths) {
+                            tasks.paths.remove(handle);
+                        }
+                    }
+                    if tasks.tasks.len() >= MAX_TASKS
+                        && let Some(index) = tasks.tasks.iter().position(|task| !active(task))
+                    {
+                        tasks.tasks.remove(index);
+                    }
+                    let task = Task {
+                        id: Uuid::new_v4().to_string(),
+                        status,
+                        job,
+                        control,
+                        cs2_output,
+                        updating,
+                    };
+                    tasks.tasks.push_back(task.clone());
+                    Ok(Started::Task(task))
+                }
+            })())
+        })
+        .map_err(access_error)??;
     match started {
         Started::AlreadyRunning(id) => Ok(json!({ "taskId": id, "alreadyRunning": true })),
         Started::Task(task) => {
@@ -802,63 +941,90 @@ fn call(app: &AppHandle, id: &str, method: &str, params: Value) -> Result<Value,
         let params = serde_json::from_value(params).map_err(|_| "引擎启动参数无效")?;
         return start(app, id, params);
     }
-    Ok(app
-        .state::<ModuleState>()
+    app.state::<ModuleState>()
         .with_active(id, "engine", |module| {
-            if id == FINANCE_ID && !module.grants.iter().any(|grant| grant == "finance") {
-                return Err("金融指标权限已撤销".into());
-            }
-            if method == "probe" {
-                if params != json!({}) {
-                    return Err("引擎探测不接受参数".into());
+            Ok((|| -> Result<Value, EngineError> {
+                if id == FINANCE_ID && !module.grants.iter().any(|grant| grant == "finance") {
+                    return Err(EngineError::new("PERMISSION_DENIED", "金融指标权限已撤销"));
                 }
-                let spec = module
-                    .manifest
-                    .engine
-                    .as_ref()
-                    .ok_or("模块未声明本地引擎")?;
-                return Ok(match verify_engine(&module.install_dir, spec) {
-                    Ok(_) if cfg!(windows) => json!({ "available": true }),
-                    Ok(_) => json!({ "available": false, "error": "本地引擎目前只支持 Windows" }),
-                    Err(error) => json!({ "available": false, "error": error }),
-                });
-            }
-            let shortcut = id == FINANCE_ID && method == "cancel" && params == json!({});
-            let params = if shortcut {
-                None
-            } else {
-                let parsed: TaskParams =
-                    serde_json::from_value(params).map_err(|_| "引擎任务参数无效")?;
-                Some(parsed)
-            };
-            let state = app.state::<EngineState>();
-            let all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
-            let task = all.get(id).and_then(|module| {
-                module.tasks.iter().find(|task| {
-                    params.as_ref().map_or_else(
-                        || task.updating && active(task),
-                        |params| task.id == params.task_id,
-                    )
-                })
-            });
-            let Some(task) = task else {
-                return if shortcut {
-                    Ok(Value::Null)
+                if method == "probe" {
+                    let probe_cs2 = params == json!({"cs2": true});
+                    if probe_cs2 {
+                        cs2::require(id, &module.grants, true)?;
+                    } else if params != json!({}) {
+                        return Err("引擎探测不接受参数".into());
+                    }
+                    let spec = module
+                        .manifest
+                        .engine
+                        .as_ref()
+                        .ok_or("模块未声明本地引擎")?;
+                    let mut result = match verify_engine(&module.install_dir, spec) {
+                        Ok(_) if cfg!(windows) => json!({ "available": true }),
+                        Ok(_) => {
+                            json!({ "available": false, "error": "本地引擎目前只支持 Windows" })
+                        }
+                        Err(error) => json!({ "available": false, "error": error }),
+                    };
+                    if probe_cs2 && result["available"] == true {
+                        let state = app.state::<EngineState>();
+                        let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
+                        let tasks = all.entry(id.to_owned()).or_default();
+                        result["cs2"] = tasks.cs2_paths.probe(&module.data_dir)?;
+                    }
+                    return Ok(result);
+                }
+                let shortcut = id == FINANCE_ID && method == "cancel" && params == json!({});
+                let (task_id, output_path) = if method == "openOutput" {
+                    cs2::require(id, &module.grants, false)?;
+                    let parsed: OpenOutputParams =
+                        serde_json::from_value(params).map_err(|_| "成品打开请求无效")?;
+                    (Some(parsed.task_id), parsed.path)
+                } else if shortcut {
+                    (None, None)
                 } else {
-                    Err("引擎任务不存在".into())
+                    let parsed: TaskParams =
+                        serde_json::from_value(params).map_err(|_| "引擎任务参数无效")?;
+                    (Some(parsed.task_id), None)
                 };
-            };
-            let mut status = task.status.state.lock().map_err(|_| "引擎任务状态不可用")?;
-            match method {
-                "progress" => Ok(status.snapshot()),
-                "logs" => Ok(json!(status.logs)),
-                "cancel" => {
-                    cancel(task, &mut status).map_err(|error| error.message)?;
-                    Ok(Value::Null)
+                let state = app.state::<EngineState>();
+                let all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
+                let task = all.get(id).and_then(|module| {
+                    module.tasks.iter().find(|task| {
+                        task_id.as_ref().map_or_else(
+                            || task.updating && active(task),
+                            |task_id| task.id == *task_id,
+                        )
+                    })
+                });
+                let Some(task) = task else {
+                    return if shortcut {
+                        Ok(Value::Null)
+                    } else {
+                        Err(EngineError::new("NOT_FOUND", "引擎任务不存在"))
+                    };
+                };
+                let mut status = task.status.state.lock().map_err(|_| "引擎任务状态不可用")?;
+                match method {
+                    "progress" => Ok(status.snapshot()),
+                    "logs" => Ok(json!(status.logs)),
+                    "cancel" => {
+                        cancel(task, &mut status)?;
+                        Ok(Value::Null)
+                    }
+                    "openOutput" => {
+                        if status.state == State::Running {
+                            return Err(EngineError::new("ENGINE_BUSY", "录制任务还未结束"));
+                        }
+                        let folder = task.cs2_output.as_ref().ok_or("任务没有成品路径授权")?;
+                        let result = status.result.as_ref().ok_or("任务没有已发布的成品")?;
+                        cs2::open_result(app, folder, result, output_path.as_deref())
+                    }
+                    _ => Err("未知引擎方法".into()),
                 }
-                _ => Err("未知引擎方法".into()),
-            }
-        })?)
+            })())
+        })
+        .map_err(access_error)?
 }
 
 #[tauri::command]

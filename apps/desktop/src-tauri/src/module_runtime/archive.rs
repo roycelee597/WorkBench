@@ -1,4 +1,5 @@
 use super::manifest::{EngineSpec, Manifest, OFFICIAL_IDS, has_extension, valid_path};
+use semver::Version;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
@@ -193,6 +194,43 @@ pub(super) fn stage_official_package(
     stage(path, staging, host_version, Some(expected_id))
 }
 
+fn read_manifest(file: impl Read, host_version: &str) -> Result<Manifest, String> {
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "无法读取模块清单")?;
+    if bytes.len() as u64 > MAX_MANIFEST {
+        return Err("模块清单大小超限".into());
+    }
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| "模块清单 JSON 无效")?;
+    manifest.validate(host_version)?;
+    Ok(manifest)
+}
+
+pub(super) fn bundled_version(
+    path: &Path,
+    host_version: &str,
+    expected_id: &str,
+) -> Result<Version, String> {
+    let mut file = File::open(path).map_err(|_| "无法打开模块包")?;
+    let expected_entries = archive_entries(&mut file)?;
+    let mut archive = ZipArchive::new(file).map_err(|_| "模块包不是有效的 ZIP")?;
+    if archive.len() != expected_entries {
+        return Err("模块包包含重复条目或不一致的 ZIP 目录".into());
+    }
+    // 启动时只读取随安装包附带的清单。要更新时再完整验包及核对引擎摘要。
+    let manifest = read_manifest(
+        archive
+            .by_name("manifest.json")
+            .map_err(|_| "模块包缺少清单")?,
+        host_version,
+    )?;
+    if manifest.id != expected_id {
+        return Err("附带的官方模块 ID 不匹配".into());
+    }
+    Version::parse(&manifest.version).map_err(|_| "模块版本无效".into())
+}
+
 fn stage(
     path: &Path,
     staging: &Path,
@@ -212,17 +250,10 @@ fn stage(
         MAX_EXTRACTED,
     )?;
     let manifest_file = module_file(&files, "manifest.json")?;
-    let mut bytes = Vec::new();
-    File::open(manifest_file)
-        .map_err(|_| "无法打开模块清单")?
-        .take(MAX_MANIFEST + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "无法读取模块清单")?;
-    if bytes.len() as u64 > MAX_MANIFEST {
-        return Err("模块清单大小超限".into());
-    }
-    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| "模块清单 JSON 无效")?;
-    manifest.validate(host_version)?;
+    let manifest = read_manifest(
+        File::open(manifest_file).map_err(|_| "无法打开模块清单")?,
+        host_version,
+    )?;
     match official_id {
         Some(id) if id != manifest.id => return Err("附带的官方模块 ID 不匹配".into()),
         None if OFFICIAL_IDS.contains(&manifest.id.as_str()) => {

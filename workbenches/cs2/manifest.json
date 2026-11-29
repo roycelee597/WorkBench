@@ -1,0 +1,16 @@
+{
+  "id": "com.royce.workbench.cs2",
+  "name": "CS2 高光",
+  "version": "0.1.0",
+  "entry": "ui/index.html",
+  "minHostVersion": "0.1.0",
+  "permissions": ["storage", "dialog.open", "engine", "engine.exec_paths"],
+  "description": "在本机解析 CS2 Demo，并录制所选玩家的高光和受害者视角。",
+  "author": { "name": "Royce Lee" },
+  "license": "MIT",
+  "engine": {
+    "path": "engine/cs2-engine.exe",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "concurrency": 1
+  }
+}

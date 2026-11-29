@@ -1,4 +1,7 @@
-use super::{archive::ordinary_dir, manifest::FINANCE_ID};
+use super::{
+    archive::ordinary_dir,
+    manifest::{CS2_ID, FINANCE_ID},
+};
 use std::{
     fs,
     io::ErrorKind,
@@ -10,16 +13,30 @@ pub(super) struct OfficialModuleDescriptor {
     pub id: &'static str,
     pub resource: &'static str,
     pub migration: u8,
+    pub required_permissions: &'static [&'static str],
+    pub upgrades: bool,
 }
 
 pub(super) const FINANCE: OfficialModuleDescriptor = OfficialModuleDescriptor {
     id: FINANCE_ID,
     resource: "official/finance.wbpkg",
     migration: 1,
+    required_permissions: &["engine", "finance"],
+    upgrades: false,
 };
 
+pub(super) const CS2: OfficialModuleDescriptor = OfficialModuleDescriptor {
+    id: CS2_ID,
+    resource: "official/cs2.wbpkg",
+    migration: 1,
+    required_permissions: &["storage", "dialog.open", "engine", "engine.exec_paths"],
+    upgrades: true,
+};
+
+pub(super) const MODULES: &[&OfficialModuleDescriptor] = &[&FINANCE, &CS2];
+
 pub(super) fn descriptor(id: &str) -> Option<&'static OfficialModuleDescriptor> {
-    (id == FINANCE_ID).then_some(&FINANCE)
+    MODULES.iter().copied().find(|module| module.id == id)
 }
 
 pub(super) fn package_path(
@@ -38,7 +55,9 @@ pub(super) fn package_path(
     // 开发时由 beforeDevCommand 生成同一份包，路径不接受前端输入。
     #[cfg(debug_assertions)]
     {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/finance.wbpkg");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("bundled")
+            .join(descriptor.resource.trim_start_matches("official/"));
         if super::local_path(&path) && path.is_file() {
             return Ok(path);
         }

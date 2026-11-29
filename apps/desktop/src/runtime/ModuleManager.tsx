@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Dialog } from "@workbench/ui";
-import type { ModuleManifest } from "@workbench/manifest";
+import { CS2_MODULE_ID, type ModuleManifest } from "@workbench/manifest";
 import type { ModulePermission } from "./bridge";
 import { moduleApi, type ModuleRecord } from "./module-api";
 import { describeModuleError, type useModules } from "./use-modules";
@@ -21,6 +21,11 @@ const permissionNames: Record<string, string> = {
   "engine.exec_paths": "经确认后把已选路径作为可执行路径传给引擎",
 };
 
+const officialModules = [
+  { id: FINANCE_WORKBENCH, name: "金融指标", action: "安装官方金融模块" },
+  { id: CS2_MODULE_ID, name: "CS2 高光录制", action: "安装官方 CS2 模块" },
+];
+
 function permissionName(permission: ModulePermission) {
   return permissionNames[permission] ?? permission;
 }
@@ -31,6 +36,8 @@ type Approval =
   | { kind: "revoke"; record: ModuleRecord; permission: ModulePermission };
 
 function cleanupItems(manifest: ModuleManifest) {
+  if (manifest.id === CS2_MODULE_ID)
+    return ["CS2 模块文件、本地引擎、缓存和运行日志", "CS2 模块保存的路径授权、界面选项和其他设置"];
   if (manifest.id === FINANCE_WORKBENCH)
     return [
       "金融模块文件、本地引擎及运行日志",
@@ -91,6 +98,18 @@ export function ModuleManager({
       setBusy(false);
     }
   }
+  function previewInstall(officialId?: string) {
+    void run(async () => {
+      const preview = await moduleApi.preview(officialId);
+      if (!preview) return;
+      if (!mounted.current) {
+        await moduleApi.discard(preview.ticket);
+        return;
+      }
+      stagedTicket.current = preview.ticket;
+      setApproval({ kind: "install", ...preview });
+    });
+  }
   function cancelApproval() {
     if (busy || !approval) return;
     const requested = approval;
@@ -133,22 +152,7 @@ export function ModuleManager({
     <section className="settings-section" aria-labelledby="module-management-title">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="module-management-title">模块管理</h2>
-        <Button
-          size="sm"
-          disabled={busy || catalog.loading}
-          onClick={() =>
-            void run(async () => {
-              const preview = await moduleApi.preview();
-              if (!preview) return;
-              if (!mounted.current) {
-                await moduleApi.discard(preview.ticket);
-                return;
-              }
-              stagedTicket.current = preview.ticket;
-              setApproval({ kind: "install", ...preview });
-            })
-          }
-        >
+        <Button size="sm" disabled={busy || catalog.loading} onClick={() => previewInstall()}>
           安装本地 .wbpkg
         </Button>
       </div>
@@ -169,30 +173,40 @@ export function ModuleManager({
       {catalog.loading && <p role="status">正在读取模块…</p>}
       {!catalog.loading &&
         !catalog.error &&
-        !catalog.pending.includes(FINANCE_WORKBENCH) &&
-        !catalog.modules.some(({ manifest }) => manifest.id === FINANCE_WORKBENCH) && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3">
-            <div>
-              <h3 className="font-medium">金融指标</h3>
-              <p>官方模块 · 安装包内置资源</p>
-              {catalog.officialErrors[FINANCE_WORKBENCH] && (
-                <p role="alert">{catalog.officialErrors[FINANCE_WORKBENCH]}</p>
-              )}
-            </div>
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await moduleApi.reinstallFinance();
-                  await catalog.refresh();
-                })
-              }
+        officialModules
+          .filter(
+            ({ id }) =>
+              !catalog.pending.includes(id) &&
+              !catalog.modules.some(({ manifest }) => manifest.id === id),
+          )
+          .map(({ id, name, action }) => (
+            <div
+              key={id}
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3"
             >
-              安装官方金融模块
-            </Button>
-          </div>
-        )}
+              <div>
+                <h3 className="font-medium">{name}</h3>
+                <p>官方模块 · 安装包内置资源</p>
+                {catalog.officialErrors[id] && <p role="alert">{catalog.officialErrors[id]}</p>}
+              </div>
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  if (id === CS2_MODULE_ID) {
+                    previewInstall(id);
+                    return;
+                  }
+                  void run(async () => {
+                    await moduleApi.reinstallFinance();
+                    await catalog.refresh();
+                  });
+                }}
+              >
+                {action}
+              </Button>
+            </div>
+          ))}
       {!catalog.loading && !catalog.error && !catalog.modules.length && <p>还未安装模块。</p>}
       {catalog.modules.map((record) => (
         <article key={record.manifest.id} className="space-y-2 border-t border-border py-3">
@@ -351,6 +365,11 @@ export function ModuleManager({
             <div className="mt-3 text-sm font-semibold text-destructive">
               删除后无法恢复这些内容。
             </div>
+            {approval.record.manifest.id === CS2_MODULE_ID && (
+              <p className="mt-2 text-sm">
+                保留你选择的 .dem、成品目录、工作目录及其中的视频和其他文件。
+              </p>
+            )}
           </>
         )}
         {approval?.kind === "revoke" && (

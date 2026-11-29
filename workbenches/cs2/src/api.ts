@@ -1,0 +1,215 @@
+import {
+  createWorkbenchSdk,
+  WorkbenchError,
+  type Cs2PathRole,
+  type Cs2Tool,
+  type EngineProgress,
+  type JsonValue,
+  type ModulePathHandle,
+} from "@workbench/sdk";
+
+export type Tool = Cs2Tool;
+export const tools = ["cs2", "hlae", "ffmpeg"] as const satisfies readonly Tool[];
+export type PathRole = Cs2PathRole;
+export type PathSource = "pick" | "detected" | "default";
+
+export type SelectedPath = ModulePathHandle;
+
+export type SelectedPaths = Partial<Record<PathRole, SelectedPath>>;
+export type Candidates = Partial<Record<Tool, { name: string; path: string }>>;
+
+export interface Settings {
+  aspect: "16:9" | "4:3-stretched";
+  xray: boolean;
+  victimCompilation: boolean;
+  victimAfter: string;
+  keepRaw: boolean;
+}
+
+export const defaults: Settings = {
+  aspect: "16:9",
+  xray: false,
+  victimCompilation: false,
+  victimAfter: "1.5",
+  keepRaw: false,
+};
+
+export interface Player {
+  steamid64: string;
+  name: string;
+}
+
+export interface Highlight {
+  id: number;
+  round: number;
+  types: string[];
+  tags: string[];
+  duration_s: number;
+}
+
+export interface Inspection {
+  players: Player[];
+  highlights: Highlight[];
+}
+
+export interface SpaceCheck {
+  sufficient: boolean;
+  volumes: {
+    label: string;
+    requiredBytes: number;
+    availableBytes: number;
+    missingBytes: number;
+  }[];
+}
+
+export interface ClipIdentity {
+  id?: number;
+  round?: number;
+  kill_index?: number | null;
+  perspective?: "player" | "victim";
+}
+
+export interface OutputFile {
+  output: string;
+  probe?: { duration_s?: number } | null;
+}
+
+export interface BatchResult {
+  output_dir: string;
+  summary?: string | null;
+  segments: (ClipIdentity & OutputFile)[];
+  compilations: Partial<Record<"player" | "victim", OutputFile>>;
+  failures: (ClipIdentity & { code: string; message: string })[];
+  uncompleted?: ClipIdentity[];
+}
+
+export type TaskState = EngineProgress;
+
+export interface RecordingBookmark {
+  taskId: string;
+  victimCompilation: boolean;
+}
+
+function object(value: JsonValue | undefined) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
+}
+
+export function payload<T>(state: TaskState, key: string): T | undefined {
+  const value = object(state.result)?.[key];
+  return object(value) ? (value as T) : undefined;
+}
+
+export function requirePayload<T>(state: TaskState, key: string): T {
+  if (state.error) throw new WorkbenchError(state.error.code, state.error.message);
+  if (state.status !== "succeeded") throw new Error("引擎任务未完成。");
+  const result = payload<T>(state, key);
+  if (!result) throw new Error("引擎没有返回本次任务的结果。");
+  return result;
+}
+
+export function parseSettings(value: JsonValue): Settings {
+  const data = object(value);
+  const after = data?.victimAfter;
+  return {
+    aspect: data?.aspect === "4:3-stretched" ? data.aspect : defaults.aspect,
+    xray: data?.xray === true,
+    victimCompilation: data?.victimCompilation === true,
+    victimAfter:
+      typeof after === "number" && Number.isFinite(after) && after >= 0
+        ? String(after)
+        : defaults.victimAfter,
+    keepRaw: data?.keepRaw === true,
+  };
+}
+
+export function recordingSettings(settings: Settings) {
+  return {
+    aspect: settings.aspect,
+    xray: settings.xray,
+    victimCompilation: settings.victimCompilation,
+    victimAfter: Number(settings.victimAfter),
+    keepRaw: settings.keepRaw,
+  };
+}
+
+const sdk = createWorkbenchSdk({ timeoutMs: 120_000 });
+const settingsKey = "recording-options";
+const recordingKey = "last-recording";
+
+export interface Cs2Api {
+  probe: () => Promise<{
+    available: boolean;
+    error?: string;
+    cs2?: { selected: SelectedPaths; candidates: Candidates };
+  }>;
+  pick: (role: PathRole, source?: PathSource) => Promise<SelectedPath | null>;
+  start: (input: JsonValue, paths: string[], execPaths?: string[]) => Promise<{ taskId: string }>;
+  progress: (id: string) => Promise<TaskState>;
+  cancel: (id: string) => Promise<null>;
+  openOutput: (id: string, path?: string) => Promise<null>;
+  loadSettings: () => Promise<Settings>;
+  saveSettings: (settings: Settings) => Promise<null>;
+  loadBookmark: () => Promise<RecordingBookmark | null>;
+  saveBookmark: (recording: RecordingBookmark | null) => Promise<null>;
+}
+
+export const cs2Api: Cs2Api = {
+  probe: () => sdk.engine.probe({ cs2: true }),
+  pick: (role, source = "pick") => sdk.dialog.open({ cs2: { role, source } }),
+  start: (input, paths, execPaths) =>
+    sdk.engine.start({ input, paths, ...(execPaths && { execPaths }) }),
+  progress: sdk.engine.progress,
+  cancel: sdk.engine.cancel,
+  openOutput: sdk.engine.openOutput,
+  async loadSettings() {
+    return parseSettings(await sdk.storage.get(settingsKey));
+  },
+  saveSettings: (settings) => sdk.storage.set(settingsKey, recordingSettings(settings)),
+  async loadBookmark() {
+    const value = object(await sdk.storage.get(recordingKey));
+    return typeof value?.taskId === "string"
+      ? { taskId: value.taskId, victimCompilation: value.victimCompilation === true }
+      : null;
+  },
+  saveBookmark: (recording) =>
+    recording
+      ? sdk.storage.set(recordingKey, {
+          taskId: recording.taskId,
+          victimCompilation: recording.victimCompilation,
+        })
+      : sdk.storage.remove(recordingKey),
+};
+
+export function connectCs2Module() {
+  const applyTheme = (theme: string) =>
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  let active = true;
+  let receivedTheme = false;
+  const unsubscribe = sdk.app.onThemeChange((theme) => {
+    receivedTheme = true;
+    applyTheme(theme);
+  });
+  void sdk.app
+    .getTheme()
+    .then((theme) => {
+      if (active && !receivedTheme) applyTheme(theme);
+    })
+    .catch(() => undefined);
+  return () => {
+    active = false;
+    unsubscribe();
+    sdk.dispose();
+  };
+}
+
+export function displayError(error: unknown): string {
+  if (error instanceof WorkbenchError) {
+    if (error.code === "PERMISSION_DENIED") {
+      return "权限已撤销或未授权。请在设置的模块管理中检查 CS2 高光的权限。";
+    }
+    if (error.code === "HLAE_TOO_OLD" || error.code === "HLAE_VERSION_UNKNOWN") {
+      return "请更新到 HLAE 2.193.2 或更新版本，然后重新选择 HLAE.exe。";
+    }
+  }
+  return error instanceof Error ? error.message : "CS2 操作未完成，请重试。";
+}

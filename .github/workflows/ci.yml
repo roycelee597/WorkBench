@@ -125,10 +125,15 @@ jobs:
         with:
           version: "0.12.17"
           enable-cache: true
-          cache-dependency-glob: engines/finance/uv.lock
+          cache-dependency-glob: |
+            engines/finance/uv.lock
+            engines/cs2/uv.lock
 
-      - name: 打包官方金融模块并验证引擎版本
-        run: pnpm finance:package
+      - name: 打包官方模块并验证引擎版本
+        run: pnpm official:package
+
+      - name: 验证打包后的 CS2 引擎宿主协议
+        run: uv run --project engines/cs2 --locked python engines/cs2/scripts/verify_sidecar.py
 
       - name: 验证原生模块、引擎和桌面服务
         run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib

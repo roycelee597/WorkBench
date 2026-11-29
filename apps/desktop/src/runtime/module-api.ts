@@ -118,8 +118,11 @@ export const moduleApi = {
     });
     return startup;
   },
-  async preview() {
-    const preview = await invoke<ModulePreview | null>("module_preview");
+  async preview(officialId?: string) {
+    const preview = await invoke<ModulePreview | null>(
+      "module_preview",
+      officialId ? { officialId } : undefined,
+    );
     if (!preview) return null;
     try {
       return { ...preview, manifest: validateManifest(preview.manifest) };

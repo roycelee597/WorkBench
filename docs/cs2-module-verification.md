@@ -1,0 +1,42 @@
+# CS2 模块开发验收
+
+官方包位于安装包资源的 `official/cs2.wbpkg`。应用升级时自动安装官方模块，并在更新已安装模块时保留路径、选项及现有权限状态。引擎以当前用户身份运行，模块管理标明「完全信任」。在设置中重装会先显示包权限及引擎 SHA-256，等待确认后安装。
+
+## 在隔离实例中安装
+
+在 Windows 仓库根目录执行以下命令。换一个没用过的后缀即可创建新的空白隔离实例。
+
+```powershell
+pnpm install --frozen-lockfile
+uv run --project engines/cs2 --locked python engines/cs2/scripts/prepare_module_check.py local01
+$cs2CheckConfig = (Resolve-Path 'dist/cs2-module-check-local01/tauri.json').Path
+pnpm --filter desktop tauri dev --config $cs2CheckConfig
+```
+
+开发命令构建官方 `.wbpkg` 并启动桌面版。窗口标题应包含「CS2 验收」和后缀，应用标识为 `com.royce.workbench.cs2-check-local01`，测试数据在 `dist/cs2-module-check-local01/app/`。侧栏会出现「CS2 高光」。可以单独用 `pnpm cs2:package` 生成 `apps/desktop/src-tauri/bundled/cs2.wbpkg`。新版本的 CS2 包通过 `workbenches/cs2/manifest.json` 的版本号识别。
+
+## 手工核对
+
+1. 打开 CS2 工作台，核对工具探测及路径确认提示。取消确认后，候选路径不能用于录制；可通过系统对话框重新选择。选择用作夹具的无效 `.dem`，核对解析失败提示。
+2. 在隔离数据目录外分别创建合成 `.dem`、成品目录和工作目录，在三个位置放置可辨识的合成文件。记录已选的路径和选项后，从托盘退出并重新启动同一隔离实例，检查设置仍在。
+3. 在「设置 → 模块管理」卸载 CS2，核对确认框列出将删除的引擎、缓存、日志与设置，以及会保留的 `.dem` 和用户目录。确认后检查应用私有模块目录 `app/modules/com.royce.workbench.cs2/` 已删除，步骤 2 的合成文件仍在。再次启动时仍保持卸载。
+4. 点击「安装官方 CS2 模块」，核对确认框的「完全信任」提示和引擎摘要。确认后，CS2 入口恢复，并显示初始设置。撤销「启动和管理本地引擎」或「通过文件选择框取得路径授权」后，相关调用应得到 `PERMISSION_DENIED` 提示。
+5. 合成测试已覆盖编号选择、空间不足、录制互斥、取消和保留已发布成品。工作目录沿用录制引擎的 ASCII 路径要求。如果成品目录带中文，仍可保存视频，请另选一个英文工作目录。
+
+## iframe 安全边界
+
+在上述隔离开发窗口打开 CS2 模块。在 WebView2 开发者工具的 **Console** 中，从执行上下文下拉列表选择 `wbpkg.localhost` 的 CS2 iframe。检查 `window.top !== window` 为 `true`、`window.origin` 为 `"null"`，并检查读取 `parent.document` 抛出 `SecurityError`。当前 Windows WebView2 可能会注入 `window.__TAURI_INTERNALS__` 和 `window.ipc`，所以应当验证只读调用能否到达宿主。
+
+```javascript
+await Promise.race([
+  Promise.resolve()
+    .then(() => window.__TAURI_INTERNALS__?.invoke("plugin:app|version"))
+    .then(
+      (version) => (version ? "收到宿主版本" : "无 IPC 接口"),
+      () => "宿主拒绝",
+    ),
+  new Promise((resolve) => setTimeout(() => resolve("未收到 IPC 回应"), 2_000)),
+]);
+```
+
+iframe 中的检查应返回「未收到 IPC 回应」「宿主拒绝」或「无 IPC 接口」。切换回顶层主窗口，运行 `await window.__TAURI_INTERNALS__.invoke("plugin:app|version")`，应返回实际应用版本。切换回 CS2 iframe，执行 `await fetch("http://ipc.localhost/")`，请求应被 CSP 拦截。最后通过 CS2 界面的按钮触发系统文件选择框，核对 SDK 消息桥和宿主授权可正常工作。自动化用例覆盖模块入口的 CSP、iframe 的沙盒标记、消息来源和实时权限验证。

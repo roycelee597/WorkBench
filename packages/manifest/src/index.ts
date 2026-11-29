@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const CORE_MODULE_ID = "com.royce.workbench.general";
 export const FINANCE_MODULE_ID = "com.royce.workbench.finance";
+export const CS2_MODULE_ID = "com.royce.workbench.cs2";
 export const MODULE_PERMISSIONS = [
   "storage",
   "notifications",

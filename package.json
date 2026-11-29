@@ -13,8 +13,11 @@
   "scripts": {
     "finance:engine": "uv run --project engines/finance --locked --group build python engines/finance/scripts/build_sidecar.py",
     "finance:package": "pnpm finance:engine && pnpm --filter @workbench/finance build && uv run --project engines/finance --locked python engines/finance/scripts/package_module.py",
+    "cs2:engine": "uv run --project engines/cs2 --locked --group build python engines/cs2/scripts/build_sidecar.py",
+    "cs2:package": "pnpm cs2:engine && pnpm --filter @workbench/cs2 build && uv run --project engines/cs2 --locked python engines/cs2/scripts/package_module.py",
+    "official:package": "pnpm finance:package && pnpm cs2:package",
     "dev": "pnpm --filter desktop tauri dev",
-    "build": "pnpm finance:package && pnpm --filter desktop tauri build",
+    "build": "pnpm official:package && pnpm --filter desktop tauri build",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "vitest run --passWithNoTests",

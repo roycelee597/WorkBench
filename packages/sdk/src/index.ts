@@ -3,12 +3,14 @@ import {
   MODULE_PROTOCOL,
   type CalendarInput,
   type CalendarPatch,
+  type EngineProbeOptions,
   type EngineStartInput,
   type FinancePreferenceWrite,
   type FinanceThresholdInput,
   type FinanceUpdateMode,
   type JsonValue,
   type MemoInput,
+  type ModuleDialogOptions,
   type ModuleRequest,
   type ModuleSubscription,
   type ModuleTheme,
@@ -256,14 +258,16 @@ export function createWorkbenchSdk(options: WorkbenchSdkOptions = {}) {
         client.on(event, listen),
     },
     dialog: {
-      open: () => request("dialog.open", {}),
+      open: (options: ModuleDialogOptions = {}) => request("dialog.open", options),
     },
     engine: {
       start: (input: EngineStartInput) => request("engine.start", input),
       progress: (taskId: string) => request("engine.progress", { taskId }),
       cancel: (taskId: string) => request("engine.cancel", { taskId }),
       logs: (taskId: string) => request("engine.logs", { taskId }),
-      probe: () => request("engine.probe", {}),
+      probe: (options: EngineProbeOptions = {}) => request("engine.probe", options),
+      openOutput: (taskId: string, path?: string) =>
+        request("engine.openOutput", path === undefined ? { taskId } : { taskId, path }),
     },
     // 这些端点只由官方金融模块得到授权。
     finance: {
