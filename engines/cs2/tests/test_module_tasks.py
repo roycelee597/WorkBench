@@ -1,6 +1,8 @@
 import io
 import json
+import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -57,6 +59,8 @@ def synthetic(tmp_path, monkeypatch):
                 "operation": operation,
                 "playerId": _PLAYER,
                 "selectedIds": [1],
+                "platform": "完美",
+                "matchTime": "2026-12-01_2130",
                 **fields,
             },
             "paths": [str(path) for path in (demo, output, work)],
@@ -102,6 +106,46 @@ def test_native_request_cannot_use_paths_in_input(monkeypatch, capsys, synthetic
     assert error["code"] == "INVALID_TASK"
 
 
+def test_native_metadata_uses_only_demo_handle(monkeypatch, capsys, synthetic):
+    stamp = datetime(2026, 12, 1, 21, 30).timestamp()
+    os.utime(synthetic.demo, (stamp, stamp))
+    _stdin(
+        monkeypatch,
+        {
+            "input": {"operation": "demo_metadata"},
+            "paths": [str(synthetic.demo)],
+            "execPaths": [],
+        },
+    )
+    assert cli.main([]) == 0
+    assert _messages(capsys) == [
+        {
+            "type": "result",
+            "metadata": {"platform": "其他", "matchTime": "2026-12-01_2130", "timeSource": "file"},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"platform": "..\\官匹"},
+        {"platform": "CON"},
+        {"platform": None},
+        {"matchTime": "2026-12-01_21:30"},
+        {"matchTime": "2026-02-29_2130"},
+        {"matchTime": "2026-12-01_2400"},
+        {"matchTime": None},
+    ],
+)
+def test_native_batch_rejects_invalid_output_naming(monkeypatch, capsys, synthetic, override):
+    _stdin(monkeypatch, synthetic.request("preflight", **override))
+    assert cli.main([]) != 0
+    (error,) = _messages(capsys)
+    assert error["code"] == "INVALID_TASK"
+    assert not synthetic.output.exists()
+
+
 def test_native_preflight_reports_each_volume_and_never_launches(monkeypatch, capsys, synthetic):
     def volume(path):
         if path.is_relative_to(synthetic.output):
@@ -129,11 +173,12 @@ def test_native_preflight_reports_each_volume_and_never_launches(monkeypatch, ca
 @pytest.mark.parametrize("victims", [False, True])
 def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, victims):
     def record_batch(
-        template, clips, _worker, _progress, _warning, *, victim_compilation, on_cancel
+        template, clips, _worker, _progress, _warning, *, victim_compilation, on_cancel, naming
     ):
         assert template.xray and template.keep_raw
         assert template.aspect == "4:3-stretched"
         assert victim_compilation is victims and callable(on_cancel)
+        assert naming.folder == "完美_2026-12-01_2130"
         assert [clip.perspective for clip in clips] == (
             ["player", "victim"] if victims else ["player"]
         )
@@ -142,7 +187,7 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
         return {
             "output_dir": str(synthetic.output),
             "segments": [],
-            "compilations": {"player": {"output": str(synthetic.output / "highlights.mp4")}},
+            "compilations": {"player": {"output": str(synthetic.output / "高光合集.mp4")}},
             "failures": [],
         }
 
@@ -188,6 +233,7 @@ def test_native_cancel_emits_saved_summary_before_terminal_error(monkeypatch, ca
     assert error["type"] == "error" and error["code"] == "CANCELLED"
     saved = result["batch"]
     assert saved["cancelled"] is True and len(saved["segments"]) == 1
+    assert Path(saved["output_dir"]) == synthetic.output / "完美_2026-12-01_2130"
     assert len(saved["uncompleted"]) == 1
     assert json.loads(Path(saved["summary"]).read_text(encoding="utf-8"))["cancelled"]
     assert Path(saved["segments"][0]["output"]).is_file()
@@ -210,12 +256,15 @@ def test_run_task_file_accepts_batch_paths_and_options(tmp_path):
                 "xray": True,
                 "victim_compilation": True,
                 "victim_after": 2.5,
+                "platform": "5E",
+                "match_time": "2026-11-30_1820",
             }
         )
     )
     task = cli.read_task(path)
     assert task.selected_ids == (1, 2)
     assert task.xray and task.victim_compilation and task.victim_after == 2.5
+    assert task.naming.folder == "5E_2026-11-30_1820"
     assert task.work_dir == tmp_path / "out" / ".cs2-work"
 
 
