@@ -4,6 +4,7 @@ import os
 import sys
 from datetime import datetime
 from pathlib import Path
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_IFDIR, S_IFLNK, S_IFREG
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +30,21 @@ def _messages(capsys):
 def _stdin(monkeypatch, payload):
     input_ = json.dumps(payload, ensure_ascii=False) + "\n"
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(input_.encode("utf-8"))))
+
+
+@pytest.fixture
+def production_layout(tmp_path, monkeypatch):
+    appdata = tmp_path / "LocalAppData"
+    module = appdata / "com.royce.workbench" / "modules" / "com.royce.workbench.cs2"
+    scratch = module / "cache" / ("a" * 32)
+    scratch.mkdir(parents=True)
+    data = module / "data"
+    data.mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(appdata))
+    monkeypatch.setenv("TEMP", str(scratch))
+    monkeypatch.setenv("TMP", str(scratch))
+    monkeypatch.chdir(data)
+    return SimpleNamespace(scratch=scratch, marker=scratch / "cancel", data=data)
 
 
 @pytest.fixture
@@ -127,6 +143,119 @@ def test_native_metadata_uses_only_demo_handle(monkeypatch, capsys, synthetic):
 
 
 @pytest.mark.parametrize(
+    ("operation", "result_key"),
+    [("validate_tool", "tool"), ("demo_metadata", "metadata"), ("inspect", "inspect")],
+)
+def test_native_requests_accept_production_layout_cancel_marker(
+    monkeypatch, capsys, synthetic, production_layout, operation, result_key
+):
+    fields = {"operation": operation}
+    path = synthetic.demo
+    if operation == "validate_tool":
+        fields["tool"] = "ffmpeg"
+        path = synthetic.tools[2]
+    _stdin(
+        monkeypatch,
+        {
+            "input": fields,
+            "paths": [str(path)],
+            "cancelFile": str(production_layout.marker),
+        },
+    )
+    assert cli.main([]) == 0
+    result = _messages(capsys)[-1]
+    assert result["type"] == "result" and result_key in result
+    assert not production_layout.marker.exists()
+    assert not list(production_layout.data.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("field", "index", "name"),
+    [
+        ("paths", 0, "fixture.dem"),
+        ("paths", 1, "output"),
+        ("paths", 2, "work"),
+        ("execPaths", 2, "ffmpeg.exe"),
+    ],
+)
+def test_native_requests_still_reject_user_paths_in_production_layout(
+    monkeypatch, capsys, synthetic, production_layout, field, index, name
+):
+    payload = synthetic.request("preflight")
+    payload[field][index] = str(production_layout.scratch / name)
+    payload["cancelFile"] = str(production_layout.marker)
+    _stdin(monkeypatch, payload)
+    assert cli.main([]) != 0
+    assert _messages(capsys) == [
+        {
+            "type": "error",
+            "code": "PERMISSION_DENIED",
+            "message": "录制任务不能使用正式版 WorkBench 数据目录。",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "path_kind", ["relative", "wrong_filename", "wrong_directory", "missing_directory"]
+)
+def test_native_requests_reject_invalid_cancel_marker_paths(production_layout, path_kind):
+    scratch = production_layout.scratch
+    marker = {
+        "relative": Path(scratch.name) / "cancel",
+        "wrong_filename": scratch / "cancel.txt",
+        "wrong_directory": scratch.with_name("unexpected") / "cancel",
+        "missing_directory": scratch.with_name("b" * 32) / "cancel",
+    }[path_kind]
+    source = io.BytesIO(json.dumps({"cancelFile": str(marker)}).encode())
+    with pytest.raises(RecordError, match="取消标记") as failure:
+        module_tasks.read_module_task(source)
+    assert failure.value.code == "INVALID_TASK"
+
+
+@pytest.mark.parametrize(
+    ("target", "mode", "attributes"),
+    [
+        ("scratch", S_IFLNK, 0),
+        ("scratch", S_IFDIR, FILE_ATTRIBUTE_REPARSE_POINT),
+        ("marker", S_IFLNK, 0),
+        ("marker", S_IFREG, FILE_ATTRIBUTE_REPARSE_POINT),
+    ],
+)
+def test_native_requests_reject_linked_cancel_marker_or_parent(
+    monkeypatch, production_layout, target, mode, attributes
+):
+    subject = getattr(production_layout, target)
+    real_lstat = Path.lstat
+
+    def lstat(path):
+        if path == subject:
+            return SimpleNamespace(st_mode=mode, st_file_attributes=attributes)
+        return real_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    source = io.BytesIO(json.dumps({"cancelFile": str(production_layout.marker)}).encode())
+    with pytest.raises(RecordError, match="必须是普通") as failure:
+        module_tasks.read_module_task(source)
+    assert failure.value.code == "INVALID_TASK"
+
+
+def test_native_respects_preexisting_cancel_marker(
+    monkeypatch, capsys, tmp_path, production_layout
+):
+    production_layout.marker.touch()
+    _stdin(
+        monkeypatch,
+        {
+            "input": {"operation": "validate_tool", "tool": "ffmpeg"},
+            "paths": [str(tmp_path / "ffmpeg.exe")],
+            "cancelFile": str(production_layout.marker),
+        },
+    )
+    assert cli.main([]) != 0
+    assert _messages(capsys)[-1]["code"] == "CANCELLED"
+
+
+@pytest.mark.parametrize(
     "override",
     [
         {"platform": "..\\官匹"},
@@ -208,8 +337,10 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
     assert Path(result["summary"]).name == "batch-results.json"
 
 
-def test_native_cancel_emits_saved_summary_before_terminal_error(monkeypatch, capsys, synthetic):
-    marker = synthetic.demo.parent / "cancel"
+def test_native_cancel_emits_saved_summary_before_terminal_error(
+    monkeypatch, capsys, synthetic, production_layout
+):
+    marker = production_layout.marker
 
     def record_multiple(items, *_args, completed, **_kwargs):
         _, output = items[0]

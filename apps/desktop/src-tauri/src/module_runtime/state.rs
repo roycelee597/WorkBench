@@ -1025,7 +1025,7 @@ mod tests {
     fn cs2_replaces_only_a_verified_newer_version_and_keeps_state() {
         use super::super::official::CS2;
         let (dir, mut store) = fixture();
-        let first = cs2_bundle(dir.path(), "0.1.0", true);
+        let first = cs2_bundle(dir.path(), "0.1.1", true);
         assert!(
             super::super::archive::stage_package(
                 &first,
@@ -1045,17 +1045,17 @@ mod tests {
         fs::write(&confirmed, b"synthetic authorized paths").unwrap();
         store.revoke(CS2.id, "engine.exec_paths").unwrap();
 
-        let changed = cs2_bundle(dir.path(), "0.2.0", false);
+        let changed = cs2_bundle(dir.path(), "0.1.2", false);
         assert!(
             store
                 .ensure_official(&CS2, true, || Ok(changed))
                 .unwrap_err()
                 .contains("SHA-256")
         );
-        assert_eq!(store.active(CS2.id).unwrap().manifest.version, "0.1.0");
+        assert_eq!(store.active(CS2.id).unwrap().manifest.version, "0.1.1");
         assert!(old_install.is_dir());
 
-        let update = cs2_bundle(dir.path(), "0.2.0", true);
+        let update = cs2_bundle(dir.path(), "0.1.2", true);
         store.ensure_official(&CS2, true, || Ok(update)).unwrap();
         assert!(!old_install.exists());
         drop(store);
@@ -1063,7 +1063,7 @@ mod tests {
         let mut store = reopen(&dir, "com.example.cs2-lifecycle");
         store.ensure_official(&CS2, true, || Ok(first)).unwrap();
         let after = store.active(CS2.id).unwrap();
-        assert_eq!(after.manifest.version, "0.2.0");
+        assert_eq!(after.manifest.version, "0.1.2");
         assert_eq!(storage_read(after).unwrap().get("options"), Some(&settings));
         assert_eq!(fs::read(confirmed).unwrap(), b"synthetic authorized paths");
         assert!(
