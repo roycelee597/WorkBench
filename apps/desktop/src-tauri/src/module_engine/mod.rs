@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -105,6 +105,31 @@ struct ModuleTasks {
     cs2_paths: cs2::Authorizations,
     tasks: VecDeque<Task>,
     stopping: Option<Uuid>,
+}
+
+impl ModuleTasks {
+    fn accept_cs2_demo(
+        &mut self,
+        path: &Path,
+        data: &Path,
+        exiting: bool,
+    ) -> Result<Value, EngineError> {
+        if exiting || self.stopping.is_some() {
+            return Err(EngineError::new("ENGINE_BUSY", "应用或模块正在关闭"));
+        }
+        if self
+            .tasks
+            .iter()
+            .any(|task| task.cs2_output.is_some() && active(task))
+        {
+            return Err(EngineError::new(
+                "ENGINE_BUSY",
+                "CS2 正在录制，请等录制结束后再拖入 demo",
+            ));
+        }
+        let picked = cs2::pick_demo(path, data)?;
+        cs2::save(data, &mut self.cs2_paths, cs2::Role::Demo, picked)
+    }
 }
 
 struct SelectedPath {
@@ -400,17 +425,10 @@ pub(crate) fn module_accept_cs2_drop(
                 cs2::require(CS2_ID, &module.grants, false)?;
                 let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
                 let tasks = all.entry(CS2_ID.into()).or_default();
-                cs2_drop::require_idle(
-                    state.exiting.load(Ordering::SeqCst)
-                        || tasks.stopping.is_some()
-                        || tasks.tasks.iter().any(active),
-                )?;
-                let picked = cs2::pick_demo(&path, &module.data_dir)?;
-                cs2::save(
+                tasks.accept_cs2_demo(
+                    &path,
                     &module.data_dir,
-                    &mut tasks.cs2_paths,
-                    cs2::Role::Demo,
-                    picked,
+                    state.exiting.load(Ordering::SeqCst),
                 )
             })())
         })
@@ -1100,6 +1118,48 @@ pub async fn module_engine_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn demo_drop_allows_background_tasks_but_blocks_recording_and_shutdown() {
+        let fixture = tempfile::tempdir().unwrap();
+        let demo = fixture.path().join("fixture.dem");
+        std::fs::write(&demo, b"synthetic").unwrap();
+        let module = fixture.path().join("module");
+        std::fs::create_dir(&module).unwrap();
+        let data = module.join("data");
+        let background = Task {
+            id: "synthetic".into(),
+            status: Arc::new(SharedStatus::default()),
+            job: Arc::new(windows_job::Job::empty_for_test()),
+            control: None,
+            cs2_output: None,
+            updating: false,
+        };
+        let mut tasks = ModuleTasks::default();
+        tasks.tasks.push_back(background);
+        assert!(active(&tasks.tasks[0]));
+        let selection = tasks.accept_cs2_demo(&demo, &data, false).unwrap();
+        assert_eq!(selection["name"], "fixture.dem");
+        assert!(Uuid::parse_str(selection["handle"].as_str().unwrap()).is_ok());
+
+        tasks.tasks[0].cs2_output = Some(fixture.path().join("output"));
+        assert_eq!(
+            tasks.accept_cs2_demo(&demo, &data, false).unwrap_err().code,
+            "ENGINE_BUSY"
+        );
+        tasks.tasks[0].status.state.lock().unwrap().state = State::Succeeded;
+        assert!(tasks.accept_cs2_demo(&demo, &data, false).is_ok());
+        assert_eq!(
+            tasks.accept_cs2_demo(&demo, &data, true).unwrap_err().code,
+            "ENGINE_BUSY"
+        );
+        tasks.stopping = Some(Uuid::new_v4());
+        assert_eq!(
+            tasks.accept_cs2_demo(&demo, &data, false).unwrap_err().code,
+            "ENGINE_BUSY"
+        );
+    }
 
     #[test]
     fn output_limit_rejects_oversize_line_without_retaining_it() {

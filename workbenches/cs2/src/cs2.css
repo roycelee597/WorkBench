@@ -204,8 +204,12 @@ body {
   background: var(--muted);
 }
 
-.cs2-demo-row .cs2-path {
+.cs2-demo-selection {
+  min-width: 0;
   max-width: min(100%, 28rem);
+}
+
+.cs2-demo-row .cs2-path {
   font-weight: 500;
 }
 

@@ -98,6 +98,7 @@ interface Plan {
 
 export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [paths, setPaths] = useState<SelectedPaths>({});
+  const [pendingDemoName, setPendingDemoName] = useState<string | null>(null);
   const [demoNaming, setDemoNaming] = useState<(DemoNaming & { handle: string }) | null>(null);
   const [candidates, setCandidates] = useState<Candidates>({});
   const [verified, setVerified] = useState<Partial<Record<Tool, ToolCheck>>>({});
@@ -129,6 +130,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     if (working.current || !pendingDemo.current) return;
     const demo = pendingDemo.current;
     pendingDemo.current = null;
+    setPendingDemoName(null);
     launch("metadata", (signal) => chooseDemo(demo, signal));
   }
 
@@ -220,6 +222,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   }
 
   async function initialize(signal: AbortSignal) {
+    setPendingDemoName(null);
     const [probe, preferences, saved] = await Promise.allSettled([
       api.probe(),
       api.loadSettings(),
@@ -269,7 +272,8 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     launch("setup", initialize);
     const unsubscribe = api.onDemoDrop((demo) => {
       pendingDemo.current = demo;
-      loadPendingDemo();
+      if (working.current) setPendingDemoName(demo.name);
+      else loadPendingDemo();
     });
     return () => {
       unsubscribe();
@@ -356,6 +360,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   }
 
   const busy = action !== null;
+  const demoName = pendingDemoName ?? paths.demo?.name;
   const toolCount = tools.filter((tool) => paths[tool] && verified[tool]?.ok).length;
   const types = [...new Set((highlights ?? []).flatMap((highlight) => highlight.types))];
   const visible = (highlights ?? []).filter(
@@ -564,9 +569,14 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
             </Button>
           </div>
           <div className="cs2-demo-row">
-            <span className="cs2-path" title={paths.demo?.name}>
-              {paths.demo?.name ?? "拖入单个 .dem，或点击「选择 Demo」"}
-            </span>
+            <div className="cs2-demo-selection" aria-live="polite">
+              <span className="cs2-path" title={demoName}>
+                {demoName ?? "拖入单个 .dem，或点击「选择 Demo」"}
+              </span>
+              {pendingDemoName !== null && (
+                <small className="cs2-quiet">等待当前步骤完成后读取</small>
+              )}
+            </div>
             <Button
               size="sm"
               disabled={busy || !paths.demo || !available}

@@ -62,16 +62,6 @@ pub(super) fn read_id(body: &InvokeBody) -> Result<Uuid, EngineError> {
     Err(EngineError::new("INVALID_REQUEST", "拖入请求参数无效"))
 }
 
-pub(super) fn require_idle(running: bool) -> Result<(), EngineError> {
-    if running {
-        return Err(EngineError::new(
-            "ENGINE_BUSY",
-            "CS2 正有任务运行，请等任务结束后再拖入 demo",
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,11 +113,5 @@ mod tests {
         ] {
             assert!(read_id(&InvokeBody::Json(value)).is_err());
         }
-    }
-
-    #[test]
-    fn a_running_task_blocks_drop_redemption() {
-        assert!(require_idle(false).is_ok());
-        assert_eq!(require_idle(true).unwrap_err().code, "ENGINE_BUSY");
     }
 }

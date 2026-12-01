@@ -290,6 +290,80 @@ it("接收宿主认可的拖入并重新读取预填信息，不沿用上一份 
   expect(button("开始录制").disabled).toBe(true);
 });
 
+it("环境检查期间立即显示拖入的 Demo，检查完成后才读取新文件", async () => {
+  vi.useFakeTimers();
+  const { api, selected, drop } = fixture();
+  selected.demo = path("demo");
+  api.progress.mockResolvedValueOnce({ status: "running" });
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  expect(api.start).toHaveBeenCalledExactlyOnceWith(
+    { operation: "validate_tool", tool: "cs2" },
+    ["fixture-cs2"],
+    undefined,
+  );
+
+  await act(async () => drop({ handle: "startup-drop", name: "启动时拖入.dem" }));
+  const demoRow = container.querySelector(".cs2-demo-row");
+  expect(demoRow?.textContent).toContain("启动时拖入.dem");
+  expect(demoRow?.textContent).toContain("等待当前步骤完成后读取");
+  expect(api.start).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(650);
+  });
+  expect(api.start).not.toHaveBeenCalledWith(
+    { operation: "demo_metadata" },
+    ["fixture-demo"],
+    undefined,
+  );
+  expect(api.start).toHaveBeenLastCalledWith(
+    { operation: "demo_metadata" },
+    ["startup-drop"],
+    undefined,
+  );
+  expect(demoRow?.textContent).toContain("启动时拖入.dem");
+  expect(demoRow?.textContent).not.toContain("等待当前步骤完成后读取");
+  expect(button("解析 Demo").disabled).toBe(false);
+});
+
+it("解析期间立即更新排队的文件名，完成后读取最后拖入的 Demo", async () => {
+  vi.useFakeTimers();
+  const { api, drop } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await click("选择 Demo");
+  api.progress.mockResolvedValueOnce({ status: "running" });
+  await click("解析 Demo");
+  expect(api.start).toHaveBeenLastCalledWith({ operation: "inspect" }, ["fixture-demo"], undefined);
+
+  await act(async () => drop({ handle: "first-drop", name: "第一份合成回放.dem" }));
+  const demoRow = container.querySelector(".cs2-demo-row");
+  expect(demoRow?.textContent).toContain("第一份合成回放.dem");
+  expect(demoRow?.textContent).toContain("等待当前步骤完成后读取");
+  await act(async () => drop({ handle: "last-drop", name: "最后一份合成回放.dem" }));
+  expect(demoRow?.textContent).toContain("最后一份合成回放.dem");
+  expect(demoRow?.textContent).not.toContain("第一份合成回放.dem");
+  expect(button("解析 Demo").disabled).toBe(true);
+  expect(api.start).toHaveBeenLastCalledWith({ operation: "inspect" }, ["fixture-demo"], undefined);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(650);
+  });
+  expect(api.start).not.toHaveBeenCalledWith(
+    { operation: "demo_metadata" },
+    ["first-drop"],
+    undefined,
+  );
+  expect(api.start).toHaveBeenLastCalledWith(
+    { operation: "demo_metadata" },
+    ["last-drop"],
+    undefined,
+  );
+  expect(demoRow?.textContent).toContain("最后一份合成回放.dem");
+  expect(demoRow?.textContent).not.toContain("等待当前步骤完成后读取");
+  expect(container.textContent).not.toContain("合成玩家");
+  expect(button("解析 Demo").disabled).toBe(false);
+});
+
 it("编辑平台或时间都会清除之前的空间预检，提交时使用编辑后的命名字段", async () => {
   const { api } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
