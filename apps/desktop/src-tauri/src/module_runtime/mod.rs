@@ -4,8 +4,9 @@ mod official;
 mod state;
 
 pub use archive::verify_engine;
-pub use manifest::FINANCE_ID;
+pub use manifest::{CS2_ID, FINANCE_ID};
 pub use state::ModuleState;
+pub(crate) use state::{read_json as read_module_json, write_json as write_module_json};
 
 use archive::stage_package;
 use state::{ModuleList, ModuleRecord, Preview, storage_read, storage_write};
@@ -35,12 +36,12 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         app.package_info().version.to_string(),
         Some(official::LegacyFinancePaths::from_app(app, parent)?),
     )?;
-    if let Err(error) = state.with_store(|store| {
-        store.ensure_official(&official::FINANCE, true, || {
-            official::package_path(app, &official::FINANCE)
-        })
-    }) {
-        eprintln!("官方金融模块尚未迁移，可在模块管理重试：{error}");
+    for descriptor in official::MODULES {
+        if let Err(error) = state.with_store(|store| {
+            store.ensure_official(descriptor, true, || official::package_path(app, descriptor))
+        }) {
+            eprintln!("官方模块 {} 安装或更新失败：{error}", descriptor.id);
+        }
     }
     Ok(())
 }
@@ -133,9 +134,22 @@ pub fn module_list(
 }
 
 #[tauri::command]
-pub async fn module_preview(window: WebviewWindow) -> Result<Option<Preview>, String> {
+pub async fn module_preview(
+    window: WebviewWindow,
+    official_id: Option<String>,
+) -> Result<Option<Preview>, String> {
     only_main(&window)?;
     let app = window.app_handle().clone();
+    if let Some(id) = official_id {
+        let descriptor = official::descriptor(&id).ok_or("没有附带此官方模块")?;
+        return async_runtime::spawn_blocking(move || {
+            let path = official::package_path(&app, descriptor)?;
+            app.state::<ModuleState>()
+                .with_store(|store| store.preview_official(descriptor, &path).map(Some))
+        })
+        .await
+        .map_err(|_| "官方模块包预检未完成")?;
+    }
     let Some(path) = pick_path(&app, false, Some("wbpkg")).await? else {
         return Ok(None);
     };
@@ -176,7 +190,10 @@ pub async fn module_reinstall_bundled(
     id: String,
 ) -> Result<ModuleRecord, String> {
     only_main(&window)?;
-    let descriptor = official::descriptor(&id).ok_or("没有附带此官方模块")?;
+    if id != FINANCE_ID {
+        return Err("请先预览官方模块并确认安装".into());
+    }
+    let descriptor = &official::FINANCE;
     let app = window.app_handle().clone();
     async_runtime::spawn_blocking(move || {
         app.state::<ModuleState>().with_store(|store| {

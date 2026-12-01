@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.royce.workbench",
   "build": {
-    "beforeDevCommand": "pnpm --dir ../.. finance:package && pnpm dev",
+    "beforeDevCommand": "pnpm --dir ../.. official:package && pnpm dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "pnpm build",
     "frontendDist": "../dist"
@@ -29,7 +29,10 @@
   },
   "bundle": {
     "active": true,
-    "resources": { "bundled/finance.wbpkg": "official/finance.wbpkg" },
+    "resources": {
+      "bundled/finance.wbpkg": "official/finance.wbpkg",
+      "bundled/cs2.wbpkg": "official/cs2.wbpkg"
+    },
     "targets": "all",
     "icon": [
       "icons/32x32.png",

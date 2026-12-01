@@ -116,17 +116,38 @@ export interface EngineTask {
 }
 export interface EngineProgress {
   status: "running" | "succeeded" | "failed" | "cancelled";
-  progress?: { done: number | null; total: number | null; current: string | number | null };
+  progress?: {
+    done: number | null;
+    total: number | null;
+    current: string | number | null;
+    stage?: string;
+    message?: string;
+  };
   result?: JsonValue;
   error?: { code: string; message: string };
 }
 export interface EngineProbe {
   available: boolean;
   error?: string;
+  cs2?: {
+    selected: Partial<Record<Cs2PathRole, Cs2PathHandle>>;
+    candidates: Partial<Record<Cs2Tool, { name: string; path: string }>>;
+  };
 }
 export interface ModulePathHandle {
   handle: string;
   name: string;
+  path?: string;
+}
+
+export type Cs2Tool = "cs2" | "hlae" | "ffmpeg";
+export type Cs2PathRole = Cs2Tool | "demo" | "output" | "work";
+export type Cs2PathHandle = ModulePathHandle & { path: string };
+export interface ModuleDialogOptions {
+  cs2?: { role: Cs2PathRole; source?: "pick" | "detected" | "default" };
+}
+export interface EngineProbeOptions {
+  cs2?: true;
 }
 
 type Rpc<Params, Result> = { params: Params; result: Result };
@@ -159,12 +180,13 @@ export interface WorkbenchMethods {
   "ui.confirm": Rpc<{ message: string }, boolean>;
   "ui.setTitle": Rpc<{ title: string }, null>;
   "ui.setBadge": Rpc<{ count: number }, null>;
-  "dialog.open": Rpc<Empty, ModulePathHandle | null>;
+  "dialog.open": Rpc<ModuleDialogOptions, ModulePathHandle | null>;
   "engine.start": Rpc<EngineStartInput, EngineTask>;
   "engine.progress": Rpc<EngineTask, EngineProgress>;
   "engine.cancel": Rpc<EngineTask, null>;
   "engine.logs": Rpc<EngineTask, string[]>;
-  "engine.probe": Rpc<Empty, EngineProbe>;
+  "engine.probe": Rpc<EngineProbeOptions, EngineProbe>;
+  "engine.openOutput": Rpc<EngineTask & { path?: string }, null>;
   "finance.snapshot": Rpc<Empty, FinanceModuleSnapshot>;
   "finance.cacheStatus": Rpc<Empty, FinanceCacheStatus>;
   "finance.listIndicators": Rpc<Empty, FinanceIndicator[]>;

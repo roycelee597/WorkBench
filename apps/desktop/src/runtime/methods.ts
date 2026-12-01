@@ -37,6 +37,18 @@ const eventInput = z.strictObject({
   all_day: z.boolean().optional(),
 });
 const engineTask = z.strictObject({ taskId: id });
+const cs2ModuleId = "com.royce.workbench.cs2";
+const dialogOptions = z
+  .strictObject({
+    cs2: z
+      .strictObject({
+        role: z.enum(["cs2", "hlae", "ffmpeg", "demo", "output", "work"]),
+        source: z.enum(["pick", "detected", "default"]).optional(),
+      })
+      .optional(),
+  })
+  .default({});
+const engineProbe = z.strictObject({ cs2: z.literal(true).optional() }).default({});
 const engineStart = z.strictObject({
   input: z.json(),
   paths: z.array(id).max(16).optional(),
@@ -92,14 +104,20 @@ export function moduleMethods(moduleId: string, ui: ModuleSurface) {
         throw new BridgeError("PERMISSION_DENIED", "该模块未获此权限，或权限已撤销");
       return run();
     });
-  const engine = async (operation: string, params: unknown = {}) => {
+  const hostCall = async (command: string, args: Record<string, unknown>) => {
     try {
-      return await invoke("module_engine_call", { id: moduleId, method: operation, params });
+      return await invoke(command, { id: moduleId, ...args });
     } catch (error) {
       const diagnostic = engineError.safeParse(error);
       if (diagnostic.success) throw new BridgeError(diagnostic.data.code, diagnostic.data.message);
       throw error;
     }
+  };
+  const engine = (operation: string, params: unknown = {}) =>
+    hostCall("module_engine_call", { method: operation, params });
+  const requireCs2 = () => {
+    if (moduleId !== cs2ModuleId)
+      throw new BridgeError("PERMISSION_DENIED", "仅官方 CS2 模块可使用此操作");
   };
   const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
   const db = moduleDataLayer;
@@ -292,14 +310,20 @@ export function moduleMethods(moduleId: string, ui: ModuleSurface) {
       ({ count }) => ui.setBadge(count),
     ),
     "dialog.open": method(
-      empty,
-      "interaction",
-      () => invoke("module_dialog_open", { id: moduleId }),
+      dialogOptions,
+      moduleId === cs2ModuleId ? "cs2-path" : "interaction",
+      ({ cs2 }) => {
+        if (cs2) {
+          requireCs2();
+          return hostCall("module_dialog_open", { cs2 });
+        }
+        return hostCall("module_dialog_open", {});
+      },
       "dialog.open",
     ),
     "engine.start": method(
       engineStart,
-      "interaction",
+      moduleId === cs2ModuleId ? "engine" : "interaction",
       (params) => {
         if (params.execPaths?.length && !ui.permissions().includes("engine.exec_paths"))
           throw new BridgeError("PERMISSION_DENIED", "该模块未获执行路径权限");
@@ -320,6 +344,23 @@ export function moduleMethods(moduleId: string, ui: ModuleSurface) {
       "engine",
     ),
     "engine.logs": method(engineTask, "engine", (params) => engine("logs", params), "engine"),
-    "engine.probe": method(empty, "engine", () => engine("probe"), "engine"),
+    "engine.probe": method(
+      engineProbe,
+      "engine",
+      (params) => {
+        if (params.cs2) requireCs2();
+        return engine("probe", params);
+      },
+      "engine",
+    ),
+    "engine.openOutput": method(
+      z.strictObject({ taskId: id, path: z.string().min(1).max(2048).optional() }),
+      "interaction",
+      (params) => {
+        requireCs2();
+        return engine("openOutput", params);
+      },
+      "engine",
+    ),
   };
 }

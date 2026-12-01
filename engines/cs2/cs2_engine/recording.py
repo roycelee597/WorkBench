@@ -4,7 +4,6 @@ import json
 import math
 import os
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -22,6 +21,7 @@ from .gameinfo import (
     new_recording_job_name,
     recover_gameinfo,
 )
+from .module_control import check_cancelled, copy_file
 from .native_capture import native_outputs
 from .parser import has_recorded_crosshair
 from .record_task import OUTPUT_SIZE, CaptureAspect, RecordError, RecordTask, validate_record_path
@@ -86,9 +86,7 @@ def recover_recording(cs2: Path, *, accept_current: bool = False) -> bool:
     return recover_gameinfo(gameinfo, _recovery_dir(), accept_current=accept_current)
 
 
-def _capture_tools(task: RecordTask) -> CaptureTools:
-    cs2, gameinfo = _game_location(task.cs2_path)
-    hlae = task.hlae_path
+def _hlae_location(hlae: Path) -> Path:
     hook = validate_record_path(hlae.parent / "x64" / "AfxHookSource2.dll")
     spec_lock = validate_record_path(
         hlae.parent / "resources" / "AfxHookSource2" / "snippets" / "mirv_script_spec_lock.js"
@@ -99,10 +97,20 @@ def _capture_tools(task: RecordTask) -> CaptureTools:
         raise RecordError(
             "HLAE_NOT_FOUND", "请指定包含 CS2 组件和 mirv_script_spec_lock.js 的完整 HLAE 安装。"
         )
-    ffmpeg = task.ffmpeg_path
+    return hlae
+
+
+def _ffmpeg_location(ffmpeg: Path) -> tuple[Path, Path]:
     ffprobe = validate_record_path(ffmpeg.with_name("ffprobe.exe"))
     if ffmpeg.name.lower() != "ffmpeg.exe" or not ffmpeg.is_file() or not ffprobe.is_file():
         raise RecordError("FFMPEG_FAILED", "请提供与 ffprobe.exe 同目录的 ffmpeg.exe。")
+    return ffmpeg, ffprobe
+
+
+def _capture_tools(task: RecordTask) -> CaptureTools:
+    cs2, gameinfo = _game_location(task.cs2_path)
+    hlae = _hlae_location(task.hlae_path)
+    ffmpeg, ffprobe = _ffmpeg_location(task.ffmpeg_path)
     return CaptureTools(cs2, gameinfo, hlae, ffmpeg, ffprobe)
 
 
@@ -166,7 +174,7 @@ def _publish_video(source: Path, target: Path) -> None:
             raise
         with tempfile.TemporaryDirectory(prefix=".cs2-publish-", dir=target.parent) as transfer:
             local = Path(transfer) / "video.mp4"
-            shutil.copyfile(source, local)
+            copy_file(source, local)
             local.replace(target)
 
 
@@ -177,7 +185,7 @@ def _stage_demo(source: Path, directory: Path, required: int) -> Path:
                 raise RecordError("DEMO_PARSE_FAILED", "所选文件不是有效的 CS2 demo。")
         _check_space(directory, source.stat().st_size + required)
         staged = directory / "workbench_demo.dem"
-        shutil.copyfile(source, staged)
+        copy_file(source, staged)
     except FileNotFoundError:
         raise RecordError("DEMO_PARSE_FAILED", "找不到任务里的本地 demo 文件。") from None
     except OSError:
@@ -210,6 +218,7 @@ def _capture_sequence(
     ordered = []
     groups = set()
     for frame in frames:
+        check_cancelled()
         match = re.fullmatch(r"(.*?)([0-9]+)(\.tga)", frame.name, re.IGNORECASE)
         with frame.open("rb") as stream:
             header = stream.read(19)
@@ -320,12 +329,14 @@ def _wait_for_game(
     aspect: CaptureAspect,
     storage: Sequence[Path] = (),
 ) -> None:
+    check_cancelled()
     try:
         argv = hlae_argv(tools.hlae, tools.cs2, profile, aspect=aspect)
         launch = job.start(argv, cwd=tools.hlae.parent)
         deadline = time.monotonic() + timeout
         # HLAE 的无界面启动器先退出，Job 仍跟踪它启动的 CS2。
         while job.active_processes():
+            check_cancelled()
             if launch.poll() not in (None, 0):
                 raise RecordError("RECORD_FAILED", "HLAE 无法启动离线 CS2 回放。")
             if time.monotonic() >= deadline:
@@ -343,9 +354,11 @@ def _wait_for_encoder(process: WindowsProcess, timeout: float) -> int:
     # 在 Python 中短间隔等待，使 Ctrl+C 在编码期间也能及时进入清理流程。
     deadline = time.monotonic() + timeout
     while (code := process.poll()) is None:
+        check_cancelled()
         if time.monotonic() >= deadline:
             raise subprocess.TimeoutExpired("CS2 编码子进程", timeout)
         time.sleep(0.1)
+    check_cancelled()
     return code
 
 
@@ -513,7 +526,7 @@ def _record_attempt(
             duration = _run_encoder(job, tools, raw, temporary_mp4, directory / "probe.json")
             if task.keep_raw and method == "startmovie":
                 for item in files:
-                    shutil.copyfile(item, capture / item.name)
+                    copy_file(item, capture / item.name)
         finally:
             # 先结束子进程，再退出保护上下文。看护进程在引擎崩溃时按同样顺序恢复。
             job.terminate()

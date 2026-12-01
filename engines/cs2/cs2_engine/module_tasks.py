@@ -1,0 +1,296 @@
+import ctypes
+import json
+import math
+import os
+import struct
+from ctypes import wintypes
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO, Literal
+
+from .record_task import WORK_SUBDIR, CaptureAspect, RecordError, validate_record_path
+from .recording import _ffmpeg_location, _game_location, _hlae_location
+
+_MAX_INPUT = 64 * 1024
+_TOOLS = ("cs2", "hlae", "ffmpeg")
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleInspect:
+    demo_path: Path
+    player_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleTool:
+    tool: str
+    path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleBatch:
+    operation: Literal["preflight", "record"]
+    demo_path: Path
+    output_dir: Path
+    work_dir: Path
+    cs2_path: Path
+    hlae_path: Path
+    ffmpeg_path: Path
+    player_id: str
+    selected_ids: tuple[int, ...]
+    aspect: CaptureAspect
+    xray: bool
+    victim_compilation: bool
+    victim_after: float
+    keep_raw: bool
+
+
+type ModuleTask = ModuleInspect | ModuleTool | ModuleBatch
+
+
+def _invalid(message: str) -> RecordError:
+    return RecordError("INVALID_TASK", message)
+
+
+def _object(value: object, allowed: set[str]) -> dict:
+    if not isinstance(value, dict) or not value.keys() <= allowed:
+        raise _invalid("CS2 任务包含无效或未知字段。")
+    return value
+
+
+def _absolute_path(value: object, name: str) -> Path:
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise _invalid(f"缺少有效的{name}。")
+    path = Path(value)
+    if not path.is_absolute():
+        raise _invalid(f"{name}必须是已授权的绝对路径。")
+    return validate_record_path(path)
+
+
+def _paths(value: object, size: int) -> tuple[Path, ...]:
+    if not isinstance(value, list) or len(value) != size:
+        raise _invalid("CS2 任务缺少正确的路径授权。")
+    return tuple(_absolute_path(path, "授权路径") for path in value)
+
+
+def _demo(path: Path) -> Path:
+    if path.suffix.lower() != ".dem":
+        raise _invalid("请选择解压后的 .dem 录像文件。")
+    return path
+
+
+def _player(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != 17
+        or not value.isascii()
+        or not value.isdecimal()
+    ):
+        raise _invalid("请选择录像中的玩家。")
+    return value
+
+
+def _flag(fields: dict, key: str, default: bool = False) -> bool:
+    value = fields.get(key, default)
+    if not isinstance(value, bool):
+        raise _invalid(f"{key} 必须是布尔值。")
+    return value
+
+
+def _batch(
+    operation: Literal["preflight", "record"],
+    fields: dict,
+    paths: tuple[Path, ...],
+    executables: tuple[Path, ...],
+) -> ModuleBatch:
+    demo, output, work = paths
+    cs2, hlae, ffmpeg = executables
+    player = _player(fields.get("playerId"))
+    ids = fields.get("selectedIds")
+    if not isinstance(ids, list) or not ids or any(type(id_) is not int or id_ <= 0 for id_ in ids):
+        raise _invalid("请至少勾选一个有效的高光编号。")
+    aspect = fields.get("aspect", "16:9")
+    if aspect not in ("16:9", "4:3-stretched"):
+        raise _invalid("画面比例必须是 16:9 或 4:3 拉伸。")
+    victim_after = fields.get("victimAfter", 1.5)
+    try:
+        if type(victim_after) not in (float, int) or not math.isfinite(victim_after):
+            raise _invalid("死亡后秒数必须是非负有限数。")
+    except OverflowError:
+        raise _invalid("死亡后秒数必须是非负有限数。") from None
+    if victim_after < 0:
+        raise _invalid("死亡后秒数必须是非负有限数。")
+    return ModuleBatch(
+        operation,
+        _demo(demo),
+        output,
+        work,
+        cs2,
+        hlae,
+        ffmpeg,
+        player,
+        tuple(ids),
+        aspect,
+        _flag(fields, "xray"),
+        _flag(fields, "victimCompilation"),
+        float(victim_after),
+        _flag(fields, "keepRaw"),
+    )
+
+
+def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
+    """读取宿主送来的单行请求，仅从宿主解析过的列表取文件路径。"""
+    try:
+        line = source.readline(_MAX_INPUT + 1)
+        if len(line) > _MAX_INPUT:
+            raise _invalid("CS2 任务输入超过大小限制。")
+        payload = json.loads(line)
+    except (OSError, ValueError):
+        raise _invalid("无法读取 CS2 任务输入。") from None
+    envelope = _object(payload, {"input", "paths", "execPaths", "cancelFile"})
+    cancel = envelope.get("cancelFile")
+    cancel_file = _absolute_path(cancel, "取消标记") if cancel is not None else None
+    fields = envelope.get("input")
+    if not isinstance(fields, dict):
+        raise _invalid("缺少 CS2 任务参数。")
+    operation = fields.get("operation")
+    paths, executables = envelope.get("paths", []), envelope.get("execPaths", [])
+    if operation == "inspect":
+        _object(fields, {"operation", "playerId"})
+        (demo,) = _paths(paths, 1)
+        _paths(executables, 0)
+        player = fields.get("playerId")
+        return ModuleInspect(
+            _demo(demo), _player(player) if player is not None else None
+        ), cancel_file
+    if operation == "validate_tool":
+        _object(fields, {"operation", "tool"})
+        tool = fields.get("tool")
+        if tool not in _TOOLS:
+            raise _invalid("未知的录制工具。")
+        (path,) = _paths(paths, 1)
+        _paths(executables, 0)
+        return ModuleTool(tool, path), cancel_file
+    if operation in ("preflight", "record"):
+        _object(
+            fields,
+            {
+                "operation",
+                "playerId",
+                "selectedIds",
+                "aspect",
+                "xray",
+                "victimCompilation",
+                "victimAfter",
+                "keepRaw",
+            },
+        )
+        return _batch(operation, fields, _paths(paths, 3), _paths(executables, 3)), cancel_file
+    raise _invalid("未知的 CS2 任务类型。")
+
+
+def read_batch_file(task: dict, base: Path) -> ModuleBatch:
+    """CLI 的任务文件沿用 schema_version 和下划线字段。"""
+    _object(
+        task,
+        {
+            "schema_version",
+            "mode",
+            "demo_path",
+            "output_dir",
+            "work_dir",
+            "cs2_path",
+            "hlae_path",
+            "ffmpeg_path",
+            "player",
+            "selected_ids",
+            "aspect",
+            "xray",
+            "victim_compilation",
+            "victim_after",
+            "keep_raw",
+        },
+    )
+
+    def path(key: str) -> Path:
+        value = task.get(key)
+        if not isinstance(value, str) or not value.strip() or "\0" in value:
+            raise _invalid(f"{key} 必须是有效路径。")
+        return validate_record_path(base / value)
+
+    output = path("output_dir")
+    work = path("work_dir") if "work_dir" in task else output / WORK_SUBDIR
+    player = task.get("player")
+    return _batch(
+        "preflight" if task["mode"] == "preflight" else "record",
+        {
+            "playerId": player.get("steamid64") if isinstance(player, dict) else None,
+            "selectedIds": task.get("selected_ids"),
+            "aspect": task.get("aspect", "16:9"),
+            "xray": task.get("xray", False),
+            "victimCompilation": task.get("victim_compilation", False),
+            "victimAfter": task.get("victim_after", 1.5),
+            "keepRaw": task.get("keep_raw", False),
+        },
+        (path("demo_path"), output, work),
+        (path("cs2_path"), path("hlae_path"), path("ffmpeg_path")),
+    )
+
+
+def _file_version(path: Path) -> tuple[int, int, int, int] | None:
+    """读取 Windows 可执行文件版本资源，避免为验证版本运行工具。"""
+    if os.name != "nt":
+        return None
+    version = ctypes.WinDLL("version.dll", winmode=0x0800)
+    size_of = version.GetFileVersionInfoSizeW
+    size_of.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    size_of.restype = wintypes.DWORD
+    read = version.GetFileVersionInfoW
+    read.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID]
+    read.restype = wintypes.BOOL
+    query = version.VerQueryValueW
+    query.argtypes = [
+        wintypes.LPCVOID,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.UINT),
+    ]
+    query.restype = wintypes.BOOL
+    size = size_of(str(path), None)
+    if not 0 < size <= 1024**2:
+        return None
+    data = ctypes.create_string_buffer(size)
+    if not read(str(path), 0, size, data):
+        return None
+    pointer, length = wintypes.LPVOID(), wintypes.UINT()
+    if not query(data, "\\", ctypes.byref(pointer), ctypes.byref(length)) or length.value < 16:
+        return None
+    signature, _, high, low = struct.unpack("<4I", ctypes.string_at(pointer, 16))
+    return (high >> 16, high & 65535, low >> 16, low & 65535) if signature == 0xFEEF04BD else None
+
+
+def validate_tool(task: ModuleTool) -> dict:
+    result = {"kind": task.tool, "valid": True}
+    if task.tool == "cs2":
+        _, gameinfo = _game_location(task.path)
+        if not gameinfo.is_file():
+            raise RecordError("CS2_NOT_FOUND", "CS2 安装缺少 gameinfo.gi，请检查游戏文件。")
+    elif task.tool == "hlae":
+        hlae = _hlae_location(task.path)
+        try:
+            version = _file_version(hlae)
+        except OSError:
+            version = None
+        if version is None:
+            raise RecordError(
+                "HLAE_VERSION_UNKNOWN", "无法读取 HLAE 版本。请安装 HLAE 2.193.2 或更新版本。"
+            )
+        result["version"] = ".".join(map(str, version))
+        if version[:3] < (2, 193, 2):
+            raise RecordError(
+                "HLAE_TOO_OLD",
+                f"HLAE {result['version']} 版本过低。请升级至 2.193.2 或更新版本。",
+            )
+    else:
+        _ffmpeg_location(task.path)
+    return result

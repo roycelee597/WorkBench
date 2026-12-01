@@ -15,7 +15,7 @@ P0-2 从安装包的 `official/finance.wbpkg` 加载金融模块。包内含静�
    ```
 
 2. 用上一个版本（`a1f1419`）的独立检出构建旧版安装包。在旧版仓库根目录先运行 `pnpm install --frozen-lockfile` 和 `pnpm finance:engine`，然后在同一 PowerShell 用 `pnpm --filter desktop tauri build --bundles nsis --config $financeCheckConfig` 覆盖标识、产品名和数据目录。安装到单独目录，启动后确认窗口标题含 `manual01`。金融页应见 43.3% 和「P0-2 旧版阈值」，可在综合工作台新增一条合成备忘。确认后从托盘退出旧版。
-3. 回到新版仓库根目录，运行 `pnpm finance:package`，再用同一个 `$financeCheckConfig` 执行 `pnpm --filter desktop tauri build --bundles nsis --config $financeCheckConfig`。把新版装到刚才的隔离安装目录。打开后从托盘退出再启动一次，核对金融自动安装且只有一个入口，原行情、阈值和备忘仍在。在「设置 → 模块管理 → 金融设置」核对 token 仍为已设置，尾号为 `Q4PL`。保留原图表偏好。
+3. 回到新版仓库根目录，运行 `pnpm official:package`，再用同一个 `$financeCheckConfig` 执行 `pnpm --filter desktop tauri build --bundles nsis --config $financeCheckConfig`。把新版装到刚才的隔离安装目录。打开后从托盘退出再启动一次，核对金融自动安装且只有一个入口，原行情、阈值和备忘仍在。在「设置 → 模块管理 → 金融设置」核对 token 仍为已设置，尾号为 `Q4PL`。保留原图表偏好。
 4. 到「设置 → 模块管理」，点击金融模块的「卸载」，核对确认框列出的引擎、行情库、阈值、提醒状态、设置及凭据。确认后检查隔离目录中应用数据下的 `app/modules/com.royce.workbench.finance/` 和 `app/finance.db` 均不存在。Windows 凭据管理器中只检查服务名含 `p02-check-manual01.finance` 的测试凭据已消失。重启后金融入口不自动恢复，「综合工作台」和「AI 助手」仍可打开。
 5. 点击「安装官方金融模块」。金融入口应恢复，首次打开要求设置 Tushare token，没有旧行情、旧阈值或自定义图表设置。用隔离数据复核时保持回补未确认。
 

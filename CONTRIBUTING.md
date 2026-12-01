@@ -46,6 +46,7 @@ pnpm test
 涉及桌面端时，还应运行以下命令，确认窗口和本次修改的行为正常，并在 PR 中写明手动测试步骤：
 
 ```powershell
+pnpm official:package
 pnpm --filter desktop tauri build --no-bundle
 pnpm --filter desktop tauri dev
 ```

@@ -11,6 +11,7 @@ from .batch_capture import _retain_raw, record_multiple
 from .batch_plan import BatchClip
 from .compilation import compile_videos, probe_video
 from .disk_space import check_recording_space
+from .module_control import check_cancelled
 from .parser import recorded_crosshairs
 from .record_task import RecordError, RecordTask, validate_record_path
 from .recording import (
@@ -36,6 +37,14 @@ def _clip_fields(clip: BatchClip) -> dict:
         "end_tick": clip.segment.end_tick,
         "death_tick": clip.death_tick,
     }
+
+
+def recordable_clip(clip: BatchClip) -> bool:
+    return (
+        clip.target_id is not None
+        and clip.segment.start_tick < clip.segment.end_tick
+        and (clip.death_tick is None or clip.segment.start_tick < clip.death_tick)
+    )
 
 
 def _failure(error: RecordError, **fields: object) -> dict:
@@ -174,20 +183,25 @@ def record_batch(
     worker_command: Sequence[str],
     notify: Notify,
     warning: Callable[[str], None],
+    *,
+    victim_compilation: bool = True,
+    on_cancel: Callable[[dict], None] | None = None,
 ) -> dict:
-    """完成能录制的片段，并分别拼接两个视角的成品。"""
+    """完成能录制的片段，并拼接选用的视角。"""
+    check_cancelled()
     started = monotonic()
     tools = _capture_tools(template)
     work_dir = _staging_root(template.work_dir)
     demo_directory = validate_record_path(template.output_dir / template.demo_path.stem)
     failures = []
     planned = []
+    views = (("player", "highlights.mp4"),)
+    if victim_compilation:
+        views += (("victim", "victims.mp4"),)
+    else:
+        clips = tuple(clip for clip in clips if clip.perspective == "player")
     for clip in clips:
-        if (
-            clip.target_id is None
-            or clip.segment.start_tick >= clip.segment.end_tick
-            or (clip.death_tick is not None and clip.segment.start_tick >= clip.death_tick)
-        ):
+        if not recordable_clip(clip):
             failures.append(
                 _failure(
                     RecordError("RECORD_FAILED", "片段没有可录制的玩家视角或有效时长。"),
@@ -210,7 +224,7 @@ def record_batch(
         demo_directory.mkdir(parents=True, exist_ok=True)
         directory = Path(mkdtemp(prefix="batch-", dir=demo_directory))
         work_dir.mkdir(parents=True, exist_ok=True)
-        for view in ("player", "victim"):
+        for view, _ in views:
             (directory / f"{view}-clips").mkdir()
     except OSError:
         raise RecordError("OUTPUT_WRITE_FAILED", "无法创建批量录制输出目录。") from None
@@ -257,6 +271,7 @@ def record_batch(
         }
 
     try:
+        check_cancelled()
         crosshairs = []
         if work:
             notify("batch-record", 0, len(work), "正在读取准星…")
@@ -285,6 +300,7 @@ def record_batch(
 
         # 用计划位置关联不同视角的片段，即使高光编号相同也不会覆盖。
         for index, (clip, task, path) in enumerate(work):
+            check_cancelled()
             try:
                 output = bulk.get(index)
                 if output is not None:
@@ -327,7 +343,8 @@ def record_batch(
             notify("batch-record", index + 1, len(work), f"已处理 {index + 1}/{len(work)} 段。")
 
         recordings.sort(key=_recording_order)
-        for view, filename in (("player", "highlights.mp4"), ("victim", "victims.mp4")):
+        for view, filename in views:
+            check_cancelled()
             inputs = [Path(row["output"]) for row in recordings if row["perspective"] == view]
             if not inputs:
                 failures.append(
@@ -339,7 +356,7 @@ def record_batch(
                 )
                 continue
             output = directory / filename
-            notify("batch-compose", len(compilations), 2, f"正在拼接 {filename}。")
+            notify("batch-compose", len(compilations), len(views), f"正在拼接 {filename}。")
             try:
                 probe = compile_videos(
                     tools.ffmpeg, tools.ffprobe, inputs, output, work_dir=work_dir
@@ -350,6 +367,7 @@ def record_batch(
                 warning(f"{filename} 拼接失败。{error}")
                 if error.code == "OUTPUT_WRITE_FAILED":
                     raise
+        check_cancelled()
         results = report()
         _save_summary(reserved, directory / "batch-results.json", results)
     except (KeyboardInterrupt, RecordError, OSError) as error:
@@ -374,6 +392,8 @@ def record_batch(
         _complete_interruption(directory, clips, summary)
         target = _save_interruption(reserved, directory, work_dir, summary, warning)
         if summary["cancelled"]:
+            if on_cancel is not None:
+                on_cancel({**summary, "summary": str(target) if target is not None else None})
             raise
         results = {**summary, "summary": str(target) if target is not None else None}
     finally:

@@ -67,7 +67,7 @@ def require_free_space(path: Path, needed: int) -> None:
         raise RecordError("OUTPUT_WRITE_FAILED", "无法查询录制磁盘的可用空间。") from None
 
 
-def check_recording_space(
+def recording_space_requirements(
     output_dir: Path,
     work_dir: Path,
     durations: Iterable[float],
@@ -77,11 +77,11 @@ def check_recording_space(
     keep_raw: bool = False,
     compilation: bool = True,
     native_dir: Path | None = None,
-) -> None:
-    """检查成品、录制和合成所需空间。同一卷统一核算。"""
+) -> list[tuple[str, Path, int]]:
+    """计算成品、录制和合成的分盘预算。同一卷统一核算。"""
     clips = tuple(durations)
     if not clips:
-        return
+        return []
 
     total_seconds = sum(clips)
     total_mp4 = ceil(total_seconds * _MP4_BYTES_PER_SECOND)
@@ -118,12 +118,60 @@ def check_recording_space(
                 needed += previous
             budgets[key] = label, existing, needed
 
-        shortages = []
-        for label, existing, needed in budgets.values():
-            margin = max(_MIN_MARGIN_BYTES, (needed + 9) // 10)
-            if shortage := _shortage(label, existing, needed + margin):
-                shortages.append(shortage)
-        if shortages:
-            raise RecordError("OUTPUT_WRITE_FAILED", " ".join(shortages))
     except OSError:
         raise RecordError("OUTPUT_WRITE_FAILED", "无法查询录制磁盘的可用空间。") from None
+    return [
+        (label, existing, needed + max(_MIN_MARGIN_BYTES, (needed + 9) // 10))
+        for label, existing, needed in budgets.values()
+    ]
+
+
+def check_recording_space(
+    output_dir: Path,
+    work_dir: Path,
+    durations: Iterable[float],
+    *,
+    capture_size: tuple[int, int],
+    demo_bytes: int,
+    keep_raw: bool = False,
+    compilation: bool = True,
+    native_dir: Path | None = None,
+) -> None:
+    requirements = recording_space_requirements(
+        output_dir,
+        work_dir,
+        durations,
+        capture_size=capture_size,
+        demo_bytes=demo_bytes,
+        keep_raw=keep_raw,
+        compilation=compilation,
+        native_dir=native_dir,
+    )
+    try:
+        shortages = [
+            shortage
+            for label, path, needed in requirements
+            if (shortage := _shortage(label, path, needed))
+        ]
+    except OSError:
+        raise RecordError("OUTPUT_WRITE_FAILED", "无法查询录制磁盘的可用空间。") from None
+    if shortages:
+        raise RecordError("OUTPUT_WRITE_FAILED", " ".join(shortages))
+
+
+def report_recording_space(requirements: Iterable[tuple[str, Path, int]]) -> list[dict]:
+    volumes = []
+    try:
+        for label, path, needed in requirements:
+            available = disk_usage(path).free
+            volumes.append(
+                {
+                    "label": label,
+                    "requiredBytes": needed,
+                    "availableBytes": available,
+                    "missingBytes": max(needed - available, 0),
+                }
+            )
+    except OSError:
+        raise RecordError("OUTPUT_WRITE_FAILED", "无法查询录制磁盘的可用空间。") from None
+    return volumes

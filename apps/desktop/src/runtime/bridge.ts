@@ -3,7 +3,7 @@ import { MODULE_PROTOCOL, type ModuleEvent, type ModuleResponse } from "@workben
 import type { ModuleManifest } from "@workbench/manifest";
 
 export type ModulePermission = ModuleManifest["permissions"][number];
-export type ModuleRate = "read" | "write" | "notice" | "interaction" | "engine";
+export type ModuleRate = "read" | "write" | "notice" | "interaction" | "engine" | "cs2-path";
 type ModuleDomain = "memos" | "calendar" | "reminders";
 
 export interface ModuleMethod {
@@ -59,6 +59,7 @@ const limits: Record<ModuleRate, { capacity: number; span: number }> = {
   notice: { capacity: 3, span: 30_000 },
   interaction: { capacity: 3, span: 15_000 },
   engine: { capacity: 60, span: 10_000 },
+  "cs2-path": { capacity: 8, span: 15_000 },
 };
 type PermissionSource = () => readonly string[];
 

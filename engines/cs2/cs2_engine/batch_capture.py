@@ -12,6 +12,7 @@ from pathlib import Path
 from .compilation import _read_video_info
 from .disk_space import raw_bytes, require_free_space
 from .gameinfo import GameInfoProtection, new_recording_job_name
+from .module_control import check_cancelled
 from .record_task import RecordError, RecordTask
 from .recording import (
     CaptureTools,
@@ -111,6 +112,7 @@ def _wait_for_clip(
     deadline = time.monotonic() + timeout
     next_space_check = 0.0
     while True:
+        check_cancelled()
         now = time.monotonic()
         if (markers.parent / _MARKER_WRITE_FAILED).is_file():
             raise RecordError("OUTPUT_WRITE_FAILED", "HLAE 无法写入批量录制标记。")
@@ -225,6 +227,7 @@ def record_multiple(
                 started = None
                 try:
                     _ensure_cs2_closed()
+                    check_cancelled()
                     require_free_space(
                         private, raw_bytes(first.segment.duration_s, first.capture_size)
                     )
@@ -289,6 +292,7 @@ def record_multiple(
                         # 给游戏处理最后一次确认及正常退出的机会。超时仍由 Job 清理。
                         deadline = time.monotonic() + 15
                         while job.active_processes() and time.monotonic() < deadline:
+                            check_cancelled()
                             time.sleep(0.1)
                 finally:
                     job.terminate()

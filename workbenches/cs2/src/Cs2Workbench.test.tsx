@@ -1,0 +1,270 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { defaults, type Cs2Api, type PathRole, type SelectedPaths, type TaskState } from "./api";
+import { Cs2Workbench } from "./Cs2Workbench";
+
+const players = [
+  { name: "合成玩家", steamid64: "00000000000000001" },
+  { name: "合成玩家", steamid64: "00000000000000002" },
+];
+const highlights = [
+  { id: 1, round: 3, types: ["multikill"], tags: ["ace"], duration_s: 5.5 },
+  { id: 2, round: 6, types: ["clutch"], tags: [], duration_s: 4.8 },
+];
+const path = (role: PathRole) => ({
+  handle: `fixture-${role}`,
+  name: role === "demo" ? "fixture.dem" : role,
+  path: `D:/fixture/${role}`,
+});
+const compilation = "D:/fixture/output/batch-fixture/highlights.mp4";
+
+function fixture() {
+  const selected: SelectedPaths = { cs2: path("cs2"), hlae: path("hlae"), ffmpeg: path("ffmpeg") };
+  const responses = new Map<string, TaskState>();
+  const controls = { enough: true, recording: false };
+  let sequence = 0;
+  const api = {
+    probe: vi.fn<Cs2Api["probe"]>(async () => ({
+      available: true,
+      cs2: { selected: { ...selected }, candidates: {} },
+    })),
+    pick: vi.fn<Cs2Api["pick"]>(async (role) => {
+      const selection = path(role);
+      selected[role] = selection;
+      return selection;
+    }),
+    start: vi.fn<Cs2Api["start"]>(async (input) => {
+      const task = typeof input === "object" && input && !Array.isArray(input) ? input : {};
+      const taskId = task.operation === "record" ? "record-task" : `synthetic-${++sequence}`;
+      if (task.operation === "validate_tool") {
+        responses.set(taskId, {
+          status: "succeeded",
+          result: { type: "result", tool: { valid: true, version: "2.193.2" } },
+        });
+      } else if (task.operation === "inspect") {
+        responses.set(taskId, {
+          status: "succeeded",
+          result: {
+            type: "result",
+            inspect: { players, highlights: task.playerId ? highlights : [] },
+          },
+        });
+      } else if (task.operation === "preflight") {
+        responses.set(taskId, {
+          status: "succeeded",
+          result: {
+            type: "result",
+            preflight: {
+              sufficient: controls.enough,
+              volumes: [
+                {
+                  label: "D:",
+                  requiredBytes: 2_000_000_000,
+                  availableBytes: controls.enough ? 4_000_000_000 : 1_000_000_000,
+                  missingBytes: controls.enough ? 0 : 1_000_000_000,
+                },
+              ],
+            },
+          },
+        });
+      } else {
+        responses.set(taskId, {
+          status: "succeeded",
+          result: {
+            type: "result",
+            batch: {
+              output_dir: "D:/fixture/output/batch-fixture",
+              segments: [],
+              compilations: { player: { output: compilation } },
+              failures: [],
+            },
+          },
+        });
+      }
+      return { taskId };
+    }),
+    progress: vi.fn<Cs2Api["progress"]>(async (id) => {
+      if (id === "record-task" && controls.recording) {
+        return {
+          status: "running",
+          progress: { done: 1, total: 3, current: "正在录制", stage: "record" },
+        };
+      }
+      const response = responses.get(id);
+      if (!response) throw new Error("没有合成响应");
+      return response;
+    }),
+    cancel: vi.fn<Cs2Api["cancel"]>(async (id) => {
+      controls.recording = false;
+      responses.set(id, {
+        status: "cancelled",
+        result: {
+          type: "result",
+          batch: {
+            output_dir: "D:/fixture/output/batch-fixture",
+            segments: [{ id: 1, output: "D:/fixture/output/batch-fixture/001.mp4" }],
+            compilations: {},
+            failures: [],
+            uncompleted: [{ id: 2, perspective: "player" }],
+          },
+        },
+      });
+      return null;
+    }),
+    openOutput: vi.fn<Cs2Api["openOutput"]>(async () => null),
+    loadSettings: vi.fn<Cs2Api["loadSettings"]>(async () => defaults),
+    saveSettings: vi.fn<Cs2Api["saveSettings"]>(async () => null),
+    loadBookmark: vi.fn<Cs2Api["loadBookmark"]>(async () => null),
+    saveBookmark: vi.fn<Cs2Api["saveBookmark"]>(async () => null),
+  } satisfies Cs2Api;
+  return { api, controls, selected, responses };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function button(label: string) {
+  const match = [...container.querySelectorAll("button")].find(
+    (candidate) => candidate.textContent?.trim() === label,
+  );
+  if (!match) throw new Error(`未找到按钮 ${label}`);
+  return match;
+}
+
+async function click(label: string) {
+  await act(async () => button(label).click());
+}
+
+function field(label: string) {
+  const match = [...container.querySelectorAll("label")].find(
+    (candidate) => candidate.querySelector("span")?.textContent === label,
+  );
+  if (!match) throw new Error(`未找到字段 ${label}`);
+  return match;
+}
+
+async function select(label: string, value: string) {
+  const control = field(label).querySelector("select")!;
+  await act(async () => {
+    control.value = value;
+    control.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+async function demoAndDirectories() {
+  await click("选择 Demo");
+  await click("解析 Demo");
+  expect(field("玩家").textContent).toContain("合成玩家 · 00000000000000001");
+  await select("玩家", players[0]!.steamid64);
+  await click("选择成品目录");
+  expect(button("检查磁盘空间").disabled).toBe(true);
+  await click("确认默认工作目录");
+}
+
+it("根据合成结果筛选及勾选高光，只有通过本次空间预检才启用录制", async () => {
+  const { api, controls } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  expect(api.pick).toHaveBeenCalledWith("work", "default");
+  await click("全选");
+  await click("全不选");
+  await select("筛选类型", "clutch");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  await click("全选当前列表");
+  controls.enough = false;
+  await click("检查磁盘空间");
+  expect(container.querySelector("[role=alert]")?.textContent).toContain("还差 1.00 GB");
+  expect(button("开始录制").disabled).toBe(true);
+
+  controls.enough = true;
+  await click("检查磁盘空间");
+  expect(button("开始录制").disabled).toBe(false);
+  await act(async () => field("显示 X 光轮廓").querySelector("input")!.click());
+  expect(button("开始录制").disabled).toBe(true);
+  await click("检查磁盘空间");
+  await click("开始录制");
+  expect(api.start).toHaveBeenLastCalledWith(
+    {
+      operation: "record",
+      playerId: players[0]!.steamid64,
+      selectedIds: [2],
+      aspect: "16:9",
+      xray: true,
+      victimCompilation: false,
+      victimAfter: 1.5,
+      keepRaw: false,
+    },
+    ["fixture-demo", "fixture-output", "fixture-work"],
+    ["fixture-cs2", "fixture-hlae", "fixture-ffmpeg"],
+  );
+  await click("打开输出文件夹");
+  expect(api.openOutput).toHaveBeenCalledWith("record-task", undefined);
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="用系统播放器打开 highlights.mp4"]')!
+      .click(),
+  );
+  expect(api.openOutput).toHaveBeenCalledWith("record-task", compilation);
+});
+
+it("录制中锁定解析，取消后展示正当发布的单段和未完成明细", async () => {
+  vi.useFakeTimers();
+  const { api, controls } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  await click("检查磁盘空间");
+  controls.recording = true;
+  await click("开始录制");
+  expect(button("解析 Demo").disabled).toBe(true);
+  expect(container.textContent).toContain("第 2 / 3 段");
+  await click("取消录制");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(660);
+  });
+  expect(api.cancel).toHaveBeenCalledWith("record-task");
+  expect(container.textContent).toContain("已取消录制");
+  expect(container.textContent).toContain("001.mp4");
+  expect(container.textContent).toContain("未完成的片段");
+  expect(button("解析 Demo").disabled).toBe(false);
+});
+
+it("HLAE 版本过低时提示升级，保持空间预检关闭", async () => {
+  const { api, selected, responses } = fixture();
+  delete selected.hlae;
+  api.probe.mockImplementation(async () => ({
+    available: true,
+    cs2: { selected: { ...selected }, candidates: { hlae: path("hlae") } },
+  }));
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  api.start.mockImplementationOnce(async () => {
+    responses.set("old-hlae", {
+      status: "failed",
+      error: { code: "HLAE_TOO_OLD", message: "模拟版本过低" },
+    });
+    return { taskId: "old-hlae" };
+  });
+  await click("确认探测到的 HLAE");
+  expect(api.pick).toHaveBeenCalledWith("hlae", "detected");
+  expect(container.textContent).toContain("请更新到 HLAE 2.193.2 或更新版本");
+  await demoAndDirectories();
+  await click("全选");
+  expect(button("检查磁盘空间").disabled).toBe(true);
+  expect(button("开始录制").disabled).toBe(true);
+});

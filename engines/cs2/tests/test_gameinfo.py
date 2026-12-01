@@ -18,6 +18,7 @@ from cs2_engine.gameinfo import (
     new_recording_job_name,
     recover_gameinfo,
 )
+from cs2_engine.module_control import module_cancellation
 from cs2_engine.windows_job import WindowsJob
 
 _ORIGINAL = b"GameInfo\r\n{\r\n}\r\n"
@@ -341,6 +342,32 @@ def test_aborts_start_if_watchdog_exits_before_acknowledgement(install):
 
     assert target.read_bytes() == _ORIGINAL
     assert recover_gameinfo(target, state) is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
+def test_native_watchdog_requests_independent_job_lifetime(install, tmp_path, monkeypatch):
+    target, state = install
+    launches = []
+
+    def fail_launch(*args, creationflags, **kwargs):
+        launches.append(creationflags)
+        raise OSError("synthetic failure")
+
+    monkeypatch.setattr(gameinfo.subprocess, "Popen", fail_launch)
+    worker = (sys.executable, "-c", "")
+    for marker in (None, tmp_path / "cancel"):
+        with (
+            module_cancellation(marker),
+            pytest.raises(GameInfoError, match="无法启动"),
+            GameInfoProtection(target, state, worker),
+        ):
+            pytest.fail("录制不能在看护进程启动失败后继续")
+        assert not list(state.glob("*/journal.json"))
+
+    assert launches == [
+        subprocess.CREATE_NO_WINDOW,
+        subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+    ]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")

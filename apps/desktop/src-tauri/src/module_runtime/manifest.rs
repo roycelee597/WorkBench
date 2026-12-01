@@ -4,7 +4,8 @@ use std::{collections::HashSet, path::Path};
 
 pub const CORE_ID: &str = "com.royce.workbench.general";
 pub const FINANCE_ID: &str = "com.royce.workbench.finance";
-pub const OFFICIAL_IDS: &[&str] = &[FINANCE_ID, "com.royce.workbench.ai"];
+pub const CS2_ID: &str = "com.royce.workbench.cs2";
+pub const OFFICIAL_IDS: &[&str] = &[FINANCE_ID, CS2_ID, "com.royce.workbench.ai"];
 const PERMISSIONS: &[&str] = &[
     "storage",
     "notifications",
