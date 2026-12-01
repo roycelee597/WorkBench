@@ -225,7 +225,7 @@ body {
   font-weight: 550;
 }
 
-.cs2-field :is(select, input[type="number"]) {
+.cs2-field :is(select, input[type="number"], input[type="datetime-local"]) {
   width: 100%;
   min-height: 2.2rem;
   padding: 0.35rem 0.55rem;

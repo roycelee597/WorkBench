@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@workbench/ui";
-import { WorkbenchError, type JsonValue } from "@workbench/sdk";
+import { WorkbenchError, type Cs2DemoHandle, type JsonValue } from "@workbench/sdk";
 import {
   cs2Api,
   defaults,
@@ -9,9 +9,11 @@ import {
   recordingSettings,
   requirePayload,
   tools,
+  validMatchTime,
   type BatchResult,
   type Candidates,
   type Cs2Api,
+  type DemoNaming,
   type Highlight,
   type Inspection,
   type PathRole,
@@ -49,10 +51,11 @@ const typeName = (value: string) => typeNames[value] ?? value;
 const isTool = (role: PathRole): role is Tool => tools.some((tool) => tool === role);
 
 type ToolCheck = { ok: boolean; label: string };
-type Action = "setup" | "inspect" | "highlights" | "preflight" | "record" | "open";
+type Action = "setup" | "metadata" | "inspect" | "highlights" | "preflight" | "record" | "open";
 
 const actionLabel: Record<Action, string> = {
   setup: "检查录制环境",
+  metadata: "读取 Demo 信息",
   inspect: "解析 Demo",
   highlights: "筛出玩家高光",
   preflight: "检查磁盘空间",
@@ -95,6 +98,7 @@ interface Plan {
 
 export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [paths, setPaths] = useState<SelectedPaths>({});
+  const [demoNaming, setDemoNaming] = useState<(DemoNaming & { handle: string }) | null>(null);
   const [candidates, setCandidates] = useState<Candidates>({});
   const [verified, setVerified] = useState<Partial<Record<Tool, ToolCheck>>>({});
   const [available, setAvailable] = useState(false);
@@ -119,6 +123,14 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [error, setError] = useState<string | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
   const working = useRef(false);
+  const pendingDemo = useRef<Cs2DemoHandle | null>(null);
+
+  function loadPendingDemo() {
+    if (working.current || !pendingDemo.current) return;
+    const demo = pendingDemo.current;
+    pendingDemo.current = null;
+    launch("metadata", (signal) => chooseDemo(demo, signal));
+  }
 
   function launch(next: Action, run: (signal: AbortSignal) => Promise<void>) {
     const signal = lifecycle.current?.signal;
@@ -138,6 +150,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         setProgress(undefined);
         setRecordId(null);
         setCancelling(false);
+        loadPendingDemo();
       });
   }
 
@@ -156,6 +169,27 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     signal.throwIfAborted();
     const { taskId } = await api.start(input, read, exec);
     return track(taskId, signal);
+  }
+
+  async function chooseDemo(demo: Cs2DemoHandle, signal: AbortSignal) {
+    const { handle, name } = demo;
+    setAction("metadata");
+    setPaths((previous) => ({ ...previous, demo: { handle, name } }));
+    setDemoNaming({ handle, platform: "其他", matchTime: "", timeSource: null });
+    setPlayers(null);
+    setPlayerId("");
+    setHighlights(null);
+    setSelected(new Set());
+    setFilter("");
+    setSpace(null);
+    try {
+      const state = await start({ operation: "demo_metadata" }, [handle], signal);
+      const naming = requirePayload<DemoNaming>(state, "metadata");
+      setDemoNaming({ ...naming, handle });
+    } catch (caught) {
+      signal.throwIfAborted();
+      setError(`无法自动读取 Demo 信息，可以手动填写。${displayError(caught)}`);
+    }
   }
 
   async function validateTool(tool: Tool, path: SelectedPath, signal: AbortSignal) {
@@ -226,16 +260,23 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       if (!path || !(await validateTool(tool, path, signal))) ready = false;
     }
     if (ready) setSetupOpen(false);
+    if (savedPaths.demo && !pendingDemo.current) await chooseDemo(savedPaths.demo, signal);
   }
 
   useEffect(() => {
     const controller = new AbortController();
     lifecycle.current = controller;
     launch("setup", initialize);
+    const unsubscribe = api.onDemoDrop((demo) => {
+      pendingDemo.current = demo;
+      loadPendingDemo();
+    });
     return () => {
+      unsubscribe();
       controller.abort();
       lifecycle.current = null;
       working.current = false;
+      pendingDemo.current = null;
     };
   }, [api]);
 
@@ -255,6 +296,10 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       const path = await api.pick(role, source);
       signal.throwIfAborted();
       if (!path) return;
+      if (role === "demo") {
+        await chooseDemo(path, signal);
+        return;
+      }
       if (role === "output") {
         // 宿主会在成品目录变化时撤销由它推导的旧工作目录。
         setPaths((previous) => {
@@ -268,13 +313,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         return;
       }
       setPaths((previous) => ({ ...previous, [role]: path }));
-      if (role === "demo") {
-        setPlayers(null);
-        setPlayerId("");
-        setHighlights(null);
-        setSelected(new Set());
-        setFilter("");
-      } else if (isTool(role)) {
+      if (isTool(role)) {
         setVerified((previous) => ({ ...previous, [role]: { ok: false, label: "正在验证" } }));
         await validateTool(role, path, signal);
       }
@@ -324,6 +363,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   );
   const counts = new Map<string, number>();
   for (const player of players ?? []) counts.set(player.name, (counts.get(player.name) ?? 0) + 1);
+  const naming = demoNaming?.handle === paths.demo?.handle ? demoNaming : null;
 
   const blocked = !available
     ? "请先确认引擎可用。"
@@ -333,19 +373,27 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         ? "请选择至少一个高光。"
         : !paths.output || !paths.work
           ? "请确认成品目录和工作目录。"
-          : settings.victimCompilation && !validSeconds(settings.victimAfter)
-            ? "受害者死亡后的时长须为非负秒数。"
-            : null;
+          : !naming || !validMatchTime(naming.matchTime)
+            ? "请填写有效的比赛时间。"
+            : settings.victimCompilation && !validSeconds(settings.victimAfter)
+              ? "受害者死亡后的时长须为非负秒数。"
+              : null;
 
   let plan: Plan | null = null;
-  if (!blocked && paths.demo && paths.output && paths.work && playerId) {
+  if (!blocked && paths.demo && paths.output && paths.work && playerId && naming) {
     const read = [paths.demo.handle, paths.output.handle, paths.work.handle];
     const execute = tools.flatMap((tool) => paths[tool]?.handle ?? []);
     const configuration = recordingSettings({
       ...settings,
       victimAfter: validSeconds(settings.victimAfter) ? settings.victimAfter : defaults.victimAfter,
     });
-    const input = { playerId, selectedIds: [...selected].sort((a, b) => a - b), ...configuration };
+    const input = {
+      playerId,
+      selectedIds: [...selected].sort((a, b) => a - b),
+      platform: naming.platform,
+      matchTime: naming.matchTime,
+      ...configuration,
+    };
     plan = { paths: read, execPaths: execute, input, key: JSON.stringify([read, execute, input]) };
   }
   const activeSpace = plan && space?.key === plan.key ? space.value : null;
@@ -516,8 +564,8 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
             </Button>
           </div>
           <div className="cs2-demo-row">
-            <span className="cs2-path" title={paths.demo?.path}>
-              {paths.demo?.name ?? "尚未选择 .dem 文件"}
+            <span className="cs2-path" title={paths.demo?.name}>
+              {paths.demo?.name ?? "拖入单个 .dem，或点击「选择 Demo」"}
             </span>
             <Button
               size="sm"
@@ -638,12 +686,17 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         <RecordingOptions
           paths={paths}
           settings={settings}
+          naming={naming}
           busy={busy}
           pickedCount={selected.size}
           blocked={blocked}
           space={activeSpace}
           onPick={pick}
           onChange={(patch) => setSettings((previous) => ({ ...previous, ...patch }))}
+          onNamingChange={(patch) => {
+            setDemoNaming((previous) => (previous ? { ...previous, ...patch } : null));
+            setSpace(null);
+          }}
           onCheck={preflight}
           onRecord={record}
         />

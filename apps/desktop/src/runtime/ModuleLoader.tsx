@@ -1,12 +1,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, Dialog } from "@workbench/ui";
+import { CS2_MODULE_ID } from "@workbench/manifest";
 import { MODULE_CHANNEL_PARAM } from "@workbench/sdk";
 import { ModuleBridge, ModuleRateLimiter } from "./bridge";
 import { moduleMethods, type ModuleSurface } from "./methods";
 import { isModuleRemoving, moduleDataLayer, type ModuleRecord } from "./module-api";
 import { financeMethods, subscribeFinanceModule } from "./finance-methods";
 import { FINANCE_WORKBENCH } from "../core/finance/finance-target";
+import { subscribeCs2Drop } from "./cs2-drop";
 
 type Notice = { title: string; body?: string };
 type Approval = { message: string; resolve: (value: boolean) => void };
@@ -78,6 +80,16 @@ export function ModuleLoader({
             if (surface.active()) bridge.publish("finance-changed", snapshot);
           })
         : undefined;
+    // Shell 只为当前显示且已加载的模块挂载此组件。
+    const stopDrop =
+      id === CS2_MODULE_ID && record.grants.includes("dialog.open")
+        ? subscribeCs2Drop(
+            () => surface.active() && surface.permissions().includes("dialog.open"),
+            () => bridge.subscribed,
+            (selection) => bridge.publish("cs2-demo-dropped", selection),
+            (message) => surface.notify(message),
+          )
+        : undefined;
     const receive = (event: MessageEvent<unknown>) => void bridge.receive(event);
     window.addEventListener("message", receive);
     let previousTheme = theme();
@@ -115,6 +127,7 @@ export function ModuleLoader({
       bridge.close();
       stopChanges?.();
       stopFinance?.();
+      stopDrop?.();
       pendingApproval.current?.resolve(false);
       pendingApproval.current = null;
       onBadge(id, 0);

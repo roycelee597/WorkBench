@@ -13,5 +13,6 @@ commands.allow = [
   "module_storage_read",
   "module_storage_write",
   "module_dialog_open",
+  "module_accept_cs2_drop",
   "module_engine_call",
 ]

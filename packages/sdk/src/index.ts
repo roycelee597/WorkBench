@@ -3,6 +3,7 @@ import {
   MODULE_PROTOCOL,
   type CalendarInput,
   type CalendarPatch,
+  type Cs2DemoHandle,
   type EngineProbeOptions,
   type EngineStartInput,
   type FinancePreferenceWrite,
@@ -65,6 +66,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isEventValue(name: EventName, value: unknown) {
   if (name === "theme-changed") return value === "light" || value === "dark";
+  if (name === "cs2-demo-dropped")
+    return (
+      isRecord(value) &&
+      Object.keys(value).length === 2 &&
+      typeof value.handle === "string" &&
+      /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu.test(value.handle) &&
+      typeof value.name === "string" &&
+      /^[^/\\\p{Cc}]+\.dem$/iu.test(value.name)
+    );
   if (name === "finance-changed")
     return (
       isRecord(value) &&
@@ -164,7 +174,10 @@ class BridgeClient {
           return;
         const name = packet.event;
         if (
-          (name === "theme-changed" || name === "data-changed" || name === "finance-changed") &&
+          (name === "theme-changed" ||
+            name === "data-changed" ||
+            name === "finance-changed" ||
+            name === "cs2-demo-dropped") &&
           isEventValue(name, packet.value)
         ) {
           const handlers = this.listeners.get(name);
@@ -259,6 +272,8 @@ export function createWorkbenchSdk(options: WorkbenchSdkOptions = {}) {
     },
     dialog: {
       open: (options: ModuleDialogOptions = {}) => request("dialog.open", options),
+      onCs2DemoDrop: (listen: (drop: Cs2DemoHandle) => void) =>
+        client.on("cs2-demo-dropped", listen),
     },
     engine: {
       start: (input: EngineStartInput) => request("engine.start", input),

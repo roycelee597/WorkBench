@@ -93,9 +93,15 @@ pub fn run() {
                 }
             }
             if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    desktop::request(window.app_handle(), "hide");
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        desktop::request(window.app_handle(), "hide");
+                    }
+                    tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                        module_engine::notify_cs2_drop(window.app_handle(), paths);
+                    }
+                    _ => {}
                 }
             }
         })
@@ -137,6 +143,7 @@ pub fn run() {
             module_runtime::module_storage_read,
             module_runtime::module_storage_write,
             module_engine::module_dialog_open,
+            module_engine::module_accept_cs2_drop,
             module_engine::module_engine_call,
         ])
         .build(tauri::generate_context!())

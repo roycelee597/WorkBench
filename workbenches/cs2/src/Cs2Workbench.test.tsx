@@ -2,7 +2,14 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { defaults, type Cs2Api, type PathRole, type SelectedPaths, type TaskState } from "./api";
+import {
+  defaults,
+  type Cs2Api,
+  type DemoNaming,
+  type PathRole,
+  type SelectedPaths,
+  type TaskState,
+} from "./api";
 import { Cs2Workbench } from "./Cs2Workbench";
 
 const players = [
@@ -18,12 +25,16 @@ const path = (role: PathRole) => ({
   name: role === "demo" ? "fixture.dem" : role,
   path: `D:/fixture/${role}`,
 });
-const compilation = "D:/fixture/output/batch-fixture/highlights.mp4";
+const outputDirectory = "D:/fixture/output/5E_2026-12-01_2130";
+const compilation = `${outputDirectory}/高光合集.mp4`;
+const metadata: DemoNaming = { platform: "5E", matchTime: "2026-12-01_2130", timeSource: "match" };
 
 function fixture() {
   const selected: SelectedPaths = { cs2: path("cs2"), hlae: path("hlae"), ffmpeg: path("ffmpeg") };
   const responses = new Map<string, TaskState>();
-  const controls = { enough: true, recording: false };
+  const controls = { enough: true, recording: false, metadata: { ...metadata } };
+  type DropListener = Parameters<Cs2Api["onDemoDrop"]>[0];
+  let acceptDrop: DropListener | undefined;
   let sequence = 0;
   const api = {
     probe: vi.fn<Cs2Api["probe"]>(async () => ({
@@ -35,6 +46,12 @@ function fixture() {
       selected[role] = selection;
       return selection;
     }),
+    onDemoDrop: vi.fn<Cs2Api["onDemoDrop"]>((listener) => {
+      acceptDrop = listener;
+      return () => {
+        acceptDrop = undefined;
+      };
+    }),
     start: vi.fn<Cs2Api["start"]>(async (input) => {
       const task = typeof input === "object" && input && !Array.isArray(input) ? input : {};
       const taskId = task.operation === "record" ? "record-task" : `synthetic-${++sequence}`;
@@ -42,6 +59,11 @@ function fixture() {
         responses.set(taskId, {
           status: "succeeded",
           result: { type: "result", tool: { valid: true, version: "2.193.2" } },
+        });
+      } else if (task.operation === "demo_metadata") {
+        responses.set(taskId, {
+          status: "succeeded",
+          result: { type: "result", metadata: controls.metadata },
         });
       } else if (task.operation === "inspect") {
         responses.set(taskId, {
@@ -75,7 +97,7 @@ function fixture() {
           result: {
             type: "result",
             batch: {
-              output_dir: "D:/fixture/output/batch-fixture",
+              output_dir: outputDirectory,
               segments: [],
               compilations: { player: { output: compilation } },
               failures: [],
@@ -103,8 +125,8 @@ function fixture() {
         result: {
           type: "result",
           batch: {
-            output_dir: "D:/fixture/output/batch-fixture",
-            segments: [{ id: 1, output: "D:/fixture/output/batch-fixture/001.mp4" }],
+            output_dir: outputDirectory,
+            segments: [{ id: 1, output: `${outputDirectory}/player-clips/001.mp4` }],
             compilations: {},
             failures: [],
             uncompleted: [{ id: 2, perspective: "player" }],
@@ -119,7 +141,16 @@ function fixture() {
     loadBookmark: vi.fn<Cs2Api["loadBookmark"]>(async () => null),
     saveBookmark: vi.fn<Cs2Api["saveBookmark"]>(async () => null),
   } satisfies Cs2Api;
-  return { api, controls, selected, responses };
+  return {
+    api,
+    controls,
+    selected,
+    responses,
+    drop: (...args: Parameters<DropListener>) => {
+      selected.demo = args[0];
+      acceptDrop?.(...args);
+    },
+  };
 }
 
 let container: HTMLDivElement;
@@ -167,6 +198,15 @@ async function select(label: string, value: string) {
   });
 }
 
+async function editTime(value: string) {
+  const control = field("用于命名的时间").querySelector("input")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    setValue.call(control, value);
+    control.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 async function demoAndDirectories() {
   await click("选择 Demo");
   await click("解析 Demo");
@@ -204,6 +244,8 @@ it("根据合成结果筛选及勾选高光，只有通过本次空间预检才�
       operation: "record",
       playerId: players[0]!.steamid64,
       selectedIds: [2],
+      platform: "5E",
+      matchTime: "2026-12-01_2130",
       aspect: "16:9",
       xray: true,
       victimCompilation: false,
@@ -217,10 +259,65 @@ it("根据合成结果筛选及勾选高光，只有通过本次空间预检才�
   expect(api.openOutput).toHaveBeenCalledWith("record-task", undefined);
   await act(async () =>
     container
-      .querySelector<HTMLButtonElement>('[aria-label="用系统播放器打开 highlights.mp4"]')!
+      .querySelector<HTMLButtonElement>('[aria-label="用系统播放器打开 高光合集.mp4"]')!
       .click(),
   );
   expect(api.openOutput).toHaveBeenCalledWith("record-task", compilation);
+});
+
+it("接收宿主认可的拖入并重新读取预填信息，不沿用上一份 Demo 的高光和预检", async () => {
+  const { api, controls, drop } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  await click("检查磁盘空间");
+  expect(button("开始录制").disabled).toBe(false);
+  expect(field("用于命名的时间").textContent).toContain("比赛时间，可修改");
+
+  controls.metadata = { platform: "完美", matchTime: "2026-12-02_1030", timeSource: "file" };
+  await act(async () => drop({ handle: "synthetic-drop", name: "合成回放.dem" }));
+  expect(api.start).toHaveBeenLastCalledWith(
+    { operation: "demo_metadata" },
+    ["synthetic-drop"],
+    undefined,
+  );
+  expect(container.textContent).toContain("合成回放.dem");
+  expect(field("平台").querySelector("select")!.value).toBe("完美");
+  expect(field("用于命名的时间").querySelector("input")!.value).toBe("2026-12-02T10:30");
+  expect(field("用于命名的时间").textContent).toContain("文件时间，可修改");
+  expect(container.querySelector("tbody")).toBeNull();
+  expect(button("解析 Demo").disabled).toBe(false);
+  expect(button("开始录制").disabled).toBe(true);
+});
+
+it("编辑平台或时间都会清除之前的空间预检，提交时使用编辑后的命名字段", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  await click("检查磁盘空间");
+  expect(button("开始录制").disabled).toBe(false);
+
+  await select("平台", "FACEIT");
+  expect(button("开始录制").disabled).toBe(true);
+  await click("检查磁盘空间");
+  expect(button("开始录制").disabled).toBe(false);
+  await editTime("");
+  expect(button("检查磁盘空间").disabled).toBe(true);
+  await editTime("2026-12-03T09:25");
+  expect(field("用于命名的时间").textContent).toContain("手动填写");
+  expect(button("开始录制").disabled).toBe(true);
+  await click("检查磁盘空间");
+  await click("开始录制");
+  expect(api.start).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      operation: "record",
+      platform: "FACEIT",
+      matchTime: "2026-12-03_0925",
+    }),
+    ["fixture-demo", "fixture-output", "fixture-work"],
+    ["fixture-cs2", "fixture-hlae", "fixture-ffmpeg"],
+  );
 });
 
 it("录制中锁定解析，取消后展示正当发布的单段和未完成明细", async () => {

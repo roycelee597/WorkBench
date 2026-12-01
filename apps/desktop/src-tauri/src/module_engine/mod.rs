@@ -1,4 +1,5 @@
 mod cs2;
+mod cs2_drop;
 #[cfg(windows)]
 mod windows_job;
 
@@ -20,7 +21,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow, ipc::Request};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use uuid::Uuid;
 
@@ -94,6 +95,7 @@ fn access_error(message: String) -> EngineError {
 #[derive(Default)]
 pub struct EngineState {
     modules: Mutex<HashMap<String, ModuleTasks>>,
+    demo_drop: Mutex<cs2_drop::Inbox>,
     exiting: AtomicBool,
 }
 
@@ -362,6 +364,57 @@ pub(crate) async fn module_dialog_open(
             Ok(Some(json!({ "handle": handle, "name": name })))
         })
         .map_err(access_error)
+}
+
+pub(crate) fn notify_cs2_drop(app: &AppHandle, paths: &[PathBuf]) {
+    let state = app.state::<EngineState>();
+    let Ok(mut inbox) = state.demo_drop.lock() else {
+        return;
+    };
+    let id = inbox.register(paths, Instant::now());
+    drop(inbox);
+    let _ = app.emit_to(
+        EventTarget::webview_window("main"),
+        cs2_drop::EVENT,
+        id.to_string(),
+    );
+}
+
+#[tauri::command]
+pub(crate) fn module_accept_cs2_drop(
+    window: WebviewWindow,
+    request: Request<'_>,
+) -> Result<Value, EngineError> {
+    only_main(&window)?;
+    let drop_id = cs2_drop::read_id(request.body())?;
+    let app = window.app_handle();
+    let state = app.state::<EngineState>();
+    let path = state
+        .demo_drop
+        .lock()
+        .map_err(|_| "拖入状态不可用")?
+        .take(drop_id, Instant::now())?;
+    app.state::<ModuleState>()
+        .with_active(CS2_ID, "dialog.open", |module| {
+            Ok((|| -> Result<Value, EngineError> {
+                cs2::require(CS2_ID, &module.grants, false)?;
+                let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
+                let tasks = all.entry(CS2_ID.into()).or_default();
+                cs2_drop::require_idle(
+                    state.exiting.load(Ordering::SeqCst)
+                        || tasks.stopping.is_some()
+                        || tasks.tasks.iter().any(active),
+                )?;
+                let picked = cs2::pick_demo(&path, &module.data_dir)?;
+                cs2::save(
+                    &module.data_dir,
+                    &mut tasks.cs2_paths,
+                    cs2::Role::Demo,
+                    picked,
+                )
+            })())
+        })
+        .map_err(access_error)?
 }
 
 pub(crate) fn read_event(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<bool> {
@@ -733,7 +786,7 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                 if is_cs2 {
                     let tool_operation = params.input["operation"]
                         .as_str()
-                        .is_some_and(|op| op != "inspect");
+                        .is_some_and(|op| !matches!(op, "inspect" | "demo_metadata"));
                     cs2::require(id, &module.grants, tool_operation)?;
                 }
                 if !params.exec_paths.is_empty()

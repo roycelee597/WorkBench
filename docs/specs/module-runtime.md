@@ -30,6 +30,8 @@ SDK API 见架构 §6.2。每模块独享按 UTF-8 编码计量的 10 MiB JSON s
 
 `engine.start({ input, paths?, execPaths? })` 启动 manifest 指定的固定文件，向 stdin 写一行 JSON，包含输入和本次获准路径。主程序解析 `dialog.open` 返回的短时模块专属路径句柄，调用方不能自行声明路径。将所选路径作为 `execPaths` 使用还需 `engine.exec_paths` 权限及一次宿主确认。普通 `input` 是业务 JSON。引擎在模块私有目录运行，模块负责遵循 stdin 与路径约定。
 
+官方 CS2 工作台允许在当前页面拖入一个 `.dem`。Rust 保存拖入路径，并向主窗口发送约 10 秒内可用的一次性 `dropId`。只有当前启用的 CS2 页面在持有 `dialog.open` 权限时才提交这个凭证。Rust 再检查权限、任务状态及 Demo 路径，由宿主通过 `wb.dialog.onCs2DemoDrop` 向当前 iframe 发放 UUID 句柄和文件名。Demo 文件的完整路径只由宿主和本地引擎处理。宿主前端仅订阅自定义凭证事件，模块 iframe 没有 Tauri 拖放事件的访问权限。
+
 stdout 使用金融 sidecar 的 JSON Lines 约定。进度和结果用带 `type` 的对象，失败先输出 `error` 行再退出。`engine.progress({ taskId })` 查询隔离的状态，`engine.logs({ taskId })` 读取宿主统一脱敏后的有界日志，`engine.cancel({ taskId })` 结束整个 Windows Job 进程树，`engine.probe()` 校验可启动条件及引擎摘要。宿主限制单行、日志和任务留存量，引擎不继承宿主的 token 或 API key 环境，日志不回显 stderr 或任意引擎字段。
 
 进度返回 `done`、`current` 和 `total`。错误返回通过 `[A-Z_]{1,40}` 校验的错误码，以及长度受限并脱敏的消息。官方金融宿主适配器从当前 identifier 对应的系统凭据读取 token，只向引擎 stdin 传递。普通模块无法请求这一适配器或取得 token。

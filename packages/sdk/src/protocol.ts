@@ -24,6 +24,7 @@ export interface WorkbenchEventMap {
   "theme-changed": ModuleTheme;
   "data-changed": { domain: "memos" | "reminders" | "calendar" };
   "finance-changed": FinanceModuleSnapshot;
+  "cs2-demo-dropped": Cs2DemoHandle;
 }
 
 export const MODULE_ERROR_CODES = [
@@ -130,7 +131,9 @@ export interface EngineProbe {
   available: boolean;
   error?: string;
   cs2?: {
-    selected: Partial<Record<Cs2PathRole, Cs2PathHandle>>;
+    selected: Partial<Record<Exclude<Cs2PathRole, "demo">, Cs2PathHandle>> & {
+      demo?: Cs2DemoHandle;
+    };
     candidates: Partial<Record<Cs2Tool, { name: string; path: string }>>;
   };
 }
@@ -139,6 +142,8 @@ export interface ModulePathHandle {
   name: string;
   path?: string;
 }
+
+export type Cs2DemoHandle = Pick<ModulePathHandle, "handle" | "name">;
 
 export type Cs2Tool = "cs2" | "hlae" | "ffmpeg";
 export type Cs2PathRole = Cs2Tool | "demo" | "output" | "work";
