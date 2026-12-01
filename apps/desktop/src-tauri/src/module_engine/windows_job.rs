@@ -107,6 +107,13 @@ impl Drop for Attributes {
 pub struct Job(OwnedHandle);
 
 impl Job {
+    #[cfg(test)]
+    pub(super) fn empty_for_test() -> Self {
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        assert!(!job.is_null(), "无法创建测试 Job");
+        Self(unsafe { OwnedHandle::from_raw_handle(job) })
+    }
+
     pub fn stop(&self) -> io::Result<()> {
         unsafe { last_error_if(TerminateJobObject(self.0.as_raw_handle(), 1)) }
     }

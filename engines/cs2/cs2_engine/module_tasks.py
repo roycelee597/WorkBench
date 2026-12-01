@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal
 
+from .output_naming import BatchNaming
 from .record_task import WORK_SUBDIR, CaptureAspect, RecordError, validate_record_path
 from .recording import _ffmpeg_location, _game_location, _hlae_location
 
@@ -19,6 +20,11 @@ _TOOLS = ("cs2", "hlae", "ffmpeg")
 class ModuleInspect:
     demo_path: Path
     player_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleMetadata:
+    demo_path: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,9 +49,10 @@ class ModuleBatch:
     victim_compilation: bool
     victim_after: float
     keep_raw: bool
+    naming: BatchNaming | None
 
 
-type ModuleTask = ModuleInspect | ModuleTool | ModuleBatch
+type ModuleTask = ModuleInspect | ModuleMetadata | ModuleTool | ModuleBatch
 
 
 def _invalid(message: str) -> RecordError:
@@ -102,6 +109,7 @@ def _batch(
     fields: dict,
     paths: tuple[Path, ...],
     executables: tuple[Path, ...],
+    naming: BatchNaming | None,
 ) -> ModuleBatch:
     demo, output, work = paths
     cs2, hlae, ffmpeg = executables
@@ -135,6 +143,7 @@ def _batch(
         _flag(fields, "victimCompilation"),
         float(victim_after),
         _flag(fields, "keepRaw"),
+        naming,
     )
 
 
@@ -163,6 +172,11 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
         return ModuleInspect(
             _demo(demo), _player(player) if player is not None else None
         ), cancel_file
+    if operation == "demo_metadata":
+        _object(fields, {"operation"})
+        (demo,) = _paths(paths, 1)
+        _paths(executables, 0)
+        return ModuleMetadata(_demo(demo)), cancel_file
     if operation == "validate_tool":
         _object(fields, {"operation", "tool"})
         tool = fields.get("tool")
@@ -183,9 +197,13 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
                 "victimCompilation",
                 "victimAfter",
                 "keepRaw",
+                "platform",
+                "matchTime",
             },
         )
-        return _batch(operation, fields, _paths(paths, 3), _paths(executables, 3)), cancel_file
+        naming = BatchNaming.from_fields(fields.get("platform"), fields.get("matchTime"))
+        task = _batch(operation, fields, _paths(paths, 3), _paths(executables, 3), naming)
+        return task, cancel_file
     raise _invalid("未知的 CS2 任务类型。")
 
 
@@ -209,6 +227,8 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
             "victim_compilation",
             "victim_after",
             "keep_raw",
+            "platform",
+            "match_time",
         },
     )
 
@@ -221,6 +241,9 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
     output = path("output_dir")
     work = path("work_dir") if "work_dir" in task else output / WORK_SUBDIR
     player = task.get("player")
+    naming = None
+    if "platform" in task or "match_time" in task:
+        naming = BatchNaming.from_fields(task.get("platform"), task.get("match_time"))
     return _batch(
         "preflight" if task["mode"] == "preflight" else "record",
         {
@@ -234,6 +257,7 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
         },
         (path("demo_path"), output, work),
         (path("cs2_path"), path("hlae_path"), path("ffmpeg_path")),
+        naming,
     )
 
 

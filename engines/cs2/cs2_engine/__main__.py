@@ -9,18 +9,21 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .batch_plan import format_highlights, number_highlights, plan_batch, select_highlights
+from .demo_metadata import read_demo_metadata
 from .disk_space import recording_space_requirements, report_recording_space
 from .gameinfo import GameInfoError, run_gameinfo_watchdog
 from .models import Demo
 from .module_control import check_cancelled, module_cancellation
 from .module_tasks import (
     ModuleBatch,
+    ModuleMetadata,
     ModuleTask,
     ModuleTool,
     read_batch_file,
     read_module_task,
     validate_tool,
 )
+from .output_naming import BATCH_SUMMARY
 from .parser import DemoParseError, parse_demo
 from .record_task import (
     WORK_SUBDIR,
@@ -248,7 +251,7 @@ def _module_progress(stage: str, current: int, total: int, message: str) -> None
 
 
 def _module_batch_result(result: dict) -> None:
-    summary = result.get("summary", str(Path(result["output_dir"]) / "batch-results.json"))
+    summary = result.get("summary", str(Path(result["output_dir"]) / BATCH_SUMMARY))
     emit("result", batch={**result, "summary": summary})
 
 
@@ -296,7 +299,7 @@ def _module_batch(task: ModuleBatch) -> int:
     if task.operation == "preflight":
         volumes = report_recording_space(
             recording_space_requirements(
-                validate_record_path(template.output_dir / template.demo_path.stem),
+                template.output_dir,
                 template.work_dir,
                 (clip.segment.duration_s for clip in clips if recordable_clip(clip)),
                 capture_size=template.capture_size,
@@ -321,6 +324,7 @@ def _module_batch(task: ModuleBatch) -> int:
         lambda message: emit("warning", code="RECORD_NOTICE", message=message),
         victim_compilation=task.victim_compilation,
         on_cancel=_module_batch_result,
+        naming=task.naming,
     )
     _module_batch_result(result)
     if error := result.get("error"):
@@ -338,6 +342,8 @@ def run_module_task(task: ModuleTask) -> int:
         return _module_batch(task)
     if isinstance(task, ModuleTool):
         emit("result", tool=validate_tool(task))
+    elif isinstance(task, ModuleMetadata):
+        emit("result", metadata=read_demo_metadata(task.demo_path))
     else:
         inspect_demo(
             InspectTask(
@@ -393,7 +399,7 @@ def run_batch_command(args: argparse.Namespace) -> int:
         emit("progress", stage=stage, current=current, total=total, message=message)
 
     results = record_batch(template, clips, _worker_command(), report, _warning)
-    summary = results.pop("summary", str(Path(results["output_dir"]) / "batch-results.json"))
+    summary = results.pop("summary", str(Path(results["output_dir"]) / BATCH_SUMMARY))
     if error := results.get("error"):
         emit("error", **error, summary=summary)
         return 1

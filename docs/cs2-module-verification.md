@@ -25,6 +25,22 @@ pnpm --filter desktop tauri dev --config $cs2CheckConfig
 
 主程序强制退出时，Windows Job 负责结束录制和编码。独立的配置恢复看护进程通过管道检测引擎退出，继续处理相应的 `gameinfo.gi` 恢复记录。
 
+## Demo 拖放与输出命名
+
+在隔离目录中创建占位文件。以下命令对应上面的 `local01` 配置。
+
+```powershell
+$fixtures = 'dist/cs2-module-check-local01/fixtures'
+New-Item -ItemType Directory -Force -Path $fixtures | Out-Null
+Set-Content -LiteralPath "$fixtures/g123-synthetic.dem" -Value 'synthetic fixture'
+Set-Content -LiteralPath "$fixtures/synthetic.dem.zst" -Value 'synthetic fixture'
+```
+
+1. 在「CS2 高光」页面从文件资源管理器拖入 `g123-synthetic.dem`。应显示文件名、自动识别的 `5E` 和来自修改时间的「文件时间」。修改平台和时间，界面应显示所填的值。占位文件不含录像内容，点「解析 Demo」应提示解析失败。
+2. 在「检查录制环境」或「解析 Demo」仍在进行时拖入占位 `.dem`。Demo 行应立即显示新文件名和「等待当前步骤完成后读取」。当前步骤结束后会自动读取新文件的信息。录制进行中的拖入应返回 `ENGINE_BUSY`，此项可用合成测试验证。
+3. 单独拖入 `.dem.zst` 应提示先解压。两份文件一起拖入应提示一次只能拖入一个 Demo。切到其他工作台再拖入一份占位 `.dem`，回到 CS2 时原选择应保持。也可用「选择 Demo」走同一条路径验证流程。
+4. 批量录制目录的格式为 `平台_YYYY-MM-DD_HHMM`。同名目录会依次追加 `_2`、`_3`。使用合成测试核对目录冲突、取消后的 `batch-results.json`，以及目录内的 `高光合集.mp4`、`受害者合集.mp4` 和两类单段。
+
 ## iframe 安全边界
 
 在上述隔离开发窗口打开 CS2 模块。在 WebView2 开发者工具的 **Console** 中，从执行上下文下拉列表选择 `wbpkg.localhost` 的 CS2 iframe。检查 `window.top !== window` 为 `true`、`window.origin` 为 `"null"`，并检查读取 `parent.document` 抛出 `SecurityError`。当前 Windows WebView2 可能会注入 `window.__TAURI_INTERNALS__` 和 `window.ipc`，所以应当验证只读调用能否到达宿主。

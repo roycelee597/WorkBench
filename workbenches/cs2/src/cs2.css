@@ -204,8 +204,12 @@ body {
   background: var(--muted);
 }
 
-.cs2-demo-row .cs2-path {
+.cs2-demo-selection {
+  min-width: 0;
   max-width: min(100%, 28rem);
+}
+
+.cs2-demo-row .cs2-path {
   font-weight: 500;
 }
 
@@ -225,7 +229,7 @@ body {
   font-weight: 550;
 }
 
-.cs2-field :is(select, input[type="number"]) {
+.cs2-field :is(select, input[type="number"], input[type="datetime-local"]) {
   width: 100%;
   min-height: 2.2rem;
   padding: 0.35rem 0.55rem;

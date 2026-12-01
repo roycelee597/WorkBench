@@ -10,8 +10,16 @@ from time import monotonic
 from .batch_capture import _retain_raw, record_multiple
 from .batch_plan import BatchClip
 from .compilation import compile_videos, probe_video
+from .demo_metadata import read_demo_metadata
 from .disk_space import check_recording_space
 from .module_control import check_cancelled
+from .output_naming import (
+    BATCH_SUMMARY,
+    COMPILATION_NAMES,
+    BatchNaming,
+    create_batch_directory,
+    raw_batch_directory,
+)
 from .parser import recorded_crosshairs
 from .record_task import RecordError, RecordTask, validate_record_path
 from .recording import (
@@ -116,7 +124,7 @@ def _complete_interruption(directory: Path, clips: Sequence[BatchClip], summary:
         else:
             uncompleted.append(fields)
     recordings.sort(key=_recording_order)
-    for view, filename in (("player", "highlights.mp4"), ("victim", "victims.mp4")):
+    for view, filename in COMPILATION_NAMES.items():
         path = directory / filename
         if view not in summary["compilations"] and _published_size(path):
             summary["compilations"][view] = {"output": str(path), "probe": None}
@@ -153,13 +161,13 @@ def _save_summary(reserved: Path, target: Path, summary: dict) -> None:
 def _save_interruption(
     reserved: Path, directory: Path, work_dir: Path, summary: dict, warning: Callable[[str], None]
 ) -> Path | None:
-    target = directory / "batch-results.json"
+    target = directory / BATCH_SUMMARY
     try:
         _save_summary(reserved, target, summary)
     except OSError:
         # 输出卷无法发布时，在工作卷保留同名汇总，便于找回已有成品。
         try:
-            rescue = Path(mkdtemp(prefix=f"{directory.name}-results-", dir=work_dir))
+            rescue = Path(mkdtemp(prefix="batch-results-", dir=work_dir))
             try:
                 temporary = _reserve_summary(rescue, len(summary["uncompleted"]))
                 try:
@@ -186,19 +194,22 @@ def record_batch(
     *,
     victim_compilation: bool = True,
     on_cancel: Callable[[dict], None] | None = None,
+    naming: BatchNaming | None = None,
 ) -> dict:
     """完成能录制的片段，并拼接选用的视角。"""
     check_cancelled()
     started = monotonic()
     tools = _capture_tools(template)
     work_dir = _staging_root(template.work_dir)
-    demo_directory = validate_record_path(template.output_dir / template.demo_path.stem)
+    output_root = validate_record_path(template.output_dir)
     failures = []
     planned = []
-    views = (("player", "highlights.mp4"),)
-    if victim_compilation:
-        views += (("victim", "victims.mp4"),)
-    else:
+    views = tuple(
+        (view, name)
+        for view, name in COMPILATION_NAMES.items()
+        if view == "player" or victim_compilation
+    )
+    if not victim_compilation:
         clips = tuple(clip for clip in clips if clip.perspective == "player")
     for clip in clips:
         if not recordable_clip(clip):
@@ -212,7 +223,7 @@ def record_batch(
         planned.append(clip)
     if planned:
         check_recording_space(
-            demo_directory,
+            output_root,
             work_dir,
             (clip.segment.duration_s for clip in planned),
             capture_size=template.capture_size,
@@ -221,8 +232,10 @@ def record_batch(
             native_dir=tools.gameinfo.parent if template.method == "startmovie" else None,
         )
     try:
-        demo_directory.mkdir(parents=True, exist_ok=True)
-        directory = Path(mkdtemp(prefix="batch-", dir=demo_directory))
+        if naming is None:
+            metadata = read_demo_metadata(template.demo_path)
+            naming = BatchNaming.from_fields(metadata["platform"], metadata["matchTime"])
+        directory = create_batch_directory(output_root, naming)
         work_dir.mkdir(parents=True, exist_ok=True)
         for view, _ in views:
             (directory / f"{view}-clips").mkdir()
@@ -249,7 +262,7 @@ def record_batch(
     except OSError:
         raise RecordError("OUTPUT_WRITE_FAILED", "无法为批量录制汇总预留空间。") from None
     bulk: dict[int, RecordedClip] = {}
-    raw_root = work_dir / f"batch-raw-{directory.name.removeprefix('batch-')}"
+    raw_root = raw_batch_directory(work_dir)
     attempted_bulk = len(work) > 1 and template.method != "startmovie"
     recordings = []
     compilations = {}
@@ -369,7 +382,7 @@ def record_batch(
                     raise
         check_cancelled()
         results = report()
-        _save_summary(reserved, directory / "batch-results.json", results)
+        _save_summary(reserved, directory / BATCH_SUMMARY, results)
     except (KeyboardInterrupt, RecordError, OSError) as error:
         if isinstance(error, RecordError) and error.code != "OUTPUT_WRITE_FAILED":
             raise

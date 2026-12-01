@@ -142,6 +142,32 @@ describe("模块 SDK", () => {
     port.close();
   });
 
+  it("用事件端口接收宿主发放的 demo 句柄，拒绝原路径和无效句柄", async () => {
+    const { wb, sent } = transport();
+    const accepted = vi.fn();
+    const received = new Promise((resolve) => {
+      wb.dialog.onCs2DemoDrop((value) => {
+        accepted(value);
+        resolve(value);
+      });
+    });
+    const { message, port } = sent[0]!;
+    expect(message.kind).toBe("subscribe");
+    const demo = { handle: "83e97d4f-4272-4c6a-bdbf-54de2df713bb", name: "合成录像.dem" };
+    for (const value of [{ ...demo, path: "合成录像.dem" }, { ...demo, handle: "fake" }, demo]) {
+      port.postMessage({
+        protocol: MODULE_PROTOCOL,
+        kind: "event",
+        event: "cs2-demo-dropped",
+        value,
+      });
+    }
+    await expect(received).resolves.toEqual(demo);
+    expect(accepted).toHaveBeenCalledExactlyOnceWith(demo);
+    wb.dispose();
+    port.close();
+  });
+
   it("用同一事件端口订阅并能单独取消", async () => {
     const { wb, sent } = transport();
     const receiveTheme = vi.fn();

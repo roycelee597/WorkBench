@@ -311,7 +311,7 @@ V1 从本地 `.wbpkg` ZIP 安装模块，校验后原子落位，可带静态前
 
 ### 6.3 安全边界
 
-iframe 仅开放 `allow-scripts allow-forms`。只读包协议限定模块目录，设置 CSP 且不授予 Tauri capability。Bridge 按 iframe 来源和会话识别模块，检查可撤销权限、zod 参数及限流。模块 storage 按所有权隔离并限 10 MiB。引擎由主程序启动，每次验证 SHA-256，使用 JSON Lines、并发上限、进程树取消及有界脱敏日志。传给引擎的授权路径均来自宿主对话框。
+iframe 仅开放 `allow-scripts allow-forms`。只读包协议限定模块目录，设置 CSP 且不授予 Tauri capability。Bridge 按 iframe 来源和会话识别模块，检查可撤销权限、zod 参数及限流。模块 storage 按所有权隔离并限 10 MiB。引擎由主程序启动，每次验证 SHA-256，使用 JSON Lines、并发上限、进程树取消及有界脱敏日志。宿主通过系统对话框授权引擎路径。官方 CS2 模块也可在当前页面接收系统拖入的单个 Demo，由 Rust 校验并发放文件句柄。
 
 ---
 

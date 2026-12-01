@@ -1,5 +1,12 @@
 import { Button } from "@workbench/ui";
-import type { PathRole, SelectedPaths, Settings, SpaceCheck } from "./api";
+import {
+  demoPlatforms,
+  type DemoNaming,
+  type PathRole,
+  type SelectedPaths,
+  type Settings,
+  type SpaceCheck,
+} from "./api";
 
 function size(bytes: number) {
   return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
@@ -8,12 +15,14 @@ function size(bytes: number) {
 interface RecordingOptionsProps {
   paths: SelectedPaths;
   settings: Settings;
+  naming: DemoNaming | null;
   busy: boolean;
   pickedCount: number;
   blocked: string | null;
   space: SpaceCheck | null;
   onPick: (role: PathRole, source?: "default") => void;
   onChange: (values: Partial<Settings>) => void;
+  onNamingChange: (values: Partial<DemoNaming>) => void;
   onCheck: () => void;
   onRecord: () => void;
 }
@@ -21,12 +30,14 @@ interface RecordingOptionsProps {
 export function RecordingOptions({
   paths,
   settings,
+  naming,
   busy,
   pickedCount,
   blocked,
   space,
   onPick,
   onChange,
+  onNamingChange,
   onCheck,
   onRecord,
 }: RecordingOptionsProps) {
@@ -66,6 +77,48 @@ export function RecordingOptions({
           />
           <span>录制受害者视角与合集</span>
         </label>
+        {naming && (
+          <>
+            <label className="cs2-field">
+              <span>平台</span>
+              <select
+                value={naming.platform}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  const platform = demoPlatforms.find((option) => option === value);
+                  if (platform) onNamingChange({ platform });
+                }}
+              >
+                {demoPlatforms.map((platform) => (
+                  <option key={platform}>{platform}</option>
+                ))}
+              </select>
+              <small className="cs2-quiet">自动识别，可修改</small>
+            </label>
+            <label className="cs2-field">
+              <span>用于命名的时间</span>
+              <input
+                type="datetime-local"
+                min="0001-01-01T00:00"
+                max="9999-12-31T23:59"
+                value={naming.matchTime.replace(/_(\d{2})(\d{2})$/u, "T$1:$2")}
+                onChange={(event) =>
+                  onNamingChange({
+                    matchTime: event.currentTarget.value.replace("T", "_").replace(":", ""),
+                    timeSource: null,
+                  })
+                }
+              />
+              <small className="cs2-quiet">
+                {naming.timeSource === "match"
+                  ? "比赛时间，可修改"
+                  : naming.timeSource === "file"
+                    ? "文件时间，可修改"
+                    : "手动填写"}
+              </small>
+            </label>
+          </>
+        )}
         <div className="cs2-field">
           <div className="cs2-action-row">
             <span>成品目录</span>

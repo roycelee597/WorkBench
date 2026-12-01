@@ -1,6 +1,7 @@
 import {
   createWorkbenchSdk,
   WorkbenchError,
+  type Cs2DemoHandle,
   type Cs2PathRole,
   type Cs2Tool,
   type EngineProgress,
@@ -17,6 +18,22 @@ export type SelectedPath = ModulePathHandle;
 
 export type SelectedPaths = Partial<Record<PathRole, SelectedPath>>;
 export type Candidates = Partial<Record<Tool, { name: string; path: string }>>;
+
+export const demoPlatforms = ["官匹", "完美", "5E", "FACEIT", "其他"] as const;
+export type DemoPlatform = (typeof demoPlatforms)[number];
+
+export interface DemoNaming {
+  platform: DemoPlatform;
+  matchTime: string;
+  timeSource: "match" | "file" | null;
+}
+
+export function validMatchTime(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}_\d{4}$/u.test(value) || value.startsWith("0000")) return false;
+  const iso = `${value.slice(0, 10)}T${value.slice(11, 13)}:${value.slice(13)}:00.000Z`;
+  const date = new Date(iso);
+  return Number.isFinite(date.getTime()) && date.toISOString() === iso;
+}
 
 export interface Settings {
   aspect: "16:9" | "4:3-stretched";
@@ -143,6 +160,7 @@ export interface Cs2Api {
     cs2?: { selected: SelectedPaths; candidates: Candidates };
   }>;
   pick: (role: PathRole, source?: PathSource) => Promise<SelectedPath | null>;
+  onDemoDrop: (listener: (demo: Cs2DemoHandle) => void) => () => void;
   start: (input: JsonValue, paths: string[], execPaths?: string[]) => Promise<{ taskId: string }>;
   progress: (id: string) => Promise<TaskState>;
   cancel: (id: string) => Promise<null>;
@@ -156,6 +174,7 @@ export interface Cs2Api {
 export const cs2Api: Cs2Api = {
   probe: () => sdk.engine.probe({ cs2: true }),
   pick: (role, source = "pick") => sdk.dialog.open({ cs2: { role, source } }),
+  onDemoDrop: sdk.dialog.onCs2DemoDrop,
   start: (input, paths, execPaths) =>
     sdk.engine.start({ input, paths, ...(execPaths && { execPaths }) }),
   progress: sdk.engine.progress,

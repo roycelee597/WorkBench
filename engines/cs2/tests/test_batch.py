@@ -111,8 +111,8 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monk
     assert progress.count("正在读取准星…") == 1
     assert retries == [(168, False), (188, True)]
     assert compositions == {
-        "highlights.mp4": [clips[0].filename],
-        "victims.mp4": [clips[2].filename],
+        "高光合集.mp4": [clips[0].filename],
+        "受害者合集.mp4": [clips[2].filename],
     }
     assert summary["single_session_segments"] == 1
     assert summary["single_session_elapsed_s"] == 2
@@ -350,7 +350,7 @@ def test_batch_keeps_published_compilation_if_second_compilation_runs_out_of_spa
 
     def compile_videos(_ffmpeg, _ffprobe, _inputs, output, *, work_dir):
         assert work_dir == task.work_dir
-        if output.name == "victims.mp4":
+        if output.name == "受害者合集.mp4":
             raise RecordError("OUTPUT_WRITE_FAILED", "合成磁盘空间不足。")
         output.write_bytes(b"verified compilation")
         return _Probe()
@@ -366,8 +366,8 @@ def test_batch_keeps_published_compilation_if_second_compilation_runs_out_of_spa
     assert summary["uncompleted"] == []
     assert list(summary["compilations"]) == ["player"]
     assert Path(summary["compilations"]["player"]["output"]).read_bytes() == b"verified compilation"
-    assert summary["failures"][0]["compilation"] == "victims.mp4"
-    assert not list(tmp_path.rglob("victims.mp4"))
+    assert summary["failures"][0]["compilation"] == "受害者合集.mp4"
+    assert not list(tmp_path.rglob("受害者合集.mp4"))
 
 
 def test_failed_raw_retention_keeps_already_published_mp4_in_summary(tmp_path, monkeypatch):

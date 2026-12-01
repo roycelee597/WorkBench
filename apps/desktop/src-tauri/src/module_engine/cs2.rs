@@ -106,10 +106,15 @@ fn local_canonical(path: &Path) -> Option<PathBuf> {
 }
 
 fn confined_to_user_files(path: &Path) -> bool {
-    let Some(local_app_data) = env::var_os("LOCALAPPDATA") else {
+    let local_app_data = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    outside_production(path, local_app_data.as_deref())
+}
+
+fn outside_production(path: &Path, local_app_data: Option<&Path>) -> bool {
+    let Some(local_app_data) = local_app_data else {
         return true;
     };
-    let live = PathBuf::from(local_app_data).join("com.royce.workbench");
+    let live = local_app_data.join("com.royce.workbench");
     let live = local_canonical(&live).unwrap_or(live);
     !inside(path, &live)
 }
@@ -135,14 +140,28 @@ fn inside(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
-fn check_batch_directory(demo: &Path, output: &Path, data: &Path) -> Result<(), EngineError> {
-    let directory = output.join(demo.file_stem().ok_or_else(path_error)?);
-    let path = match std::fs::symlink_metadata(&directory) {
-        Ok(_) => local_canonical(&directory).ok_or_else(path_error)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => directory,
-        Err(_) => return Err(path_error()),
-    };
-    if !inside(&path, output) || !outside_module(&path, data) || !confined_to_user_files(&path) {
+fn check_batch_directory(input: &Value, output: &Path, data: &Path) -> Result<(), EngineError> {
+    let platform = input["platform"].as_str();
+    let match_time = input["matchTime"].as_str().map(str::as_bytes);
+    if !matches!(platform, Some("官匹" | "完美" | "5E" | "FACEIT" | "其他"))
+        || !match_time.is_some_and(|value| {
+            value.len() == 15
+                && value.iter().enumerate().all(|(index, digit)| match index {
+                    4 | 7 => *digit == b'-',
+                    10 => *digit == b'_',
+                    _ => digit.is_ascii_digit(),
+                })
+        })
+    {
+        return Err(EngineError::new(
+            "INVALID_REQUEST",
+            "平台或比赛时间格式无效",
+        ));
+    }
+    // 每次录制只在已授权目录下新建一级子目录，由引擎独占创建并追加重名序号。
+    if check_path(Role::Output, output, false).as_deref() != Some(output)
+        || !outside_module(output, data)
+    {
         return Err(path_error());
     }
     Ok(())
@@ -180,8 +199,12 @@ fn path_label(path: &Path) -> String {
         .into()
 }
 
-fn view(handle: &str, choice: &Choice) -> Value {
-    json!({ "handle": handle, "name": path_label(&choice.path), "path": choice.path })
+fn view(role: Role, handle: &str, choice: &Choice) -> Value {
+    let mut view = json!({ "handle": handle, "name": path_label(&choice.path) });
+    if role != Role::Demo {
+        view["path"] = json!(choice.path);
+    }
+    view
 }
 
 fn path_error() -> EngineError {
@@ -197,7 +220,7 @@ impl Authorizations {
         if stored.1 != choice {
             *stored = (Uuid::new_v4().to_string(), choice);
         }
-        view(&stored.0, &stored.1)
+        view(role, &stored.0, &stored.1)
     }
 
     pub(super) fn probe(&mut self, data: &Path) -> Result<Value, EngineError> {
@@ -218,7 +241,7 @@ impl Authorizations {
             if outside_module(&choice.path, data)
                 && check_path(Role::Demo, &choice.path, false).as_ref() == Some(&choice.path)
             {
-                selected.insert(Role::Demo, view(handle, choice));
+                selected.insert(Role::Demo, view(Role::Demo, handle, choice));
             }
         }
         Ok(json!({ "selected": selected, "candidates": candidates() }))
@@ -232,7 +255,7 @@ impl Authorizations {
         let operation = params.input["operation"].as_str().unwrap_or_default();
         let tool;
         let (data_roles, exec_roles): (&[Role], &[Role]) = match operation {
-            "inspect" => (&[Role::Demo], &[]),
+            "inspect" | "demo_metadata" => (&[Role::Demo], &[]),
             "preflight" | "record" => (&[Role::Demo, Role::Output, Role::Work], &TOOLS),
             "validate_tool" => {
                 tool = [serde_json::from_value::<Role>(params.input["tool"].clone())
@@ -264,8 +287,8 @@ impl Authorizations {
         };
         let paths = resolve(&params.paths, data_roles)?;
         let executables = resolve(&params.exec_paths, exec_roles)?;
-        if let [demo, output, _work] = paths.as_slice() {
-            check_batch_directory(demo, output, data)?;
+        if let [_, output, _] = paths.as_slice() {
+            check_batch_directory(&params.input, output, data)?;
         }
         Ok((paths, executables))
     }
@@ -278,6 +301,39 @@ fn read_choices(data: &Path) -> Result<Choices, EngineError> {
 pub(super) struct Picked {
     choice: Choice,
     derived_from: Option<PathBuf>,
+}
+
+pub(super) fn pick_demo(path: &Path, data: &Path) -> Result<Picked, EngineError> {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(
+        extension.as_deref(),
+        Some("zip" | "bz2" | "zst" | "gz" | "7z" | "rar" | "xz" | "tar" | "bzip2" | "zstd")
+    ) {
+        return Err(EngineError::new(
+            "INVALID_REQUEST",
+            "请先解压，再选择 .dem 文件",
+        ));
+    }
+    if extension.as_deref() != Some("dem") {
+        return Err(EngineError::new(
+            "INVALID_REQUEST",
+            "请选择本机的 .dem 文件",
+        ));
+    }
+    let path = check_path(Role::Demo, path, false).ok_or_else(path_error)?;
+    if !outside_module(&path, data) {
+        return Err(path_error());
+    }
+    Ok(Picked {
+        choice: Choice {
+            path,
+            derived: false,
+        },
+        derived_from: None,
+    })
 }
 
 fn default_work(data: &Path) -> Result<PathBuf, EngineError> {
@@ -316,12 +372,14 @@ pub(super) async fn choose(
             ));
         }
     };
+    if role == Role::Demo {
+        return pick_demo(&path, data).map(Some);
+    }
     let derived = source_output.is_some();
     let path = check_path(role, &path, derived).ok_or_else(|| {
         EngineError::new(
             "INVALID_REQUEST",
             match role {
-                Role::Demo => "请选择本机的 .dem 文件",
                 Role::Output | Role::Work => "请选择本机可用的文件夹",
                 _ => "请选择该工具的原始可执行文件",
             },
@@ -514,7 +572,7 @@ fn output_to_open(
         .filter(|path| path.is_dir())
         .ok_or_else(path_error)?;
     let approved = local_canonical(approved).ok_or_else(path_error)?;
-    if !folder.starts_with(&approved) {
+    if folder.parent() != Some(approved.as_path()) {
         return Err(path_error());
     }
     if let Some(path) = requested {
@@ -609,17 +667,86 @@ mod tests {
     }
 
     #[test]
-    fn derived_output_cannot_reuse_the_module_private_directory() {
+    fn naming_fields_cannot_escape_the_authorized_output_directory() {
         let temp = tempfile::tempdir().unwrap();
         let root = local_canonical(temp.path()).unwrap();
         let module = root.join(CS2_ID);
         std::fs::create_dir(&module).unwrap();
         let data = module.join("data");
-        let demo = root.join(format!("{CS2_ID}.dem"));
+        let valid = json!({"platform": "完美", "matchTime": "2026-12-01_2130"});
+        assert!(check_batch_directory(&valid, &root, &data).is_ok());
         assert_eq!(
-            check_batch_directory(&demo, &root, &data).unwrap_err().code,
+            check_batch_directory(&valid, &module, &data)
+                .unwrap_err()
+                .code,
             "PERMISSION_DENIED"
         );
-        assert!(check_batch_directory(&root.join("synthetic.dem"), &root, &data).is_ok());
+        for invalid in [
+            json!({"platform": "..\\private", "matchTime": "2026-12-01_2130"}),
+            json!({"platform": "官匹", "matchTime": "2026-12-01_21:30"}),
+            json!({"platform": "FACEIT", "matchTime": "../../demo.dem"}),
+        ] {
+            assert_eq!(
+                check_batch_directory(&invalid, &root, &data)
+                    .unwrap_err()
+                    .code,
+                "INVALID_REQUEST"
+            );
+        }
+    }
+
+    #[test]
+    fn dropped_and_picked_demos_share_validation_and_hide_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let module = fixture.path().join("module");
+        std::fs::create_dir(&module).unwrap();
+        let data = module.join("data");
+        for extension in ["zip", "bz2", "zst", "ZIP"] {
+            let result = pick_demo(
+                &fixture.path().join(format!("fixture.dem.{extension}")),
+                &data,
+            );
+            assert_eq!(result.err().unwrap().message, "请先解压，再选择 .dem 文件");
+        }
+        let result = pick_demo(&fixture.path().join("fixture.txt"), &data);
+        assert_eq!(result.err().unwrap().message, "请选择本机的 .dem 文件");
+        let private_demo = module.join("fixture.dem");
+        std::fs::write(&private_demo, b"synthetic").unwrap();
+        let result = pick_demo(&private_demo, &data);
+        assert_eq!(result.err().unwrap().code, "PERMISSION_DENIED");
+
+        let demo = fixture.path().join("合成.DEM");
+        std::fs::write(&demo, b"synthetic").unwrap();
+        let picked = pick_demo(&demo, &data).unwrap();
+        let mut auth = Authorizations::default();
+        let view = save(&data, &mut auth, Role::Demo, picked).unwrap();
+        assert_eq!(view["name"], "合成.DEM");
+        assert!(view.get("path").is_none());
+        assert!(Uuid::parse_str(view["handle"].as_str().unwrap()).is_ok());
+        assert_eq!(auth.probe(&data).unwrap()["selected"]["demo"], view);
+        let params = StartParams {
+            input: json!({"operation": "demo_metadata"}),
+            paths: vec![view["handle"].as_str().unwrap().into()],
+            exec_paths: vec![],
+        };
+        assert_eq!(
+            auth.paths(&params, &data).unwrap().0,
+            [local_canonical(&demo).unwrap()]
+        );
+    }
+
+    #[test]
+    fn desktop_production_data_is_forbidden_using_a_synthetic_root() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = local_canonical(fixture.path()).unwrap();
+        let official = root.join("com.royce.workbench");
+        std::fs::create_dir(&official).unwrap();
+        let protected = official.join("fixture.dem");
+        std::fs::write(&protected, b"synthetic").unwrap();
+        assert!(!outside_production(
+            &local_canonical(&protected).unwrap(),
+            Some(&root)
+        ));
+        assert!(outside_production(&root.join("external.dem"), Some(&root)));
     }
 }

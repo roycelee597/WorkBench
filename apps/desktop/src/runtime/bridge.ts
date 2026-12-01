@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MODULE_PROTOCOL, type ModuleEvent, type ModuleResponse } from "@workbench/sdk";
+import { MODULE_PROTOCOL, type ModuleResponse, type WorkbenchEventMap } from "@workbench/sdk";
 import type { ModuleManifest } from "@workbench/manifest";
 
 export type ModulePermission = ModuleManifest["permissions"][number];
@@ -157,7 +157,11 @@ export class ModuleBridge {
     }
   }
 
-  publish(event: ModuleEvent["event"], value: unknown) {
+  get subscribed() {
+    return !this.closed && this.subscriber !== undefined;
+  }
+
+  publish<Name extends keyof WorkbenchEventMap>(event: Name, value: WorkbenchEventMap[Name]) {
     if (!this.closed)
       this.subscriber?.postMessage({ protocol: MODULE_PROTOCOL, kind: "event", event, value });
   }
