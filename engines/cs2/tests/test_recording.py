@@ -148,12 +148,18 @@ def test_generated_config_uses_exact_steamid_and_tick_bounds(
     assert settings["steamid"] == PLAYER
     assert (settings["seek"], settings["start"], settings["end"]) == (872, 1000, 1064)
     assert settings["begin"] == start and settings["stop"] == stop
-    assert settings["crosshair"] == f"crosshair 1; cl_show_observer_crosshair {mode}"
+    assert settings["crosshair"].split("; ") == [
+        "crosshair 1",
+        f"cl_show_observer_crosshair {mode}",
+        "cl_observed_bot_crosshair 2",
+    ]
     assert settings["xray"] == f"spec_show_xray {int(xray)}"
     assert "getSteamId() === wanted" in script and "spec_mode 1" in script
     hud_commands = settings["hud"].split("; ")
     assert "r_show_build_info 0" in hud_commands
+    assert "cl_drawhud 1" in hud_commands
     assert "cl_draw_only_deathnotices 0" in hud_commands
+    assert "cl_drawhud_force_radar 1" in hud_commands
     for panel in (
         "HudDemoController",
         "jsHudSpecplayer__Bg",
@@ -164,6 +170,9 @@ def test_generated_config_uses_exact_steamid_and_tick_bounds(
         "HudTeamCounter",
         "HudWeaponSelection",
         "HudReticle",
+        "HudInWorld",
+        "HudTopLeft",
+        "HudRadar",
         "jsHudHealthArmorAmmoMore",
         "HudDeathNotice",
     ):
@@ -178,7 +187,7 @@ def test_generated_config_uses_exact_steamid_and_tick_bounds(
 
 
 @pytest.mark.parametrize("xray", [False, True])
-def test_batch_config_applies_xray_to_human_and_bot_targets(tmp_path, xray):
+def test_batch_config_keeps_radar_and_selects_crosshair_and_xray(tmp_path, xray):
     task = replace(read_record_task(_task(tmp_path), tmp_path), xray=xray)
     victim = replace(task, player_id="bot:9", death_tick=1020)
     profile = tmp_path / "profile"
@@ -193,6 +202,15 @@ def test_batch_config_applies_xray_to_human_and_bot_targets(tmp_path, xray):
         (PLAYER, None, f"spec_show_xray {int(xray)}"),
         ("bot:9", 1020, f"spec_show_xray {int(xray)}"),
     ]
+    assert "cl_drawhud_force_radar 1" in settings["hud"].split("; ")
+    assert "panelId=HudTopLeft opacity=0" not in settings["hud"]
+    assert [clip["crosshair"].split("; ") for clip in settings["clips"]] == [
+        ["crosshair 1", "cl_show_observer_crosshair 2", "cl_observed_bot_crosshair 2"],
+        ["crosshair 1", "cl_show_observer_crosshair 0", "cl_observed_bot_crosshair 2"],
+    ]
+    assert script.rindex("mirv.exec(clip.crosshair)") < script.index(
+        'mirv.exec("mirv_streams record start")'
+    )
     assert script.rindex("mirv.exec(clip.xray)") < script.index(
         'mirv.exec("mirv_streams record start")'
     )
@@ -542,7 +560,13 @@ def test_auto_uses_native_capture_after_incomplete_hlae_and_publishes_one_file(
             raise recording.CaptureIncomplete("图像未生成。")
         assert not list(work.glob("*/hlae-*"))
         mp4.write_bytes(b"synthetic mp4")
-        return 1, 2, 0
+        return (
+            1,
+            2,
+            recording.RawCapture(
+                capture / "%05d.tga", 0, 60, capture / "audio.wav", _task.capture_size
+            ),
+        )
 
     monkeypatch.setattr(recording, "has_recorded_crosshair", check_crosshair)
     monkeypatch.setattr(recording, "_record_attempt", attempt)
@@ -561,6 +585,7 @@ def test_auto_uses_native_capture_after_incomplete_hlae_and_publishes_one_file(
     assert len(warnings) == (1 if observer_crosshair else 2)
     assert "图像未生成" in warnings[-1]
     assert clip.method == "startmovie" and clip.fallback_reason == "图像未生成。"
+    assert clip.source_size == task.capture_size
     assert list(task.output_dir.iterdir()) == [clip.output]
     if keep_raw:
         assert (clip.raw_output / "frame.tga").read_bytes() == b"startmovie"

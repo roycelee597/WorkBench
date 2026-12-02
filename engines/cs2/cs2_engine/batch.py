@@ -84,6 +84,7 @@ def _clip_key(row: dict) -> tuple[str, int, int | None]:
 
 
 def _recorded_row(clip: BatchClip, output: RecordedClip, *, bulk: bool) -> dict:
+    source_width, source_height = output.source_size or (None, None)
     return {
         **_clip_fields(clip),
         "output": str(output.output),
@@ -91,6 +92,8 @@ def _recorded_row(clip: BatchClip, output: RecordedClip, *, bulk: bool) -> dict:
         "recording_elapsed_s": None if bulk else round(output.capture_elapsed_s, 3),
         "size_bytes": output.size_bytes,
         "tail_padding_frames": output.tail_padding_frames,
+        "source_width": source_width,
+        "source_height": source_height,
         "raw_output": str(output.raw_output) if output.raw_output is not None else None,
         "probe": output.probe,
     }
@@ -117,6 +120,8 @@ def _complete_interruption(directory: Path, clips: Sequence[BatchClip], summary:
                     recording_elapsed_s=None,
                     size_bytes=size,
                     tail_padding_frames=None,
+                    source_width=None,
+                    source_height=None,
                     raw_output=None,
                     probe=None,
                 )
@@ -271,6 +276,7 @@ def record_batch(
     def report() -> dict:
         return {
             "output_dir": str(directory),
+            "aspect": template.aspect,
             "segments": recordings,
             "compilations": compilations,
             "failures": failures,

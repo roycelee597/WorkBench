@@ -27,7 +27,15 @@ from .recording import (
     _staging_root,
     _verify_writable,
 )
-from .recording_commands import _CLEAN_HUD, _POV_SCRIPT, _console_path, _validated_target, hlae_argv
+from .recording_commands import (
+    _CLEAN_HUD,
+    _DEMO_VIEW_CONFIG,
+    _POV_SCRIPT,
+    _console_path,
+    _crosshair_commands,
+    _validated_target,
+    hlae_argv,
+)
 from .windows_job import WindowsJob, WindowsProcess
 
 _WRITE_RESERVE = 64 * 1024**2
@@ -53,7 +61,7 @@ def _write_batch_config(
                 "end": task.segment.end_tick,
                 "death": task.death_tick,
                 "nameCommand": f"mirv_streams record name {_console_path(capture)}",
-                "crosshair": f"crosshair 1; cl_show_observer_crosshair {2 if crosshair else 0}",
+                "crosshair": _crosshair_commands(crosshair),
                 "xray": f"spec_show_xray {int(task.xray)}",
             }
             for task, capture, crosshair in zip(tasks, captures, crosshairs, strict=True)
@@ -71,6 +79,7 @@ def _write_batch_config(
         'mirv_script_load "mirv_script_spec_lock.js"\n'
         f"mirv_script_load {_console_path(script)}\n"
         "demo_ui_mode 0\n"
+        f"{_DEMO_VIEW_CONFIG}"
         f"playdemo {_console_path(demo)}\n",
         encoding="ascii",
     )
@@ -167,6 +176,7 @@ def _encode_clip(
         size,
         tail_padding_frames=raw.tail_padding_frames,
         probe=asdict(probe),
+        source_size=raw.source_size,
     )
 
 
@@ -311,10 +321,10 @@ let position = -1;
 let clip = null;
 let phase = "load";
 let seek = 0;
+let seekFrom;
 let armedAt = -1;
 let deadline = 0;
-let observedIndex = 0;
-let lastView;
+let observer;
 let pendingMarker = "";
 let acknowledgement;
 // The separate, empty campath is a marker writer only and never controls the camera.
@@ -325,11 +335,8 @@ function marker(suffix) {
 }
 
 function restoreView(event) {
-    if (!clip || clip.death === null || !observedIndex ||
-        (phase !== "armed" && phase !== "record")) return;
-    const view = victimView(clip.death, observedIndex, lastView, event);
-    lastView = view.last;
-    return view.override;
+    if (phase !== "armed" && phase !== "record") return;
+    return observer.view(clip.death, phase === "record", event);
 }
 
 function startNext(tick) {
@@ -340,19 +347,19 @@ function startNext(tick) {
         return;
     }
     clip = options.clips[position];
-    observedIndex = 0;
-    lastView = undefined;
+    observer = undefined;
     seek = Math.max(0, clip.start - 128);
+    seekFrom = position > 0 && tick > seek ? tick : undefined;
     phase = "seek";
     deadline = Date.now() + 25000;
     mirv.exec("mirv_script_spec_lock 0; demo_resume");
-    if (position > 0 || tick + 1 < seek) mirv.exec(`demo_gototick ${seek}`);
+    if (seekFrom !== undefined || tick + 1 < seek) mirv.exec(`demo_gototick ${seek}`);
 }
 
-function finishClip(recording) {
+function finishClip(recording, valid = recording) {
     phase = "flush";
     deadline = Date.now() + 1000;
-    pendingMarker = recording ? "ready" : "skip";
+    pendingMarker = valid ? "ready" : "skip";
     if (recording) mirv.exec("mirv_streams record end");
     mirv.exec("mirv_script_spec_lock 0; demo_pause");
 }
@@ -380,7 +387,7 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         return;
     }
     if (!mirv.isPlayingDemo()) {
-        if (phase === "record") finishClip(true);
+        if (phase === "record") finishClip(true, !observer.lostView());
         if (phase === "seek" && Date.now() >= deadline) finishClip(false);
         return;
     }
@@ -396,24 +403,25 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
     }
     if (phase === "seek") {
         if (Date.now() >= deadline) { finishClip(false); return; }
-        if (tick < seek || tick >= clip.start) return;
+        if (tick < seek || (seekFrom !== undefined && tick >= seekFrom)) return;
+        seekFrom = undefined;
+        if (tick >= clip.start) { finishClip(false); return; }
         const index = targetIndex(clip.target);
         if (!index) return;
-        mirv.exec("sv_cheats 1; hideconsole; volume 1; cl_demo_freecam 0; " +
-            "spec_mode 1; cl_demo_predict 1");
+        observer = firstPerson(clip.target, index, tick);
         mirv.exec(clip.crosshair);
-        mirv.exec(`spec_player ${index}; mirv_script_spec_lock ${index}`);
         mirv.exec(clip.xray);
         mirv.exec(options.hud);
         mirv.exec(clip.nameCommand);
         if (mirv.isDemoPaused()) mirv.exec("demo_resume");
-        observedIndex = index;
         armedAt = tick;
         phase = "armed";
         return;
     }
-    if (phase === "armed" && tick > armedAt && tick >= clip.start) {
-        if (tick > clip.start + 2 || tick >= clip.end || !observing(observedIndex)) {
+    if (phase === "armed" && tick > armedAt) {
+        const ready = observer.ready(tick);
+        if (tick < clip.start) return;
+        if (tick > clip.start + 2 || tick >= clip.end || !ready) {
             finishClip(false);
             return;
         }
@@ -423,6 +431,8 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         mirv.exec(clip.xray);
         mirv.exec("mirv_streams record start");
     }
-    if (phase === "record" && tick >= clip.end) finishClip(true);
+    if (phase === "record" && (tick >= clip.end || observer.lostView())) {
+        finishClip(true, !observer.lostView());
+    }
 });
 """

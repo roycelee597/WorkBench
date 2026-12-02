@@ -306,11 +306,14 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
     ):
         assert template.xray and template.keep_raw
         assert template.aspect == "4:3-stretched"
+        assert template.capture_size == (1440, 1080)
+        assert template.player_id == _PLAYER
         assert victim_compilation is victims and callable(on_cancel)
         assert naming.folder == "完美_2026-12-01_2130"
         assert [clip.perspective for clip in clips] == (
             ["player", "victim"] if victims else ["player"]
         )
+        assert [clip.target_id for clip in clips] == ([_PLAYER, _VICTIM] if victims else [_PLAYER])
         if victims:
             assert clips[1].segment.end_tick == 320 + 2 * 64
         return {

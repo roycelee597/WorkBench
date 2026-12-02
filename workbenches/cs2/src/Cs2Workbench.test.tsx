@@ -265,6 +265,33 @@ it("根据合成结果筛选及勾选高光，只有通过本次空间预检才�
   expect(api.openOutput).toHaveBeenCalledWith("record-task", compilation);
 });
 
+it("将第二位同名玩家和 4:3 拉伸选项送到预检及录制任务", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await select("玩家", players[1]!.steamid64);
+  await click("全选");
+  await select("画面比例", "4:3-stretched");
+  await act(async () => field("录制受害者视角与合集").querySelector("input")!.click());
+  await click("检查磁盘空间");
+  await click("开始录制");
+
+  const configuration = {
+    playerId: players[1]!.steamid64,
+    aspect: "4:3-stretched",
+    xray: false,
+    victimCompilation: true,
+  };
+  expect(api.start.mock.calls.at(-2)?.[0]).toMatchObject({
+    operation: "preflight",
+    ...configuration,
+  });
+  expect(api.start.mock.calls.at(-1)?.[0]).toMatchObject({
+    operation: "record",
+    ...configuration,
+  });
+});
+
 it("接收宿主认可的拖入并重新读取预填信息，不沿用上一份 Demo 的高光和预检", async () => {
   const { api, controls, drop } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));

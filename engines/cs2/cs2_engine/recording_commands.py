@@ -8,7 +8,10 @@ from .record_task import CAPTURE_SIZES, CaptureAspect
 
 type RecordingMethod = Literal["hlae", "startmovie"]
 
-# 按面板隐藏回放控件和观战资料，保留队伍头像栏、武器栏及战斗提示。
+_DEMO_VIEW_CONFIG = "cl_demo_predict 0\ncl_obs_interp_enable 0\n"
+CAPTURE_READY_MARKER = "view-complete.xml"
+
+# 按面板隐藏回放控件和观战资料。小地图 HudRadar 位于 HudTopLeft 下，必须保留父面板。
 _HIDDEN_HUD_PANELS = (
     "HudDemoController",
     "jsHudSpecplayer__Bg",
@@ -16,13 +19,14 @@ _HIDDEN_HUD_PANELS = (
     "JsHudLegendPanel",
     "HudSpectatorVignetting",
     "trueview_row",
-    "HudTopLeft",
     "HudLowerLeft",
     "HudChat",
 )
 _CLEAN_HUD = "; ".join(
     (
+        "cl_drawhud 1",
         "cl_draw_only_deathnotices 0",
+        "cl_drawhud_force_radar 1",
         "cl_spec_show_bindings 0",
         "cl_trueview_show_status 0",
         "r_show_build_info 0",
@@ -33,6 +37,11 @@ _CLEAN_HUD = "; ".join(
         "mirv_panorama panelStyle panelClassName=HudPerfStatsBasics opacity=0",
     )
 )
+
+
+def _crosshair_commands(use_observed: bool) -> str:
+    mode = 2 if use_observed else 0
+    return f"crosshair 1; cl_show_observer_crosshair {mode}; cl_observed_bot_crosshair 2"
 
 
 def _console_path(path: Path) -> str:
@@ -119,11 +128,12 @@ def write_capture_config(
         "death": death_tick,
         "seek": max(0, start_tick - 128),
         "hud": _CLEAN_HUD,
-        "crosshair": f"crosshair 1; cl_show_observer_crosshair {2 if observer_crosshair else 0}",
+        "crosshair": _crosshair_commands(observer_crosshair),
         "xray": f"spec_show_xray {int(xray)}",
         "setup": setup,
         "begin": begin,
         "stop": end,
+        "captureReady": (capture.parent / CAPTURE_READY_MARKER).as_posix(),
     }
     cfg = profile / "cfg"
     cfg.mkdir(parents=True, exist_ok=True)
@@ -135,12 +145,15 @@ def write_capture_config(
         'mirv_script_load "mirv_script_spec_lock.js"\n'
         f"mirv_script_load {_console_path(script)}\n"
         "demo_ui_mode 0\n"
+        f"{_DEMO_VIEW_CONFIG}"
         f"playdemo {_console_path(demo)}\n",
         encoding="ascii",
     )
 
 
-# 两种录制方式用同一目标识别和死亡后镜头规则。
+# 两种录制方式共用镜头逻辑。优先使用 HLAE 文档的用户编号，必要时尝试实体索引。
+# 官方锁定脚本会持续发送 spec_player，确认镜头后即停用，避免反复重设角度。
+# 活动镜头只替换 Pawn 的眼睛角度，保留游戏自己的位置、视野和 HUD。
 _POV_SCRIPT = """
 function targetIndex(target) {
     if (target.startsWith("bot:")) {
@@ -156,23 +169,88 @@ function targetIndex(target) {
     return 0;
 }
 
-function observing(index) {
-    const local = mirv.getEntityFromSplitScreenPlayer(0);
-    if (!local) return false;
-    const pawn = mirv.getEntityFromIndex(mirv.getHandleEntryIndex(local.getPlayerPawnHandle()));
-    if (!pawn || pawn.getObserverMode() !== 2) return false;
-    const targetHandle = mirv.getHandleEntryIndex(pawn.getObserverTargetHandle());
-    const target = mirv.getEntityFromIndex(targetHandle);
-    return !!target && target.isPlayerPawn() &&
-        mirv.getHandleEntryIndex(target.getPlayerControllerHandle()) === index;
+function matchingController(target, index) {
+    const controller = mirv.getEntityFromIndex(index);
+    const steamid = target.startsWith("bot:") ? 0n : BigInt(target);
+    if (controller && controller.isPlayerController() &&
+        controller.getSteamId() === steamid) return controller;
 }
 
-function victimView(death, index, lastView, event) {
-    const tick = mirv.getDemoTick();
-    if (observing(index) && tick < death) {
-        return { last: event.currentView, override: undefined };
+function playerPawn(handle) {
+    if (!mirv.isHandleValid(handle)) return;
+    const pawn = mirv.getEntityFromIndex(mirv.getHandleEntryIndex(handle));
+    if (pawn && pawn.isPlayerPawn()) return pawn;
+}
+
+function observedPawn(target, index) {
+    const controller = matchingController(target, index);
+    if (!controller) return;
+    const local = mirv.getEntityFromSplitScreenPlayer(0);
+    if (!local) return;
+    const pawn = playerPawn(local.getPlayerPawnHandle());
+    if (!pawn || pawn.getObserverMode() !== 2) return;
+    const targetHandle = pawn.getObserverTargetHandle();
+    if (targetHandle === controller.getPlayerPawnHandle()) return playerPawn(targetHandle);
+}
+
+function firstPerson(target, index, selectedAt) {
+    let lockUserId = index + 1;
+    let lastView;
+    let lostView = false;
+    let confirmedDeath = false;
+
+    function lock(userId) {
+        mirv.exec(`mirv_script_spec_lock ${userId}; spec_mode 1`);
     }
-    return { last: lastView, override: tick >= death && !observing(index) ? lastView : undefined };
+
+    function sampleAngles() {
+        const pawn = observedPawn(target, index);
+        if (!pawn || pawn.getHealth() <= 0) return;
+        const angles = pawn.getRenderEyeAngles();
+        if (!angles || angles.length !== 3 ||
+            !angles.every((angle) => Number.isFinite(angle) && Math.abs(angle) <= 360)) return;
+        return { rX: angles[0], rY: angles[1], rZ: angles[2] };
+    }
+
+    mirv.exec("sv_cheats 1; hideconsole; volume 1; cl_demo_freecam 0; " +
+        "cl_demo_predict 0; cl_obs_interp_enable 0; spec_autodirector 0; spec_replay_autostart 0");
+    lock(lockUserId);
+
+    return {
+        ready(tick) {
+            if (lastView && sampleAngles()) {
+                if (lockUserId) mirv.exec("mirv_script_spec_lock 0");
+                lockUserId = 0;
+                return true;
+            }
+            if (lockUserId === index + 1 && tick >= selectedAt + 8) {
+                lockUserId = index;
+                lock(lockUserId);
+            }
+            return false;
+        },
+        view(death, recording, event) {
+            if (confirmedDeath || (death !== null && mirv.getDemoTick() >= death)) return lastView;
+            const angles = sampleAngles();
+            if (!angles) {
+                if (recording) {
+                    const controller = matchingController(target, index);
+                    const pawn = controller && playerPawn(controller.getPlayerPawnHandle());
+                    if (death === null && pawn && pawn.getHealth() === 0) {
+                        confirmedDeath = true;
+                        return lastView;
+                    }
+                    lostView = true;
+                }
+                return;
+            }
+            lastView = { ...event.gameView, ...angles };
+            return angles;
+        },
+        lostView() {
+            return lostView;
+        },
+    };
 }
 """
 
@@ -182,20 +260,24 @@ _CAPTURE_SCRIPT = """
 let phase = "load";
 let selectedAt = -1;
 let quitAfter = 0;
-let observedIndex = 0;
-let lastView;
+let observer;
+let validClip = false;
 
-if (options.death !== null) {
-    mirv.events.cViewRenderSetupView.on("workbench-p2", (event) => {
-        if (!observedIndex || (phase !== "armed" && phase !== "record")) return;
-        const view = victimView(options.death, observedIndex, lastView, event);
-        lastView = view.last;
-        return view.override;
-    });
+mirv.events.cViewRenderSetupView.on("workbench-p2", (event) => {
+    if (phase !== "armed" && phase !== "record") return;
+    return observer.view(options.death, phase === "record", event);
+});
+
+function finishCapture() {
+    validClip = !observer.lostView();
+    phase = "flush";
+    quitAfter = Date.now() + 1000;
+    mirv.exec(options.stop);
 }
 
 function leave() {
     phase = "done";
+    if (validClip) new AdvancedfxCampath().save(options.captureReady);
     mirv.exec("quit");
 }
 
@@ -206,11 +288,7 @@ mirv.events.clientFrameStageNotify.on("workbench-p2", (event) => {
         return;
     }
     if (!mirv.isPlayingDemo()) {
-        if (phase === "record") {
-            phase = "flush";
-            quitAfter = Date.now() + 1000;
-            mirv.exec(options.stop);
-        }
+        if (phase === "record") finishCapture();
         return;
     }
     const tick = mirv.getDemoTick();
@@ -230,32 +308,26 @@ mirv.events.clientFrameStageNotify.on("workbench-p2", (event) => {
             if (tick >= options.start) leave();
             return;
         }
-        mirv.exec("sv_cheats 1; hideconsole; volume 1; cl_demo_freecam 0; " +
-            "spec_mode 1; cl_demo_predict 1");
+        observer = firstPerson(options.steamid, index, tick);
         mirv.exec(options.crosshair);
-        mirv.exec(`spec_player ${index}; mirv_script_spec_lock ${index}`);
         mirv.exec(options.xray);
         mirv.exec(options.hud);
         mirv.exec(options.setup);
         if (mirv.isDemoPaused()) mirv.exec("demo_resume");
-        observedIndex = index;
         selectedAt = tick;
         phase = "armed";
         return;
     }
-    if (phase === "armed" && tick > selectedAt && tick >= options.start) {
-        if (tick > options.start + 2 || tick >= options.end ||
-            (options.death !== null && !observing(observedIndex))) { leave(); return; }
+    if (phase === "armed" && tick > selectedAt) {
+        const ready = observer.ready(tick);
+        if (tick < options.start) return;
+        if (tick > options.start + 2 || tick >= options.end || !ready) { leave(); return; }
         phase = "record";
         mirv.exec(options.hud);
         mirv.exec(options.crosshair);
         mirv.exec(options.xray);
         mirv.exec(options.begin);
     }
-    if (phase === "record" && tick >= options.end) {
-        phase = "flush";
-        quitAfter = Date.now() + 1000;
-        mirv.exec(options.stop);
-    }
+    if (phase === "record" && (tick >= options.end || observer.lostView())) finishCapture();
 });
 """
