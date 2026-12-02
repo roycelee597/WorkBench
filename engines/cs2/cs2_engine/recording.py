@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+from .crosshair import crosshair_candidate
 from .disk_space import check_recording_space, raw_bytes, require_free_space
 from .gameinfo import (
     GameInfoProtection,
@@ -23,10 +24,13 @@ from .gameinfo import (
 )
 from .module_control import check_cancelled, copy_file
 from .native_capture import native_outputs
-from .parser import has_recorded_crosshair
+from .parser import recorded_crosshairs
 from .record_task import OUTPUT_SIZE, CaptureAspect, RecordError, RecordTask, validate_record_path
 from .recording_commands import (
     CAPTURE_READY_MARKER,
+    CROSSHAIR_SOURCES,
+    CaptureCrosshairs,
+    CrosshairSource,
     RecordingMethod,
     hlae_argv,
     write_capture_config,
@@ -70,6 +74,13 @@ class RecordedClip:
     raw_output: Path | None = None
     probe: dict | None = None
     source_size: tuple[int, int] | None = None
+    crosshair_source: CrosshairSource | None = None
+
+    @property
+    def crosshair_confirmed(self) -> bool | None:
+        if self.crosshair_source is None:
+            return None
+        return self.crosshair_source != "default"
 
 
 def _game_location(cs2: Path) -> tuple[Path, Path]:
@@ -469,8 +480,8 @@ def _record_attempt(
     method: RecordingMethod,
     notify: Callable[[str, int, str], None],
     *,
-    observer_crosshair: bool,
-) -> tuple[float, float, RawCapture]:
+    crosshairs: CaptureCrosshairs,
+) -> tuple[float, float, RawCapture, CrosshairSource]:
     profile = directory / "profile"
     capture = directory / "capture"
     capture.mkdir(parents=True)
@@ -488,7 +499,7 @@ def _record_attempt(
         segment.end_tick,
         method=method,
         native_prefix=prefix,
-        observer_crosshair=observer_crosshair,
+        crosshairs=crosshairs,
         death_tick=task.death_tick,
         xray=task.xray,
     )
@@ -511,9 +522,14 @@ def _record_attempt(
                 job, tools, profile, max(180, segment.duration_s * 60), task.aspect, storage
             )
             elapsed = time.monotonic() - started
-            if not (directory / CAPTURE_READY_MARKER).is_file():
+            markers = [
+                source
+                for source in CROSSHAIR_SOURCES
+                if (directory / f"{CAPTURE_READY_MARKER}.{source}").is_file()
+            ]
+            if len(markers) != 1:
                 _verify_writable(directory)
-                raise CaptureIncomplete("无法确认片段全程跟随所选玩家的第一人称视角。")
+                raise CaptureIncomplete("无法确认片段的第一人称视角或准星状态。")
             files = (
                 list(capture.rglob("*.tga")) + list(capture.glob("take*/audio.wav"))
                 if method == "hlae"
@@ -539,7 +555,7 @@ def _record_attempt(
         finally:
             # 先结束子进程，再退出保护上下文。看护进程在引擎崩溃时按同样顺序恢复。
             job.terminate()
-    return duration, elapsed, raw
+    return duration, elapsed, raw, markers[0]
 
 
 def record_segment(
@@ -548,7 +564,7 @@ def record_segment(
     notify: Callable[[str, int, str], None],
     warning: Callable[[str], None],
     *,
-    observer_crosshair: bool | None = None,
+    crosshairs: CaptureCrosshairs | None = None,
 ) -> RecordedClip:
     if os.name != "nt":
         raise RecordError("RECORD_FAILED", "P2 录制原型需要 Windows。")
@@ -578,13 +594,14 @@ def record_segment(
             staged = _stage_demo(
                 task.demo_path, private_path, 0 if task.method == "startmovie" else raw_needed
             )
-            if observer_crosshair is None:
+            if crosshairs is None:
                 notify("prepare", 0, "正在读取准星…")
-                observer_crosshair = has_recorded_crosshair(
-                    staged, task.player_id, task.segment.start_tick
+                target = task.player_id, task.segment.start_tick
+                available = recorded_crosshairs(staged, (target,))
+                crosshairs = CaptureCrosshairs(
+                    crosshair_candidate(available.get(target)),
+                    crosshair_candidate(task.my_crosshair_code),
                 )
-            if not observer_crosshair:
-                warning("未能从 demo 读取目标玩家的准星，使用 CS2 默认准星。")
             notify("prepare", 1, "录制输入已就绪。")
             methods = ("hlae", "startmovie") if task.method == "auto" else (task.method,)
             token = uuid4().hex
@@ -597,7 +614,7 @@ def record_segment(
                     with tempfile.TemporaryDirectory(prefix=f"{method}-", dir=private_path) as raw:
                         attempt = Path(raw)
                         temporary_mp4 = attempt / "clip.mp4"
-                        duration, elapsed, captured = _record_attempt(
+                        duration, elapsed, captured, crosshair_source = _record_attempt(
                             task,
                             tools,
                             staged,
@@ -607,7 +624,7 @@ def record_segment(
                             worker_command,
                             method,
                             notify,
-                            observer_crosshair=observer_crosshair,
+                            crosshairs=crosshairs,
                         )
                         size = temporary_mp4.stat().st_size
                         if size <= 0:
@@ -638,4 +655,5 @@ def record_segment(
         tail_padding_frames=captured.tail_padding_frames,
         raw_output=retained,
         source_size=captured.source_size,
+        crosshair_source=crosshair_source,
     )

@@ -1,8 +1,10 @@
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+
+from .crosshair import normalize_crosshair_code
 
 type CaptureMethod = Literal["auto", "hlae", "startmovie"]
 type CaptureAspect = Literal["16:9", "4:3-stretched"]
@@ -44,6 +46,7 @@ class RecordTask:
     death_tick: int | None = None
     xray: bool = False
     keep_raw: bool = False
+    my_crosshair_code: str | None = field(default=None, repr=False)
 
     @property
     def capture_size(self) -> tuple[int, int]:
@@ -128,6 +131,7 @@ def read_record_task(task: dict, base: Path) -> RecordTask:
     method = task.get("recording_method", "auto")
     if method not in ("auto", "hlae", "startmovie"):
         raise RecordError("INVALID_TASK", "recording_method 必须是 auto、hlae 或 startmovie。")
+    my_crosshair_code = read_optional_crosshair_code(task.get("my_crosshair_code"))
 
     demo = _task_path(task, "demo_path", base)
     if demo.suffix.lower() != ".dem":
@@ -150,4 +154,14 @@ def read_record_task(task: dict, base: Path) -> RecordTask:
         aspect=aspect,
         xray=xray,
         keep_raw=keep_raw,
+        my_crosshair_code=my_crosshair_code,
     )
+
+
+def read_optional_crosshair_code(value: object) -> str | None:
+    if value is None:
+        return None
+    code = normalize_crosshair_code(value)
+    if code is None:
+        raise RecordError("INVALID_TASK", "我的准星分享码格式无效，请重新从 CS2 复制。")
+    return code

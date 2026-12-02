@@ -224,6 +224,8 @@ def run_recording(task: RecordTask) -> None:
         "recording_elapsed_s": round(clip.capture_elapsed_s, 3),
         "size_bytes": clip.size_bytes,
         "tail_padding_frames": clip.tail_padding_frames,
+        "crosshair_source": clip.crosshair_source,
+        "crosshair_confirmed": clip.crosshair_confirmed,
         "raw_output": str(clip.raw_output) if clip.raw_output is not None else None,
         "gameinfo_restored": True,
         "fallback_reason": clip.fallback_reason,
@@ -295,6 +297,7 @@ def _module_batch(task: ModuleBatch) -> int:
         aspect=task.aspect,
         xray=task.xray,
         keep_raw=task.keep_raw,
+        my_crosshair_code=task.my_crosshair_code,
     )
     if task.operation == "preflight":
         volumes = report_recording_space(

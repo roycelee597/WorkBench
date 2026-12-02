@@ -9,7 +9,6 @@ from cs2_engine.models import AliveState, Demo, Kill, Player, Round, Shot
 from cs2_engine.parser import (
     DemoParseError,
     _weapon,
-    has_recorded_crosshair,
     parse_demo,
     recorded_crosshairs,
 )
@@ -217,14 +216,11 @@ def test_parse_demo_rejects_invalid_or_missing_input_without_exposing_path(tmp_p
         parse_demo(demo)
 
 
-@pytest.mark.parametrize(
-    "crosshair_code, available",
-    [("CSGO-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA", True), (None, False), ("  ", False)],
-)
-def test_crosshair_probe_reads_only_selected_player_and_tick(
-    tmp_path, monkeypatch, crosshair_code, available
-):
+@pytest.mark.parametrize("sample", ["available", "missing", "blank", "bad_shape"])
+def test_crosshair_probe_reads_only_selected_player_and_tick(tmp_path, monkeypatch, sample):
     demo = tmp_path / "demo.dem"
+    code = "CS" + "A" * 44
+    provided = {"available": f" {code} ", "missing": None, "blank": "  ", "bad_shape": "wrong"}
 
     class Parser:
         def __init__(self, filename):
@@ -235,13 +231,16 @@ def test_crosshair_probe_reads_only_selected_player_and_tick(
             assert players == [_PLAYER]
             assert ticks == [120]
             return _Frame(
-                _snapshot(120, _OPPONENT, 2, crosshair_code="CSGO-BBBBB-BBBBB-BBBBB-BBBBB-BBBBB"),
-                _snapshot(120, _PLAYER, 3, crosshair_code=crosshair_code),
+                _snapshot(120, _OPPONENT, 2, crosshair_code="CS" + "B" * 44),
+                _snapshot(120, _PLAYER, 3, crosshair_code=provided[sample]),
             )
 
     monkeypatch.setattr(demoparser2, "DemoParser", Parser)
 
-    assert has_recorded_crosshair(demo, str(_PLAYER), 120) is available
+    target = (str(_PLAYER), 120)
+    result = recorded_crosshairs(demo, [target])
+    matches = result == ({target: code} if sample == "available" else {})
+    assert matches
 
 
 def test_crosshair_probe_treats_parser_failure_as_unavailable(tmp_path, monkeypatch):
@@ -254,13 +253,13 @@ def test_crosshair_probe_treats_parser_failure_as_unavailable(tmp_path, monkeypa
 
     monkeypatch.setattr(demoparser2, "DemoParser", Parser)
 
-    assert has_recorded_crosshair(tmp_path / "demo.dem", str(_PLAYER), 120) is False
+    assert not recorded_crosshairs(tmp_path / "demo.dem", [(str(_PLAYER), 120)])
 
 
 def test_crosshair_probe_reads_all_requested_pairs_once(tmp_path, monkeypatch):
     demo = tmp_path / "demo.dem"
     calls = []
-    code = "CSGO-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA"
+    code = "CSGO-" + "-".join(["A" * 5] * 5)
 
     class Parser:
         def __init__(self, filename):
@@ -280,8 +279,18 @@ def test_crosshair_probe_reads_all_requested_pairs_once(tmp_path, monkeypatch):
     second = (str(_OPPONENT), 150)
     third = (str(_PLAYER), 180)
 
-    assert recorded_crosshairs(demo, [third, second, first, first]) == {first, third}
+    available = recorded_crosshairs(demo, [third, second, first, first, ("bot:21", 150)])
+    matches = available == {first: code, third: code}
+    assert matches
     assert calls == [(["crosshair_code"], sorted([_PLAYER, _OPPONENT]), [120, 150, 180])]
+
+
+def test_crosshair_probe_leaves_bot_code_unavailable(tmp_path, monkeypatch):
+    def unexpected_parser(*args, **kwargs):
+        pytest.fail("不能从 demoparser2 的真人数据推断机器人的准星")
+
+    monkeypatch.setattr(demoparser2, "DemoParser", unexpected_parser)
+    assert not recorded_crosshairs(tmp_path / "demo.dem", [("bot:21", 120)])
 
 
 @pytest.mark.parametrize(

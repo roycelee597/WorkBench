@@ -11,6 +11,7 @@ import {
   type TaskState,
 } from "./api";
 import { Cs2Workbench } from "./Cs2Workbench";
+import { RecordingOutputs } from "./RecordingOutputs";
 
 const players = [
   { name: "合成玩家", steamid64: "00000000000000001" },
@@ -36,6 +37,7 @@ function fixture() {
   type DropListener = Parameters<Cs2Api["onDemoDrop"]>[0];
   let acceptDrop: DropListener | undefined;
   let sequence = 0;
+  let savedCrosshair: string | null = null;
   const api = {
     probe: vi.fn<Cs2Api["probe"]>(async () => ({
       available: true,
@@ -138,6 +140,11 @@ function fixture() {
     openOutput: vi.fn<Cs2Api["openOutput"]>(async () => null),
     loadSettings: vi.fn<Cs2Api["loadSettings"]>(async () => defaults),
     saveSettings: vi.fn<Cs2Api["saveSettings"]>(async () => null),
+    loadCrosshairCode: vi.fn<Cs2Api["loadCrosshairCode"]>(async () => savedCrosshair),
+    saveCrosshairCode: vi.fn<Cs2Api["saveCrosshairCode"]>(async (code) => {
+      savedCrosshair = code;
+      return null;
+    }),
     loadBookmark: vi.fn<Cs2Api["loadBookmark"]>(async () => null),
     saveBookmark: vi.fn<Cs2Api["saveBookmark"]>(async () => null),
   } satisfies Cs2Api;
@@ -198,14 +205,16 @@ async function select(label: string, value: string) {
   });
 }
 
-async function editTime(value: string) {
-  const control = field("用于命名的时间").querySelector("input")!;
+async function editInput(label: string, value: string) {
+  const control = field(label).querySelector("input")!;
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   await act(async () => {
     setValue.call(control, value);
     control.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+const editTime = (value: string) => editInput("用于命名的时间", value);
 
 async function demoAndDirectories() {
   await click("选择 Demo");
@@ -290,6 +299,78 @@ it("将第二位同名玩家和 4:3 拉伸选项送到预检及录制任务", as
     operation: "record",
     ...configuration,
   });
+});
+
+it("遮住备用准星输入，只把已保存且通过格式校验的设置交给录制请求", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  container.querySelector<HTMLDetailsElement>(".cs2-advanced")!.open = true;
+
+  const label = "我的准星分享码";
+  const input = field(label).querySelector("input")!;
+  expect(input.type).toBe("password");
+  await editInput(label, "无效输入");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(container.textContent).toContain("分享码格式不正确");
+  expect(button("保存分享码").disabled).toBe(true);
+  expect(api.saveCrosshairCode).not.toHaveBeenCalled();
+
+  // 格式正确但不含真实准星数据的夹具。
+  const syntheticShape = `CS${"A".repeat(44)}`;
+  await editInput(label, syntheticShape);
+  await click("保存分享码");
+  expect(api.saveCrosshairCode.mock.lastCall?.[0] === syntheticShape).toBe(true);
+  expect(input.value).toBe("");
+  expect(container.textContent).toContain("已保存我的准星");
+  expect(container.textContent?.includes(syntheticShape)).toBe(false);
+
+  await click("检查磁盘空间");
+  expect(api.start.mock.lastCall?.[0]).not.toHaveProperty("myCrosshairCode");
+  await click("开始录制");
+  const request = api.start.mock.lastCall?.[0];
+  expect(
+    typeof request === "object" &&
+      request !== null &&
+      !Array.isArray(request) &&
+      request.myCrosshairCode === syntheticShape,
+  ).toBe(true);
+
+  await click("清除分享码");
+  expect(api.saveCrosshairCode).toHaveBeenLastCalledWith(null);
+  expect(container.textContent).toContain("未设置备用准星");
+  await click("检查磁盘空间");
+  await click("开始录制");
+  expect(api.start.mock.lastCall?.[0]).not.toHaveProperty("myCrosshairCode");
+});
+
+it("录制结果只显示识别出的准星来源和确认状态", async () => {
+  await act(async () => {
+    root.render(
+      <RecordingOutputs
+        recording={{ taskId: "record-task", victimCompilation: true }}
+        status="succeeded"
+        result={{
+          output_dir: outputDirectory,
+          segments: [
+            { id: 1, output: "001.mp4", crosshair_source: "demo", crosshair_confirmed: true },
+            { id: 2, output: "002.mp4", crosshair_source: "personal", crosshair_confirmed: true },
+            { id: 3, output: "003.mp4", crosshair_source: "default", crosshair_confirmed: false },
+            { id: 4, output: "004.mp4" },
+          ],
+          compilations: {},
+          failures: [],
+        }}
+        busy={false}
+        onOpen={() => undefined}
+      />,
+    );
+  });
+  expect(container.textContent).toContain("准星 录像 · 已确认应用");
+  expect(container.textContent).toContain("准星 我的 · 已确认应用");
+  expect(container.textContent).toContain("准星 默认 · 未确认应用分享码");
+  expect(container.textContent?.match(/准星/gu)).toHaveLength(3);
 });
 
 it("接收宿主认可的拖入并重新读取预填信息，不沿用上一份 Demo 的高光和预检", async () => {

@@ -1,12 +1,17 @@
 import json
 import re
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from .crosshair import CrosshairCandidate
 from .record_task import CAPTURE_SIZES, CaptureAspect
+from .recording_crosshair import CROSSHAIR_SCRIPT, CROSSHAIR_SETUP
 
 type RecordingMethod = Literal["hlae", "startmovie"]
+type CrosshairSource = Literal["demo", "personal", "default"]
+CROSSHAIR_SOURCES: tuple[CrosshairSource, ...] = ("demo", "personal", "default")
 
 _DEMO_VIEW_CONFIG = "cl_demo_predict 0\ncl_obs_interp_enable 0\n"
 CAPTURE_READY_MARKER = "view-complete.xml"
@@ -39,9 +44,10 @@ _CLEAN_HUD = "; ".join(
 )
 
 
-def _crosshair_commands(use_observed: bool) -> str:
-    mode = 2 if use_observed else 0
-    return f"crosshair 1; cl_show_observer_crosshair {mode}; cl_observed_bot_crosshair 2"
+@dataclass(frozen=True, slots=True)
+class CaptureCrosshairs:
+    demo: CrosshairCandidate | None = field(default=None, repr=False)
+    personal: CrosshairCandidate | None = field(default=None, repr=False)
 
 
 def _console_path(path: Path) -> str:
@@ -103,7 +109,7 @@ def write_capture_config(
     *,
     method: RecordingMethod,
     native_prefix: str,
-    observer_crosshair: bool,
+    crosshairs: CaptureCrosshairs,
     death_tick: int | None = None,
     xray: bool = False,
 ) -> None:
@@ -128,7 +134,8 @@ def write_capture_config(
         "death": death_tick,
         "seek": max(0, start_tick - 128),
         "hud": _CLEAN_HUD,
-        "crosshair": _crosshair_commands(observer_crosshair),
+        "demoCrosshair": crosshairs.demo,
+        "personalCrosshair": crosshairs.personal,
         "xray": f"spec_show_xray {int(xray)}",
         "setup": setup,
         "begin": begin,
@@ -138,14 +145,17 @@ def write_capture_config(
     cfg = profile / "cfg"
     cfg.mkdir(parents=True, exist_ok=True)
     script = cfg / "workbench_p2.js"
+    script_options = f"const options = {json.dumps(values)};\n"
     script.write_text(
-        f"const options = {json.dumps(values)};\n" + _POV_SCRIPT + _CAPTURE_SCRIPT, encoding="ascii"
+        script_options + CROSSHAIR_SCRIPT + _POV_SCRIPT + _CAPTURE_SCRIPT,
+        encoding="ascii",
     )
     (cfg / "workbench_p2.cfg").write_text(
         'mirv_script_load "mirv_script_spec_lock.js"\n'
         f"mirv_script_load {_console_path(script)}\n"
         "demo_ui_mode 0\n"
         f"{_DEMO_VIEW_CONFIG}"
+        f"{CROSSHAIR_SETUP}"
         f"playdemo {_console_path(demo)}\n",
         encoding="ascii",
     )
@@ -262,6 +272,7 @@ let selectedAt = -1;
 let quitAfter = 0;
 let observer;
 let validClip = false;
+let crosshair;
 
 mirv.events.cViewRenderSetupView.on("workbench-p2", (event) => {
     if (phase !== "armed" && phase !== "record") return;
@@ -277,7 +288,7 @@ function finishCapture() {
 
 function leave() {
     phase = "done";
-    if (validClip) new AdvancedfxCampath().save(options.captureReady);
+    if (validClip) new AdvancedfxCampath().save(`${options.captureReady}.${crosshair.source}`);
     mirv.exec("quit");
 }
 
@@ -309,7 +320,7 @@ mirv.events.clientFrameStageNotify.on("workbench-p2", (event) => {
             return;
         }
         observer = firstPerson(options.steamid, index, tick);
-        mirv.exec(options.crosshair);
+        crosshair = applyCrosshair(options.demoCrosshair, options.personalCrosshair);
         mirv.exec(options.xray);
         mirv.exec(options.hud);
         mirv.exec(options.setup);
@@ -321,10 +332,10 @@ mirv.events.clientFrameStageNotify.on("workbench-p2", (event) => {
     if (phase === "armed" && tick > selectedAt) {
         const ready = observer.ready(tick);
         if (tick < options.start) return;
-        if (tick > options.start + 2 || tick >= options.end || !ready) { leave(); return; }
+        if (tick > options.start + 2 || tick >= options.end) { leave(); return; }
+        if (!ready || !crosshair.done || !crosshair.source) return;
         phase = "record";
         mirv.exec(options.hud);
-        mirv.exec(options.crosshair);
         mirv.exec(options.xray);
         mirv.exec(options.begin);
     }

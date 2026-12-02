@@ -106,6 +106,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [setupOpen, setSetupOpen] = useState(true);
   const [settings, setSettings] = useState<Settings>(defaults);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [myCrosshairCode, setMyCrosshairCode] = useState<string | null>(null);
   const [players, setPlayers] = useState<Player[] | null>(null);
   const [playerId, setPlayerId] = useState("");
   const [highlights, setHighlights] = useState<Highlight[] | null>(null);
@@ -223,10 +224,11 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
 
   async function initialize(signal: AbortSignal) {
     setPendingDemoName(null);
-    const [probe, preferences, saved] = await Promise.allSettled([
+    const [probe, preferences, saved, crosshair] = await Promise.allSettled([
       api.probe(),
       api.loadSettings(),
       api.loadBookmark(),
+      api.loadCrosshairCode(),
     ]);
     signal.throwIfAborted();
     if (preferences.status === "fulfilled") {
@@ -234,6 +236,11 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       setSettingsLoaded(true);
     } else {
       setError(displayError(preferences.reason));
+    }
+    if (crosshair.status === "fulfilled") {
+      setMyCrosshairCode(crosshair.value);
+    } else {
+      setError("未能读取我的准星设置。");
     }
     if (probe.status === "rejected") throw probe.reason;
     const detected = probe.value.cs2?.candidates ?? {};
@@ -425,7 +432,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       setOutput(null);
       setSpace(null);
       const { taskId } = await api.start(
-        { operation: "record", ...request.input },
+        { operation: "record", ...request.input, ...(myCrosshairCode && { myCrosshairCode }) },
         request.paths,
         request.execPaths,
       );
@@ -438,6 +445,12 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       signal.throwIfAborted();
       await finishRecording(bookmark, signal);
     });
+  }
+
+  async function updateCrosshairCode(code: string | null) {
+    const signal = lifecycle.current?.signal;
+    await api.saveCrosshairCode(code);
+    if (!signal?.aborted) setMyCrosshairCode(code);
   }
 
   function cancel() {
@@ -701,8 +714,10 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
           pickedCount={selected.size}
           blocked={blocked}
           space={activeSpace}
+          crosshairSaved={myCrosshairCode !== null}
           onPick={pick}
           onChange={(patch) => setSettings((previous) => ({ ...previous, ...patch }))}
+          onCrosshairSave={updateCrosshairCode}
           onNamingChange={(patch) => {
             setDemoNaming((previous) => (previous ? { ...previous, ...patch } : null));
             setSpace(null);

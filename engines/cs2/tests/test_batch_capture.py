@@ -89,11 +89,11 @@ def session(tmp_path, monkeypatch):
             assert (markers / f"{past}.continue").is_file()
         # 无法锁定第三段视角时，游戏只留下 skip 标记。
         if index == 2:
-            return False
+            return None
         assert capture == state.captures[index]
         capture.mkdir()
         (capture / f"frame-{index}.tga").touch()
-        return True
+        return "demo" if index == 0 else "default"
 
     def capture_sequence(files, _frames, size, *, pad_tail):
         index = int(files[0].stem.split("-")[1])
@@ -143,7 +143,7 @@ def _record(session):
         ["synthetic"],
         lambda *_: None,
         session.warnings.append,
-        crosshairs=[True] * len(session.outputs),
+        crosshairs=[batch_capture.CaptureCrosshairs()] * len(session.outputs),
         completed=session.completed,
         raw_root=session.task.work_dir / "batch-raw-test",
     )

@@ -35,6 +35,14 @@ export function validMatchTime(value: string) {
   return Number.isFinite(date.getTime()) && date.toISOString() === iso;
 }
 
+export function normalizeCrosshairCode(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const code = value.trim();
+  // 旧格式为五组 5 位字符，新格式为 CS 后接 44 位相同字母表的字符。
+  const format = /^(?:CSGO(?:-[A-HJ-Za-fh-km-z2-9]{5}){5}|CS[A-HJ-Za-fh-km-z2-9]{44})$/u;
+  return format.test(code) ? code : null;
+}
+
 export interface Settings {
   aspect: "16:9" | "4:3-stretched";
   xray: boolean;
@@ -91,10 +99,15 @@ export interface OutputFile {
   probe?: { duration_s?: number } | null;
 }
 
+export interface OutputClip extends ClipIdentity, OutputFile {
+  crosshair_source?: "demo" | "personal" | "default" | null;
+  crosshair_confirmed?: boolean | null;
+}
+
 export interface BatchResult {
   output_dir: string;
   summary?: string | null;
-  segments: (ClipIdentity & OutputFile)[];
+  segments: OutputClip[];
   compilations: Partial<Record<"player" | "victim", OutputFile>>;
   failures: (ClipIdentity & { code: string; message: string })[];
   uncompleted?: ClipIdentity[];
@@ -152,6 +165,7 @@ export function recordingSettings(settings: Settings) {
 const sdk = createWorkbenchSdk({ timeoutMs: 120_000 });
 const settingsKey = "recording-options";
 const recordingKey = "last-recording";
+const crosshairKey = "my-crosshair-code";
 
 export interface Cs2Api {
   probe: () => Promise<{
@@ -167,6 +181,8 @@ export interface Cs2Api {
   openOutput: (id: string, path?: string) => Promise<null>;
   loadSettings: () => Promise<Settings>;
   saveSettings: (settings: Settings) => Promise<null>;
+  loadCrosshairCode: () => Promise<string | null>;
+  saveCrosshairCode: (code: string | null) => Promise<null>;
   loadBookmark: () => Promise<RecordingBookmark | null>;
   saveBookmark: (recording: RecordingBookmark | null) => Promise<null>;
 }
@@ -184,6 +200,15 @@ export const cs2Api: Cs2Api = {
     return parseSettings(await sdk.storage.get(settingsKey));
   },
   saveSettings: (settings) => sdk.storage.set(settingsKey, recordingSettings(settings)),
+  async loadCrosshairCode() {
+    return normalizeCrosshairCode(await sdk.storage.get(crosshairKey));
+  },
+  async saveCrosshairCode(code) {
+    if (code === null) return sdk.storage.remove(crosshairKey);
+    const valid = normalizeCrosshairCode(code);
+    if (!valid) throw new Error("准星分享码格式不正确。");
+    return sdk.storage.set(crosshairKey, valid);
+  },
   async loadBookmark() {
     const value = object(await sdk.storage.get(recordingKey));
     return typeof value?.taskId === "string"

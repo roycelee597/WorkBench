@@ -229,7 +229,7 @@ body {
   font-weight: 550;
 }
 
-.cs2-field :is(select, input[type="number"], input[type="datetime-local"]) {
+.cs2-field :is(select, input[type="number"], input[type="datetime-local"], input[type="password"]) {
   width: 100%;
   min-height: 2.2rem;
   padding: 0.35rem 0.55rem;
@@ -237,6 +237,10 @@ body {
   border-radius: 0.5rem;
   background: var(--card);
   color: var(--foreground);
+}
+
+.cs2-field input[type="password"]::-ms-reveal {
+  display: none;
 }
 
 .cs2-check-row {

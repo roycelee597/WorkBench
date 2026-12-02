@@ -301,6 +301,8 @@ def test_native_preflight_reports_each_volume_and_never_launches(monkeypatch, ca
 
 @pytest.mark.parametrize("victims", [False, True])
 def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, victims):
+    synthetic_token = "CS" + "A" * 44
+
     def record_batch(
         template, clips, _worker, _progress, _warning, *, victim_compilation, on_cancel, naming
     ):
@@ -308,6 +310,8 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
         assert template.aspect == "4:3-stretched"
         assert template.capture_size == (1440, 1080)
         assert template.player_id == _PLAYER
+        assert template.my_crosshair_code == synthetic_token
+        assert synthetic_token not in repr(template)
         assert victim_compilation is victims and callable(on_cancel)
         assert naming.folder == "完美_2026-12-01_2130"
         assert [clip.perspective for clip in clips] == (
@@ -333,11 +337,29 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
             keepRaw=True,
             victimCompilation=victims,
             victimAfter=2,
+            myCrosshairCode=synthetic_token,
         ),
     )
     assert cli.main([]) == 0
-    result = _messages(capsys)[-1]["batch"]
+    messages = _messages(capsys)
+    assert synthetic_token not in json.dumps(messages)
+    result = messages[-1]["batch"]
     assert Path(result["summary"]).name == "batch-results.json"
+
+
+def test_native_rejects_unsafe_crosshair_input_without_echoing_it(monkeypatch, capsys, synthetic):
+    invalid = 'invalid; echo "fixture"'
+    _stdin(monkeypatch, synthetic.request("record", myCrosshairCode=invalid))
+    assert cli.main([]) != 0
+    messages = _messages(capsys)
+    assert messages[-1]["code"] == "INVALID_TASK"
+    assert all("fixture" not in message.get("message", "") for message in messages)
+
+
+def test_native_preflight_lacks_crosshair_input(monkeypatch, capsys, synthetic):
+    _stdin(monkeypatch, synthetic.request("preflight", myCrosshairCode="CS" + "A" * 44))
+    assert cli.main([]) != 0
+    assert _messages(capsys)[-1]["code"] == "INVALID_TASK"
 
 
 def test_native_cancel_emits_saved_summary_before_terminal_error(
@@ -356,7 +378,7 @@ def test_native_cancel_emits_saved_summary_before_terminal_error(
         batch, "_capture_tools", lambda _task: SimpleNamespace(gameinfo=synthetic.demo)
     )
     monkeypatch.setattr(batch, "check_recording_space", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: set())
+    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
     monkeypatch.setattr(batch, "record_multiple", record_multiple)
     _stdin(
         monkeypatch,

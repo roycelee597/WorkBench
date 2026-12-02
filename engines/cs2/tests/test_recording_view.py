@@ -7,7 +7,12 @@ import pytest
 
 from cs2_engine.batch_capture import _write_batch_config
 from cs2_engine.record_task import RecordTask, Segment
-from cs2_engine.recording_commands import CAPTURE_READY_MARKER, write_capture_config
+from cs2_engine.recording_commands import (
+    CAPTURE_READY_MARKER,
+    CaptureCrosshairs,
+    write_capture_config,
+)
+from cs2_engine.recording_crosshair import CROSSHAIR_SCRIPT, CROSSHAIR_SETUP
 
 _PLAYER = "00000000000000001"
 _VICTIM = "00000000000000002"
@@ -33,7 +38,7 @@ def _generate(tmp_path, method, *, victim=False):
             "auto",
             death_tick=death,
         )
-        _write_batch_config(profile, demo, [task], [capture], [True])
+        _write_batch_config(profile, demo, [task], [capture], [CaptureCrosshairs()])
         script = profile / "cfg/workbench_p3.js"
     else:
         write_capture_config(
@@ -45,7 +50,7 @@ def _generate(tmp_path, method, *, victim=False):
             384,
             method=method,
             native_prefix="wbp2_fixture",
-            observer_crosshair=True,
+            crosshairs=CaptureCrosshairs(),
             death_tick=death,
         )
         script = profile / "cfg/workbench_p2.js"
@@ -61,6 +66,7 @@ def test_demo_camera_bootstrap_command_snapshot(tmp_path, method):
         "demo_ui_mode 0",
         "cl_demo_predict 0",
         "cl_obs_interp_enable 0",
+        CROSSHAIR_SETUP.strip(),
         'playdemo "synthetic demo.dem"',
     ]
 
@@ -140,6 +146,18 @@ function frame(tick) {
 
 
 def _run_camera_script(script, scenario, sequence):
+    # 镜头用例只模拟准星阶段，准星脚本有单独的回调测试。
+    script = script.replace(
+        CROSSHAIR_SCRIPT,
+        "\nlet crosshairApplications = 0;\n"
+        "function applyCrosshair() {\n"
+        "    crosshairApplications++;\n"
+        '    return { source: "default", get done() {\n'
+        '        return scenario !== "crosshair-pending" || demoTick > 320;\n'
+        "    } };\n"
+        "}\n",
+        1,
+    )
     result = subprocess.run(
         [_NODE, "-"],
         input=f"const scenario = {json.dumps(scenario)};\n" + _HLAE_STUB + script + sequence,
@@ -230,7 +248,11 @@ console.log(JSON.stringify({ trace, markers, first, next, later }));
     elif not accepted:
         assert "later" not in data
 
-    marker = ("0.ready" if accepted else "0.skip") if method == "batch" else CAPTURE_READY_MARKER
+    marker = (
+        ("0.ready-default" if accepted else "0.skip")
+        if method == "batch"
+        else f"{CAPTURE_READY_MARKER}.default"
+    )
     assert data["markers"] == ([marker] if accepted or method == "batch" else [])
 
 
@@ -262,11 +284,35 @@ const onLanding = trace.includes("mirv_script_spec_lock 9; spec_mode 1");
 frame(300);
 frame(301);
 const victim = frame(420);
-console.log(JSON.stringify({ beforeLanding, onLanding, victim }));
+console.log(JSON.stringify({ beforeLanding, onLanding, victim, crosshairApplications }));
 """,
     )
     assert data == {
         "beforeLanding": "demo_gototick 292",
         "onLanding": True,
         "victim": {"rX": 4, "rY": 70, "rZ": 6},
+        "crosshairApplications": 2,
     }
+
+
+@pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
+@pytest.mark.parametrize("method", ["hlae", "startmovie", "batch"])
+def test_capture_waits_for_crosshair_confirmation(tmp_path, method):
+    _, script = _generate(tmp_path, method)
+    timing = _run_camera_script(
+        script.read_text(encoding="ascii"),
+        "crosshair-pending",
+        """
+const begun = () => trace.includes("mirv_streams record start") ||
+    trace.includes("startmovie wbp2_fixture");
+frame(96);
+frame(192);
+frame(200);
+frame(201);
+frame(320);
+const before = begun();
+frame(321);
+console.log(JSON.stringify({ before, after: begun() }));
+""",
+    )
+    assert timing == {"before": False, "after": True}
