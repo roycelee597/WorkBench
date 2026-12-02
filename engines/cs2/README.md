@@ -125,7 +125,7 @@ uv run --project engines/cs2 --locked cs2-engine record-batch `
 
    X 光轮廓默认关闭。可在任务中设置 `xray`，或者给命令追加 `--xray` 或 `--no-xray`，命令行开关优先。
 
-4. 成功后打开 `output` 里的 MP4，检查是否为目标玩家第一人称，并检查准星、血量、护甲、弹药、击杀提示和音画同步。确认顶部队伍头像栏可见，切换武器时右侧武器栏出现。底部回放控制条、左下角版本信息和观战选手卡应当隐藏。`done` 和 `record-work/segments.json` 保存录制比例、原始画面分辨率、录制方式、文件时长和大小、从启动 HLAE 到退出 CS2 的耗时，以及 `gameinfo.gi` 的校验结果。可在录制前后分别用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath` 比较游戏安装目录 `game/csgo/gameinfo.gi` 的哈希。
+4. 成功后打开 `output` 里的 MP4，检查是否为目标玩家第一人称，并检查准星、左上角小地图、血量、护甲、弹药、击杀提示和音画同步。确认顶部队伍头像栏可见，切换武器时右侧武器栏出现。底部回放控制条、左下角版本信息和观战选手卡应当隐藏。`done` 和 `record-work/segments.json` 保存录制比例、原始画面分辨率、录制方式、文件时长和大小、从启动 HLAE 到退出 CS2 的耗时，以及 `gameinfo.gi` 的校验结果。可在录制前后分别用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath` 比较游戏安装目录 `game/csgo/gameinfo.gi` 的哈希。
 5. 复验取消时，录制中按 `Ctrl+C`，检查 CS2 已退出、没有留下成品，并再次核对 `gameinfo.gi` 的哈希。P2 引擎本身不修改 `gameinfo.gi`。备份和启动时的 SHA-256、大小、修改时间用于防范 HLAE 或游戏意外改动。恢复时发现配置缺失或属于未知版本，会保留原备份和现有文件，并返回 `GAMEINFO_FAILED`。
 
    正常退出、失败或取消时，任务先结束受托管的进程，再处理恢复记录。引擎进程崩溃由独立看护进程接手。它和下方恢复命令都会清理本次 `startmovie` 在 `game/csgo`、`bin/win64` 和隔离配置目录里留下的 TGA/WAV。清理限于登记的 `wbp2_<32 位十六进制>` 前缀，并跳过链接。整机断电后，下一次录制会检查持久化恢复记录，也可以先执行以下命令。恢复记录放在 `%LOCALAPPDATA%/WorkBench-CS2-Prototype`。
@@ -140,9 +140,11 @@ uv run --project engines/cs2 --locked cs2-engine record-batch `
    uv run --project engines/cs2 --locked cs2-engine recover-gameinfo --cs2-path 'D:/Games/Counter-Strike Global Offensive' --accept-current
    ```
 
-`aspect` 可选，默认为 `"16:9"`，CS2 以 1920×1080 渲染。`"4:3-stretched"` 让 CS2 以 1440×1080 渲染，FFmpeg 再横向拉伸至 1920×1080。两种模式均输出 60 fps 的 1080p MP4。录制时会校验原始帧尺寸，确保 CS2 实际按选定比例渲染。
+`aspect` 可选，默认为 `"16:9"`，CS2 以 1920×1080 渲染。`"4:3-stretched"` 让 CS2 以 1440×1080 渲染，FFmpeg 再横向拉伸至 1920×1080。两种模式均输出 60 fps、方形像素的 1080p MP4。引擎在编码前逐帧校验 TGA 尺寸。批量录制的 `batch-results.json` 记录所选 `aspect` 及每个成功片段的 `source_width`、`source_height`，可据此核对 4:3 原始画面为 1440×1080。
 
-CS2 回放继续使用 Valve 的第一人称观战画面。录制会自动使用 demo 中目标玩家的准星设置。片段起点的准星设置缺失或无法读取时，引擎会输出一条提示，并使用独立录制配置中的 CS2 默认准星。Bot 没有个人准星，始终使用默认准星。
+手工核对拉伸时，将同一片段分别以 16:9 与 4:3 拉伸录制，比较成品中相同位置的圆形 HUD 元素或固定场景。4:3 原始帧内的圆形元素在该成品中会横向变宽约三分之一。两份成品的 ffprobe 输出应均为 1920×1080、60 fps 和 SAR 1:1。
+
+录制使用 CS2 的原生准星。引擎在确认观战目标后启用目标玩家的准星设置。片段起点的准星设置缺失或无法读取时，引擎会输出一条提示，并使用独立录制配置中的 CS2 默认准星。Bot 没有个人准星，始终使用默认准星。核对受害者片段时，在受害者仍存活且未开镜的画面中检查准星。
 
 录制时通过 HLAE 的 `mirv_panorama` 定向隐藏部分面板。CS2 更新可能重命名 HUD 面板，使对应的隐藏规则静默失效。每次 CS2 更新后，请试录一段包含武器切换的片段，并按第 4 步核对 HUD。[HLAE 面板控制文档](https://github.com/advancedfx/advancedfx/wiki/Source2%3Amirv_panorama)
 

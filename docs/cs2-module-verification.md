@@ -41,6 +41,15 @@ Set-Content -LiteralPath "$fixtures/synthetic.dem.zst" -Value 'synthetic fixture
 3. 单独拖入 `.dem.zst` 应提示先解压。两份文件一起拖入应提示一次只能拖入一个 Demo。切到其他工作台再拖入一份占位 `.dem`，回到 CS2 时原选择应保持。也可用「选择 Demo」走同一条路径验证流程。
 4. 批量录制目录的格式为 `平台_YYYY-MM-DD_HHMM`。同名目录会依次追加 `_2`、`_3`。使用合成测试核对目录冲突、取消后的 `batch-results.json`，以及目录内的 `高光合集.mp4`、`受害者合集.mp4` 和两类单段。
 
+## 第一人称与 4:3 拉伸
+
+在隔离实例选一份包含明显转身和击杀的 Demo，再选一位玩家和一个高光。选择仓库外的成品目录以及 ASCII 工作目录。启用「录制受害者视角与合集」，关闭 X 光。先用 `4:3 拉伸` 并在高级选项中启用「保留原始文件」，再用 `16:9` 录制同一高光。
+
+1. 将原 Demo 回放跳到击杀附近，对照 `player-clips/` 中的高光，检查选中玩家的视角连续转动，开枪方向和击杀目标与原回放一致。对照 `victim-clips/` 中的片段，确认它从对应受害者的视角开始，死亡后没有接上另一位玩家的画面。
+2. 在两类单段中各选一帧还活着且未开镜的画面，核对准星和左上角小地图。目标准星数据存在时，对照 CS2 中同一玩家的观战准星。关闭 X 光时，墙后没有透视轮廓。
+3. 用 `ffprobe` 检查 4:3 录制保留的原始 TGA 为 `1440×1080`，16:9 原始 TGA 为 `1920×1080`。两份 MP4 都应为 `1920×1080`、`60 fps`、`SAR 1:1`。比较同一时刻的圆形 HUD 元素，4:3 MP4 中应横向拉宽。可用 `ffprobe -v error -select_streams v:0 -show_entries stream=width,height,sample_aspect_ratio,r_frame_rate <文件>` 查看参数。
+4. 复核播放器里的两个合集与相应单段一致。保留的原始帧和成品可在复核后从所选测试目录删除。PR 里只记录验证结论，不附 Demo、玩家标识或成品。
+
 ## iframe 安全边界
 
 在上述隔离开发窗口打开 CS2 模块。在 WebView2 开发者工具的 **Console** 中，从执行上下文下拉列表选择 `wbpkg.localhost` 的 CS2 iframe。检查 `window.top !== window` 为 `true`、`window.origin` 为 `"null"`，并检查读取 `parent.document` 抛出 `SecurityError`。当前 Windows WebView2 可能会注入 `window.__TAURI_INTERNALS__` 和 `window.ipc`，所以应当验证只读调用能否到达宿主。

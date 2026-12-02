@@ -95,12 +95,12 @@ def session(tmp_path, monkeypatch):
         (capture / f"frame-{index}.tga").touch()
         return True
 
-    def capture_sequence(files, _frames, _size, *, pad_tail):
+    def capture_sequence(files, _frames, size, *, pad_tail):
         index = int(files[0].stem.split("-")[1])
         assert pad_tail is False
         if index == 1 and state.failure == "raw":
             raise CaptureIncomplete("合成原始文件缺失。")
-        return SimpleNamespace(index=index, tail_padding_frames=int(index == 0))
+        return SimpleNamespace(index=index, tail_padding_frames=int(index == 0), source_size=size)
 
     def run_encoder(job, _tools, raw, output, _report):
         assert job.name is None and "game_terminated" not in state.lifecycle

@@ -25,7 +25,12 @@ from .module_control import check_cancelled, copy_file
 from .native_capture import native_outputs
 from .parser import has_recorded_crosshair
 from .record_task import OUTPUT_SIZE, CaptureAspect, RecordError, RecordTask, validate_record_path
-from .recording_commands import RecordingMethod, hlae_argv, write_capture_config
+from .recording_commands import (
+    CAPTURE_READY_MARKER,
+    RecordingMethod,
+    hlae_argv,
+    write_capture_config,
+)
 from .windows_job import WindowsJob, WindowsProcess
 
 
@@ -64,6 +69,7 @@ class RecordedClip:
     tail_padding_frames: int = 0
     raw_output: Path | None = None
     probe: dict | None = None
+    source_size: tuple[int, int] | None = None
 
 
 def _game_location(cs2: Path) -> tuple[Path, Path]:
@@ -464,7 +470,7 @@ def _record_attempt(
     notify: Callable[[str, int, str], None],
     *,
     observer_crosshair: bool,
-) -> tuple[float, float, int]:
+) -> tuple[float, float, RawCapture]:
     profile = directory / "profile"
     capture = directory / "capture"
     capture.mkdir(parents=True)
@@ -505,6 +511,9 @@ def _record_attempt(
                 job, tools, profile, max(180, segment.duration_s * 60), task.aspect, storage
             )
             elapsed = time.monotonic() - started
+            if not (directory / CAPTURE_READY_MARKER).is_file():
+                _verify_writable(directory)
+                raise CaptureIncomplete("无法确认片段全程跟随所选玩家的第一人称视角。")
             files = (
                 list(capture.rglob("*.tga")) + list(capture.glob("take*/audio.wav"))
                 if method == "hlae"
@@ -530,7 +539,7 @@ def _record_attempt(
         finally:
             # 先结束子进程，再退出保护上下文。看护进程在引擎崩溃时按同样顺序恢复。
             job.terminate()
-    return duration, elapsed, raw.tail_padding_frames
+    return duration, elapsed, raw
 
 
 def record_segment(
@@ -588,7 +597,7 @@ def record_segment(
                     with tempfile.TemporaryDirectory(prefix=f"{method}-", dir=private_path) as raw:
                         attempt = Path(raw)
                         temporary_mp4 = attempt / "clip.mp4"
-                        duration, elapsed, padding = _record_attempt(
+                        duration, elapsed, captured = _record_attempt(
                             task,
                             tools,
                             staged,
@@ -619,4 +628,14 @@ def record_segment(
             "OUTPUT_WRITE_FAILED", "录制工作目录、游戏临时文件或成品无法读写。"
         ) from None
     notify("compose", 1, "MP4 已验证，gameinfo.gi 校验通过。")
-    return RecordedClip(target, method, duration, elapsed, size, fallback_reason, padding, retained)
+    return RecordedClip(
+        target,
+        method,
+        duration,
+        elapsed,
+        size,
+        fallback_reason,
+        tail_padding_frames=captured.tail_padding_frames,
+        raw_output=retained,
+        source_size=captured.source_size,
+    )
