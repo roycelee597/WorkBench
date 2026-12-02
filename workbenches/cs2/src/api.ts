@@ -221,10 +221,26 @@ export function connectCs2Module() {
   };
 }
 
+// 宿主将模块授权和路径限制共用一个错误码，只有明确的授权消息才改写为操作提示。
+const modulePermissionMessages = new Set([
+  "该模块未获此权限，或权限已撤销",
+  "操作期间权限已撤销",
+  "该模块未获执行路径权限",
+  "模块权限未授予或已撤销",
+  "CS2 模块未获此权限，或权限已撤销",
+  "缺少权限 engine.exec_paths",
+  "缺少权限 dialog.open",
+]);
+
 export function displayError(error: unknown): string {
   if (error instanceof WorkbenchError) {
     if (error.code === "PERMISSION_DENIED") {
-      return "权限已撤销或未授权。请在设置的模块管理中检查 CS2 高光的权限。";
+      if (modulePermissionMessages.has(error.message)) {
+        return "权限已撤销或未授权。请在设置的模块管理中检查权限。";
+      }
+      if (error.message === "路径授权无效或已失效，请重新选择") {
+        return "路径授权已失效，请重新选择";
+      }
     }
     if (error.code === "HLAE_TOO_OLD" || error.code === "HLAE_VERSION_UNKNOWN") {
       return "请更新到 HLAE 2.193.2 或更新版本，然后重新选择 HLAE.exe。";

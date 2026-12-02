@@ -1,45 +1,93 @@
 """用合成输入验证打包后的 CS2 宿主协议。"""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 ENGINE = Path(__file__).resolve().parents[1] / "dist/cs2-engine.exe"
 
 
-def request(directory: Path, operation: dict, paths: list[str]) -> tuple[int, dict]:
+def request(
+    directory: Path,
+    env: dict[str, str],
+    cancel_file: Path,
+    operation: dict,
+    paths: list[Path],
+) -> tuple[int, list[dict]]:
+    payload = {
+        "input": operation,
+        "paths": [str(path) for path in paths],
+        "execPaths": [],
+        "cancelFile": str(cancel_file),
+    }
     process = subprocess.run(
         [ENGINE],
         cwd=directory,
-        input=json.dumps({"input": operation, "paths": paths, "execPaths": []}).encode() + b"\n",
+        env=env,
+        input=json.dumps(payload).encode() + b"\n",
         capture_output=True,
         check=False,
         timeout=90,
     )
     try:
-        (line,) = process.stdout.splitlines()
-        result = json.loads(line)
+        events = [json.loads(line) for line in process.stdout.splitlines()]
+        if not events or any(not isinstance(event, dict) for event in events):
+            raise ValueError
     except ValueError as error:
-        raise SystemExit("打包引擎未返回一行有效的 JSON") from error
-    return process.returncode, result
+        raise SystemExit("打包引擎未返回有效的 JSON 行") from error
+    return process.returncode, events
 
 
 def main() -> None:
-    with TemporaryDirectory(prefix="workbench-cs2-fixture-") as temporary:
+    # PyInstaller 会在宿主的临时目录下再展开多层依赖，缩短合成路径以免超出 Windows 路径限制。
+    with TemporaryDirectory(prefix="cs2-") as temporary:
         directory = Path(temporary)
+        # 复刻正式版宿主的工作目录和临时目录，所有文件都留在合成目录中。
+        module = directory / "com.royce.workbench" / "modules" / "com.royce.workbench.cs2"
+        data = module / "data"
+        data.mkdir(parents=True)
+        scratch = module / "cache" / uuid4().hex
+        scratch.mkdir(parents=True)
+        env = {
+            "SystemRoot": os.environ["SystemRoot"],
+            "LOCALAPPDATA": str(directory),
+            "TEMP": str(scratch),
+            "TMP": str(scratch),
+        }
+        cancel_file = scratch / "cancel"
+
         # 合成占位文件只用于格式和路径检查，没有执行。
         ffmpeg = directory / "ffmpeg.exe"
         ffmpeg.touch()
         ffmpeg.with_name("ffprobe.exe").touch()
-        status, success = request(
-            directory, {"operation": "validate_tool", "tool": "ffmpeg"}, [str(ffmpeg)]
+        demo = directory / "g123-fixture.dem"
+        demo.write_bytes(b"synthetic")
+        status, events = request(
+            data, env, cancel_file, {"operation": "validate_tool", "tool": "ffmpeg"}, [ffmpeg]
         )
-        if status != 0 or success != {"type": "result", "tool": {"kind": "ffmpeg", "valid": True}}:
+        if status != 0 or events != [{"type": "result", "tool": {"kind": "ffmpeg", "valid": True}}]:
             raise SystemExit("打包引擎未通过路径检查")
-        status, failure = request(directory, {"operation": "unknown"}, [])
-        if status == 0 or failure.get("type") != "error" or failure.get("code") != "INVALID_TASK":
+        status, events = request(data, env, cancel_file, {"operation": "demo_metadata"}, [demo])
+        metadata = events[-1].get("metadata", {})
+        if status != 0 or metadata.get("platform") != "5E" or metadata.get("timeSource") != "file":
+            raise SystemExit("打包引擎未通过 Demo 信息检查")
+        status, events = request(data, env, cancel_file, {"operation": "inspect"}, [demo])
+        # 占位文件没有真实对局，预期接受请求并进入解析后返回格式错误。
+        if (
+            status == 0
+            or events[0].get("stage") != "parse"
+            or events[-1].get("type") != "error"
+            or events[-1].get("code") != "DEMO_PARSE_FAILED"
+        ):
+            raise SystemExit("打包引擎未按预期读取解析请求")
+
+        status, events = request(data, env, cancel_file, {"operation": "unknown"}, [])
+        error = events[-1]
+        if status == 0 or error.get("type") != "error" or error.get("code") != "INVALID_TASK":
             raise SystemExit("打包引擎未按 JSON 协议返回错误")
     sys.stdout.reconfigure(encoding="utf-8")
     print("CS2 打包引擎宿主协议检查通过")

@@ -2,10 +2,12 @@ import ctypes
 import json
 import math
 import os
+import re
 import struct
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 from typing import BinaryIO, Literal
 
 from .output_naming import BatchNaming
@@ -14,6 +16,7 @@ from .recording import _ffmpeg_location, _game_location, _hlae_location
 
 _MAX_INPUT = 64 * 1024
 _TOOLS = ("cs2", "hlae", "ffmpeg")
+_RUN_CONTROL_DIR = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +75,38 @@ def _absolute_path(value: object, name: str) -> Path:
     if not path.is_absolute():
         raise _invalid(f"{name}必须是已授权的绝对路径。")
     return validate_record_path(path)
+
+
+def _cancel_marker(value: object) -> Path:
+    if not isinstance(value, str) or "\0" in value:
+        raise _invalid("缺少有效的取消标记路径。")
+    path = Path(value)
+    # Rust RunControl 在模块缓存下创建 <32 位十六进制 UUID>/cancel。
+    # 此路径仅用于宿主发出的取消信号，可以位于正式版数据目录中。
+    if (
+        not path.is_absolute()
+        or path.name != "cancel"
+        or not _RUN_CONTROL_DIR.fullmatch(path.parent.name)
+        or ".." in path.parts
+    ):
+        raise _invalid("取消标记路径格式无效。")
+    try:
+        parent = path.parent.lstat()
+        if not S_ISDIR(parent.st_mode) or (
+            getattr(parent, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise _invalid("取消标记的父目录必须是普通目录。")
+        try:
+            marker = path.lstat()
+        except FileNotFoundError:
+            return path
+    except OSError:
+        raise _invalid("无法访问取消标记或其父目录。") from None
+    if not S_ISREG(marker.st_mode) or (
+        getattr(marker, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise _invalid("取消标记必须是普通文件。")
+    return path
 
 
 def _paths(value: object, size: int) -> tuple[Path, ...]:
@@ -158,7 +193,7 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
         raise _invalid("无法读取 CS2 任务输入。") from None
     envelope = _object(payload, {"input", "paths", "execPaths", "cancelFile"})
     cancel = envelope.get("cancelFile")
-    cancel_file = _absolute_path(cancel, "取消标记") if cancel is not None else None
+    cancel_file = _cancel_marker(cancel) if cancel is not None else None
     fields = envelope.get("input")
     if not isinstance(fields, dict):
         raise _invalid("缺少 CS2 任务参数。")
