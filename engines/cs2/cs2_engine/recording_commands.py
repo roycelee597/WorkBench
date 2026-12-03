@@ -163,7 +163,7 @@ def write_capture_config(
 
 # 两种录制方式共用镜头逻辑。优先使用 HLAE 文档的用户编号，必要时尝试实体索引。
 # 官方锁定脚本会持续发送 spec_player，确认镜头后即停用，避免反复重设角度。
-# 活动镜头只替换 Pawn 的眼睛角度，保留游戏自己的位置、视野和 HUD。
+# 存活时沿用游戏镜头，眼睛角度只用于检测镜头卡住。死亡后保留最后一帧游戏镜头。
 _POV_SCRIPT = """
 function targetIndex(target) {
     if (target.startsWith("bot:")) {
@@ -203,11 +203,29 @@ function observedPawn(target, index) {
     if (targetHandle === controller.getPlayerPawnHandle()) return playerPawn(targetHandle);
 }
 
+function angleDistance(first, second) {
+    const difference = Math.abs(first - second) % 360;
+    return Math.min(difference, 360 - difference);
+}
+
+function movedAtLeast(samples, source, degrees) {
+    for (let next = 1; next < samples.length; next++) {
+        const [pitch, yaw] = samples[next][source];
+        for (let previous = 0; previous < next; previous++) {
+            const [oldPitch, oldYaw] = samples[previous][source];
+            if (angleDistance(pitch, oldPitch) >= degrees ||
+                angleDistance(yaw, oldYaw) >= degrees) return true;
+        }
+    }
+    return false;
+}
+
 function firstPerson(target, index, selectedAt) {
     let lockUserId = index + 1;
     let lastView;
     let lostView = false;
     let confirmedDeath = false;
+    const viewWindow = [];
 
     function lock(userId) {
         mirv.exec(`mirv_script_spec_lock ${userId}; spec_mode 1`);
@@ -219,7 +237,7 @@ function firstPerson(target, index, selectedAt) {
         const angles = pawn.getRenderEyeAngles();
         if (!angles || angles.length !== 3 ||
             !angles.every((angle) => Number.isFinite(angle) && Math.abs(angle) <= 360)) return;
-        return { rX: angles[0], rY: angles[1], rZ: angles[2] };
+        return angles;
     }
 
     mirv.exec("sv_cheats 1; hideconsole; volume 1; cl_demo_freecam 0; " +
@@ -228,6 +246,7 @@ function firstPerson(target, index, selectedAt) {
 
     return {
         ready(tick) {
+            if (lostView) return false;
             if (lastView && sampleAngles()) {
                 if (lockUserId) mirv.exec("mirv_script_spec_lock 0");
                 lockUserId = 0;
@@ -240,9 +259,11 @@ function firstPerson(target, index, selectedAt) {
             return false;
         },
         view(death, recording, event) {
+            if (lostView) return;
             if (confirmedDeath || (death !== null && mirv.getDemoTick() >= death)) return lastView;
             const angles = sampleAngles();
             if (!angles) {
+                viewWindow.length = 0;
                 if (recording) {
                     const controller = matchingController(target, index);
                     const pawn = controller && playerPawn(controller.getPlayerPawnHandle());
@@ -254,8 +275,17 @@ function firstPerson(target, index, selectedAt) {
                 }
                 return;
             }
-            lastView = { ...event.gameView, ...angles };
-            return angles;
+            lastView = { ...event.gameView };
+            if (lockUserId) return;
+            const { rX, rY } = event.gameView;
+            if (!Number.isFinite(rX) || !Number.isFinite(rY)) {
+                viewWindow.length = 0;
+                return;
+            }
+            viewWindow.push({ eye: [angles[0], angles[1]], camera: [rX, rY] });
+            if (viewWindow.length > 8) viewWindow.shift();
+            if (viewWindow.length === 8 && movedAtLeast(viewWindow, "eye", 8) &&
+                !movedAtLeast(viewWindow, "camera", 1.5)) lostView = true;
         },
         lostView() {
             return lostView;
