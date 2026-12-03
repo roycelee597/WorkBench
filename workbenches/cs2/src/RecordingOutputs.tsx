@@ -1,5 +1,12 @@
 import { Button } from "@workbench/ui";
-import type { BatchResult, ClipIdentity, OutputFile, RecordingBookmark, TaskState } from "./api";
+import type {
+  BatchResult,
+  ClipIdentity,
+  OutputClip,
+  OutputFile,
+  RecordingBookmark,
+  TaskState,
+} from "./api";
 
 const baseName = (path: string) => path.split(/[\\/]/).at(-1) || path;
 
@@ -9,6 +16,18 @@ function clipLabel(clip: ClipIdentity) {
   return clip.id
     ? `${view}高光 ${clip.id}${clip.round === undefined ? "" : ` · 回合 ${clip.round}`}${kill}`
     : `${view}合集`;
+}
+
+const crosshairSources = new Map([
+  ["demo", "录像"],
+  ["personal", "我的"],
+  ["default", "默认"],
+]);
+
+function crosshairLabel(clip: OutputClip) {
+  const source = crosshairSources.get(clip.crosshair_source ?? "");
+  if (!source) return undefined;
+  return `准星 ${source} · ${clip.crosshair_confirmed === true ? "已确认应用" : "未确认应用分享码"}`;
 }
 
 interface RecordingOutputsProps {
@@ -26,13 +45,14 @@ export function RecordingOutputs({
   busy,
   onOpen,
 }: RecordingOutputsProps) {
-  const output = (file: OutputFile, label: string) => (
+  const output = (file: OutputFile, label: string, crosshair?: string) => (
     <li key={file.output} className="cs2-output-row">
       <div>
         <span className="cs2-output-label">{label}</span>
         <span className="cs2-path" title={file.output}>
           {baseName(file.output)}
         </span>
+        {crosshair && <span className="cs2-quiet">{crosshair}</span>}
       </div>
       <Button
         size="sm"
@@ -77,7 +97,7 @@ export function RecordingOutputs({
               output(result.compilations.victim, "受害者合集")}
             {result.segments
               .filter((clip) => recording.victimCompilation || clip.perspective !== "victim")
-              .map((clip) => output(clip, clipLabel(clip)))}
+              .map((clip) => output(clip, clipLabel(clip), crosshairLabel(clip)))}
           </ul>
           {failures.length > 0 && (
             <details className="cs2-output-details" open={status !== "succeeded"}>

@@ -10,6 +10,7 @@ from time import monotonic
 from .batch_capture import _retain_raw, record_multiple
 from .batch_plan import BatchClip
 from .compilation import compile_videos, probe_video
+from .crosshair import crosshair_candidate
 from .demo_metadata import read_demo_metadata
 from .disk_space import check_recording_space
 from .module_control import check_cancelled
@@ -30,6 +31,7 @@ from .recording import (
     _staging_root,
     record_segment,
 )
+from .recording_commands import CaptureCrosshairs
 
 type Notify = Callable[[str, int, int, str], None]
 
@@ -44,6 +46,8 @@ def _clip_fields(clip: BatchClip) -> dict:
         "start_tick": clip.segment.start_tick,
         "end_tick": clip.segment.end_tick,
         "death_tick": clip.death_tick,
+        "crosshair_source": None,
+        "crosshair_confirmed": None,
     }
 
 
@@ -94,6 +98,8 @@ def _recorded_row(clip: BatchClip, output: RecordedClip, *, bulk: bool) -> dict:
         "tail_padding_frames": output.tail_padding_frames,
         "source_width": source_width,
         "source_height": source_height,
+        "crosshair_source": output.crosshair_source,
+        "crosshair_confirmed": output.crosshair_confirmed,
         "raw_output": str(output.raw_output) if output.raw_output is not None else None,
         "probe": output.probe,
     }
@@ -296,7 +302,11 @@ def record_batch(
             notify("batch-record", 0, len(work), "正在读取准星…")
             targets = [(task.player_id, task.segment.start_tick) for _, task, _ in work]
             available = recorded_crosshairs(template.demo_path, targets)
-            crosshairs = [target in available for target in targets]
+            personal = crosshair_candidate(template.my_crosshair_code)
+            crosshairs = [
+                CaptureCrosshairs(crosshair_candidate(available.get(target)), personal)
+                for target in targets
+            ]
 
         if attempted_bulk:
             notify("batch-record", 0, len(work), "正在尝试用一次 CS2 启动录制全部片段。")
@@ -334,7 +344,7 @@ def record_batch(
                             worker_command,
                             lambda *_: None,
                             warning,
-                            observer_crosshair=crosshairs[index],
+                            crosshairs=crosshairs[index],
                         )
                         verification = probe_video(tools.ffprobe, output.output, work_dir=workspace)
                         _publish_video(output.output, path)

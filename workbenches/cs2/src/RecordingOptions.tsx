@@ -1,6 +1,8 @@
 import { Button } from "@workbench/ui";
+import { useState } from "react";
 import {
   demoPlatforms,
+  normalizeCrosshairCode,
   type DemoNaming,
   type PathRole,
   type SelectedPaths,
@@ -20,8 +22,10 @@ interface RecordingOptionsProps {
   pickedCount: number;
   blocked: string | null;
   space: SpaceCheck | null;
+  crosshairSaved: boolean;
   onPick: (role: PathRole, source?: "default") => void;
   onChange: (values: Partial<Settings>) => void;
+  onCrosshairSave: (code: string | null) => Promise<void>;
   onNamingChange: (values: Partial<DemoNaming>) => void;
   onCheck: () => void;
   onRecord: () => void;
@@ -35,12 +39,33 @@ export function RecordingOptions({
   pickedCount,
   blocked,
   space,
+  crosshairSaved,
   onPick,
   onChange,
+  onCrosshairSave,
   onNamingChange,
   onCheck,
   onRecord,
 }: RecordingOptionsProps) {
+  const [crosshairDraft, setCrosshairDraft] = useState("");
+  const [savingCrosshair, setSavingCrosshair] = useState(false);
+  const [crosshairSaveFailed, setCrosshairSaveFailed] = useState(false);
+  const validCrosshair = normalizeCrosshairCode(crosshairDraft);
+  const invalidCrosshair = crosshairDraft.trim() !== "" && validCrosshair === null;
+
+  async function saveCrosshair(code: string | null) {
+    setSavingCrosshair(true);
+    setCrosshairSaveFailed(false);
+    try {
+      await onCrosshairSave(code);
+      setCrosshairDraft("");
+    } catch {
+      setCrosshairSaveFailed(true);
+    } finally {
+      setSavingCrosshair(false);
+    }
+  }
+
   return (
     <section className="cs2-panel cs2-options" aria-labelledby="recording-options">
       <div className="cs2-section-heading">
@@ -155,6 +180,62 @@ export function RecordingOptions({
         </div>
         <details className="cs2-advanced">
           <summary>高级选项</summary>
+          <div className="cs2-field">
+            <label className="cs2-field">
+              <span>我的准星分享码</span>
+              <input
+                type="password"
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                maxLength={64}
+                value={crosshairDraft}
+                disabled={savingCrosshair}
+                aria-describedby="cs2-crosshair-help"
+                aria-invalid={invalidCrosshair || undefined}
+                onChange={(event) => {
+                  setCrosshairDraft(event.currentTarget.value);
+                  setCrosshairSaveFailed(false);
+                }}
+              />
+            </label>
+            <small
+              id="cs2-crosshair-help"
+              className={invalidCrosshair ? "cs2-problem" : "cs2-quiet"}
+            >
+              {invalidCrosshair
+                ? "分享码格式不正确。请检查 CSGO- 开头的旧格式，或 CS 开头的新格式。"
+                : "保存后，仅在录像准星缺失或应用失败时使用。"}
+            </small>
+            <div className="cs2-button-group">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!validCrosshair || savingCrosshair}
+                onClick={() => {
+                  if (validCrosshair) void saveCrosshair(validCrosshair);
+                }}
+              >
+                保存分享码
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={savingCrosshair || (!crosshairSaved && !crosshairDraft)}
+                onClick={() => void saveCrosshair(null)}
+              >
+                清除分享码
+              </Button>
+            </div>
+            <small className="cs2-quiet" role="status">
+              {crosshairSaved ? "已保存我的准星" : "未设置备用准星"}
+            </small>
+            {crosshairSaveFailed && (
+              <small className="cs2-problem" role="alert">
+                未能保存准星设置，请重试。
+              </small>
+            )}
+          </div>
           <label className="cs2-field">
             <span>受害者死亡后的秒数</span>
             <input
@@ -201,7 +282,10 @@ export function RecordingOptions({
             </ul>
           </div>
         )}
-        <Button disabled={busy || !!blocked || !space?.sufficient} onClick={onRecord}>
+        <Button
+          disabled={busy || savingCrosshair || !!blocked || !space?.sufficient}
+          onClick={onRecord}
+        >
           开始录制
         </Button>
         {!busy && blocked && <p className="cs2-quiet">{blocked}</p>}

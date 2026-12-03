@@ -48,7 +48,9 @@ def _task_and_tools(tmp_path):
 
 def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monkeypatch):
     task, tools = _task_and_tools(tmp_path)
-    task = replace(task, keep_raw=True, aspect="4:3-stretched")
+    task = replace(
+        task, keep_raw=True, aspect="4:3-stretched", my_crosshair_code="fixture-personal"
+    )
     clips = (
         BatchClip("player", task.segment, 4, "multikill", _PLAYER),
         BatchClip("victim", Segment(1, 120, 184, 1), 4, "multikill", _VICTIM, 1, 168),
@@ -64,10 +66,11 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monk
         assert demo == task.demo_path
         assert progress[-1] == "正在读取准星…"
         queries.append(targets)
-        return {(_PLAYER, 100), (_VICTIM, 140)}
+        return {(_PLAYER, 100): "fixture-player", (_VICTIM, 140): "fixture-victim"}
 
     def record_multiple(items, *_args, crosshairs, completed, raw_root):
-        assert crosshairs == [True, False, True]
+        assert [choice.demo is not None for choice in crosshairs] == [True, False, True]
+        assert all(choice.personal is not None for choice in crosshairs)
         item, target = items[0]
         target.write_bytes(b"synthetic")
         raw = raw_root / target.stem
@@ -82,11 +85,12 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monk
             raw_output=raw,
             probe=asdict(_Probe()),
             source_size=item.capture_size,
+            crosshair_source="demo",
         )
         return completed
 
-    def record_segment(item, *_args, observer_crosshair):
-        retries.append((item.death_tick, observer_crosshair))
+    def record_segment(item, *_args, crosshairs):
+        retries.append((item.death_tick, crosshairs.demo is not None))
         if item.death_tick == 168:
             raise RecordError("RECORD_FAILED", "片段未生成。")
         assert item.output_dir == item.work_dir and item.work_dir.parent == task.work_dir
@@ -104,6 +108,7 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monk
             tail_padding_frames=2,
             raw_output=raw,
             source_size=item.capture_size,
+            crosshair_source="personal",
         )
 
     def compile_videos(_ffmpeg, _ffprobe, inputs, output, *, work_dir):
@@ -114,6 +119,11 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monk
 
     monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
     monkeypatch.setattr(batch, "recorded_crosshairs", recorded_crosshairs)
+    monkeypatch.setattr(
+        batch,
+        "crosshair_candidate",
+        lambda value: {"code": value, "rgb": (1, 2, 3)} if value else None,
+    )
     monkeypatch.setattr(batch, "record_multiple", record_multiple)
     monkeypatch.setattr(batch, "record_segment", record_segment)
     monkeypatch.setattr(batch, "probe_video", lambda *_args, **_kwargs: _Probe())
@@ -124,7 +134,12 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monk
     )
     saved = Path(summary["output_dir"]) / "batch-results.json"
 
-    assert json.loads(saved.read_text(encoding="utf-8")) == summary
+    saved_result = saved.read_text(encoding="utf-8")
+    assert all(
+        token not in saved_result
+        for token in ("fixture-personal", "fixture-player", "fixture-victim")
+    )
+    assert json.loads(saved_result) == summary
     assert summary["aspect"] == "4:3-stretched"
     assert queries == [[(_PLAYER, 100), (_VICTIM, 120), (_VICTIM, 140)]]
     assert progress.count("正在读取准星…") == 1
@@ -138,6 +153,8 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monk
     assert summary["individual_attempts"] == 2
     assert [(row["id"], row["kill_index"]) for row in summary["segments"]] == [(1, None), (1, 2)]
     assert [row["tail_padding_frames"] for row in summary["segments"]] == [0, 2]
+    assert [row["crosshair_source"] for row in summary["segments"]] == ["demo", "personal"]
+    assert all(row["crosshair_confirmed"] is True for row in summary["segments"])
     assert [(row["source_width"], row["source_height"]) for row in summary["segments"]] == [
         (1440, 1080),
         (1440, 1080),
@@ -164,8 +181,8 @@ def test_batch_leaves_no_unverified_mp4_or_victim_without_a_living_frame(tmp_pat
         BatchClip("victim", Segment(1, 120, 184, 1), 4, "multikill", _VICTIM, 1, 120),
     )
 
-    def record_segment(item, *_args, observer_crosshair):
-        assert observer_crosshair is False
+    def record_segment(item, *_args, crosshairs):
+        assert crosshairs.demo is None and crosshairs.personal is None
         target = item.output_dir / "unverified.mp4"
         target.write_bytes(b"invalid")
         return RecordedClip(target, "hlae", 1, 1, 7)
@@ -174,7 +191,7 @@ def test_batch_leaves_no_unverified_mp4_or_victim_without_a_living_frame(tmp_pat
         raise RecordError("FFMPEG_FAILED", "音视频时长不符。")
 
     monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
-    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: set())
+    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
     monkeypatch.setattr(batch, "record_segment", record_segment)
     monkeypatch.setattr(batch, "probe_video", probe_video)
     summary = batch.record_batch(task, clips, ["synthetic"], lambda *_: None, lambda _: None)
@@ -205,7 +222,7 @@ def test_batch_cancellation_propagates_and_does_not_start_fallback(tmp_path, mon
         raise KeyboardInterrupt
 
     monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
-    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: set())
+    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
     monkeypatch.setattr(batch, "record_multiple", cancel)
     monkeypatch.setattr(
         batch, "record_segment", lambda *_args, **_kwargs: pytest.fail("entered retry after cancel")
@@ -316,7 +333,7 @@ def test_batch_storage_failure_preserves_clips_and_lists_disjoint_outcomes(
         raise OSError(errno.ENOSPC, "synthetic disk full")
 
     monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
-    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: set())
+    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
     monkeypatch.setattr(batch, "record_multiple", record_multiple)
     monkeypatch.setattr(batch, "record_segment", record_segment)
     monkeypatch.setattr(
@@ -379,7 +396,7 @@ def test_batch_keeps_published_compilation_if_second_compilation_runs_out_of_spa
         return _Probe()
 
     monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
-    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: set())
+    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
     monkeypatch.setattr(batch, "record_multiple", record_multiple)
     monkeypatch.setattr(batch, "compile_videos", compile_videos)
     summary = batch.record_batch(task, clips, ["synthetic"], lambda *_: None, lambda _: None)
@@ -419,7 +436,7 @@ def test_failed_raw_retention_keeps_already_published_mp4_in_summary(tmp_path, m
 
     monkeypatch.setattr(Path, "replace", fail_to_keep_raw)
     monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
-    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: set())
+    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
     monkeypatch.setattr(batch, "record_multiple", lambda *_args, completed, **_kwargs: completed)
     monkeypatch.setattr(batch, "record_segment", record_segment)
     monkeypatch.setattr(batch, "probe_video", lambda *_args, **_kwargs: _Probe())

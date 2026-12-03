@@ -13,7 +13,7 @@ from cs2_engine import recording
 from cs2_engine.batch_capture import _write_batch_config
 from cs2_engine.native_capture import native_outputs
 from cs2_engine.record_task import RecordError, Segment, read_record_task
-from cs2_engine.recording_commands import hlae_argv, write_capture_config
+from cs2_engine.recording_commands import CaptureCrosshairs, hlae_argv, write_capture_config
 
 PLAYER = "00000000000000001"
 
@@ -120,11 +120,8 @@ def test_hlae_arguments_isolate_game_and_preserve_spaces(aspect, width):
         ("startmovie", "startmovie wbp2_test", "endmovie; host_framerate 0"),
     ],
 )
-@pytest.mark.parametrize("observer_crosshair, mode", [(True, 2), (False, 0)])
 @pytest.mark.parametrize("xray", [False, True])
-def test_generated_config_uses_exact_steamid_and_tick_bounds(
-    tmp_path, method, start, stop, observer_crosshair, mode, xray
-):
+def test_generated_config_uses_exact_steamid_and_tick_bounds(tmp_path, method, start, stop, xray):
     profile = tmp_path / "profile"
     write_capture_config(
         profile,
@@ -135,7 +132,7 @@ def test_generated_config_uses_exact_steamid_and_tick_bounds(
         1064,
         method=method,
         native_prefix="wbp2_test",
-        observer_crosshair=observer_crosshair,
+        crosshairs=CaptureCrosshairs(),
         xray=xray,
     )
     cfg = (profile / "cfg/workbench_p2.cfg").read_text(encoding="ascii")
@@ -148,11 +145,7 @@ def test_generated_config_uses_exact_steamid_and_tick_bounds(
     assert settings["steamid"] == PLAYER
     assert (settings["seek"], settings["start"], settings["end"]) == (872, 1000, 1064)
     assert settings["begin"] == start and settings["stop"] == stop
-    assert settings["crosshair"].split("; ") == [
-        "crosshair 1",
-        f"cl_show_observer_crosshair {mode}",
-        "cl_observed_bot_crosshair 2",
-    ]
+    assert settings["demoCrosshair"] is None and settings["personalCrosshair"] is None
     assert settings["xray"] == f"spec_show_xray {int(xray)}"
     assert "getSteamId() === wanted" in script and "spec_mode 1" in script
     hud_commands = settings["hud"].split("; ")
@@ -178,7 +171,9 @@ def test_generated_config_uses_exact_steamid_and_tick_bounds(
     ):
         assert f"mirv_panorama panelStyle panelId={panel} opacity=0" not in hud_commands
     assert script.index("mirv.exec(options.hud)") < script.index("mirv.exec(options.begin)")
-    assert script.index("mirv.exec(options.crosshair)") < script.index("mirv.exec(options.begin)")
+    assert script.index("applyCrosshair(options.demoCrosshair, options.personalCrosshair)") < (
+        script.index("mirv.exec(options.begin)")
+    )
     assert script.rindex("mirv.exec(options.xray)") < script.index("mirv.exec(options.begin)")
     if method == "hlae":
         assert "afxClassic" in settings["setup"] and "startMovieWav 1" in settings["setup"]
@@ -193,7 +188,11 @@ def test_batch_config_keeps_radar_and_selects_crosshair_and_xray(tmp_path, xray)
     profile = tmp_path / "profile"
 
     _write_batch_config(
-        profile, Path("demo.dem"), [task, victim], [Path("one"), Path("two")], [True, False]
+        profile,
+        Path("demo.dem"),
+        [task, victim],
+        [Path("one"), Path("two")],
+        [CaptureCrosshairs(), CaptureCrosshairs()],
     )
 
     script = (profile / "cfg/workbench_p3.js").read_text(encoding="ascii")
@@ -204,13 +203,9 @@ def test_batch_config_keeps_radar_and_selects_crosshair_and_xray(tmp_path, xray)
     ]
     assert "cl_drawhud_force_radar 1" in settings["hud"].split("; ")
     assert "panelId=HudTopLeft opacity=0" not in settings["hud"]
-    assert [clip["crosshair"].split("; ") for clip in settings["clips"]] == [
-        ["crosshair 1", "cl_show_observer_crosshair 2", "cl_observed_bot_crosshair 2"],
-        ["crosshair 1", "cl_show_observer_crosshair 0", "cl_observed_bot_crosshair 2"],
-    ]
-    assert script.rindex("mirv.exec(clip.crosshair)") < script.index(
-        'mirv.exec("mirv_streams record start")'
-    )
+    assert all(clip["demoCrosshair"] is None for clip in settings["clips"])
+    apply_crosshair = script.index("applyCrosshair(clip.demoCrosshair, clip.personalCrosshair)")
+    assert apply_crosshair < script.index('mirv.exec("mirv_streams record start")')
     assert script.rindex("mirv.exec(clip.xray)") < script.index(
         'mirv.exec("mirv_streams record start")'
     )
@@ -222,7 +217,7 @@ def test_batch_config_rejects_invalid_targets(tmp_path, target):
     profile = tmp_path / "profile"
 
     with pytest.raises(ValueError, match="回放目标无效"):
-        _write_batch_config(profile, Path("demo.dem"), [task], [Path("one")], [False])
+        _write_batch_config(profile, Path("demo.dem"), [task], [Path("one")], [CaptureCrosshairs()])
 
     assert not profile.exists()
 
@@ -325,7 +320,7 @@ def test_unsafe_console_path_is_rejected_without_launch(tmp_path):
             200,
             method="hlae",
             native_prefix="wbp2_test",
-            observer_crosshair=True,
+            crosshairs=CaptureCrosshairs(),
         )
 
 
@@ -498,18 +493,17 @@ def test_capture_cancel_terminates_job_before_restoring_config(tmp_path, monkeyp
             ["synthetic"],
             "hlae",
             lambda *args: None,
-            observer_crosshair=True,
+            crosshairs=CaptureCrosshairs(),
         )
 
     assert calls == ["backup", "launch", "terminate", "restore", "close"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="单段录制是 Windows 功能")
-@pytest.mark.parametrize("observer_crosshair", [True, False])
 @pytest.mark.parametrize("precomputed", [True, False])
 @pytest.mark.parametrize("keep_raw", [True, False])
 def test_auto_uses_native_capture_after_incomplete_hlae_and_publishes_one_file(
-    tmp_path, monkeypatch, observer_crosshair, precomputed, keep_raw
+    tmp_path, monkeypatch, precomputed, keep_raw
 ):
     task = read_record_task(_task(tmp_path), tmp_path)
     task = replace(task, keep_raw=keep_raw)
@@ -532,11 +526,11 @@ def test_auto_uses_native_capture_after_incomplete_hlae_and_publishes_one_file(
     warnings = []
     progress_messages = []
 
-    def check_crosshair(demo, player_id, tick):
+    def check_crosshair(demo, targets):
         assert demo.read_bytes() == task.demo_path.read_bytes()
         assert progress_messages[-1] == "正在读取准星…"
-        checks.append((player_id, tick))
-        return observer_crosshair
+        checks.extend(targets)
+        return {}
 
     def attempt(
         _task,
@@ -549,9 +543,9 @@ def test_auto_uses_native_capture_after_incomplete_hlae_and_publishes_one_file(
         method,
         _notify,
         *,
-        observer_crosshair,
+        crosshairs,
     ):
-        attempts.append((method, observer_crosshair))
+        attempts.append((method, crosshairs))
         assert mp4.is_relative_to(work)
         capture = directory / "capture"
         capture.mkdir()
@@ -566,26 +560,27 @@ def test_auto_uses_native_capture_after_incomplete_hlae_and_publishes_one_file(
             recording.RawCapture(
                 capture / "%05d.tga", 0, 60, capture / "audio.wav", _task.capture_size
             ),
+            "default",
         )
 
-    monkeypatch.setattr(recording, "has_recorded_crosshair", check_crosshair)
+    monkeypatch.setattr(recording, "recorded_crosshairs", check_crosshair)
     monkeypatch.setattr(recording, "_record_attempt", attempt)
     clip = recording.record_segment(
         task,
         ["synthetic"],
         lambda _stage, _current, message: progress_messages.append(message),
         warnings.append,
-        observer_crosshair=observer_crosshair if precomputed else None,
+        crosshairs=CaptureCrosshairs() if precomputed else None,
     )
 
     assert checks == ([] if precomputed else [(PLAYER, 1000)])
     assert progress_messages.count("正在读取准星…") == (0 if precomputed else 1)
-    assert attempts == [("hlae", observer_crosshair), ("startmovie", observer_crosshair)]
-    assert sum("默认准星" in message for message in warnings) == (0 if observer_crosshair else 1)
-    assert len(warnings) == (1 if observer_crosshair else 2)
+    assert attempts == [("hlae", CaptureCrosshairs()), ("startmovie", CaptureCrosshairs())]
+    assert len(warnings) == 1
     assert "图像未生成" in warnings[-1]
     assert clip.method == "startmovie" and clip.fallback_reason == "图像未生成。"
     assert clip.source_size == task.capture_size
+    assert clip.crosshair_source == "default" and clip.crosshair_confirmed is False
     assert list(task.output_dir.iterdir()) == [clip.output]
     if keep_raw:
         assert (clip.raw_output / "frame.tga").read_bytes() == b"startmovie"

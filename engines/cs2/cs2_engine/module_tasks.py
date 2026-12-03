@@ -5,13 +5,19 @@ import os
 import re
 import struct
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
 from typing import BinaryIO, Literal
 
 from .output_naming import BatchNaming
-from .record_task import WORK_SUBDIR, CaptureAspect, RecordError, validate_record_path
+from .record_task import (
+    WORK_SUBDIR,
+    CaptureAspect,
+    RecordError,
+    read_optional_crosshair_code,
+    validate_record_path,
+)
 from .recording import _ffmpeg_location, _game_location, _hlae_location
 
 _MAX_INPUT = 64 * 1024
@@ -53,6 +59,7 @@ class ModuleBatch:
     victim_after: float
     keep_raw: bool
     naming: BatchNaming | None
+    my_crosshair_code: str | None = field(default=None, repr=False)
 
 
 type ModuleTask = ModuleInspect | ModuleMetadata | ModuleTool | ModuleBatch
@@ -179,6 +186,9 @@ def _batch(
         float(victim_after),
         _flag(fields, "keepRaw"),
         naming,
+        read_optional_crosshair_code(fields.get("myCrosshairCode"))
+        if operation == "record"
+        else None,
     )
 
 
@@ -234,7 +244,8 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
                 "keepRaw",
                 "platform",
                 "matchTime",
-            },
+            }
+            | ({"myCrosshairCode"} if operation == "record" else set()),
         )
         naming = BatchNaming.from_fields(fields.get("platform"), fields.get("matchTime"))
         task = _batch(operation, fields, _paths(paths, 3), _paths(executables, 3), naming)
@@ -264,6 +275,7 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
             "keep_raw",
             "platform",
             "match_time",
+            "my_crosshair_code",
         },
     )
 
@@ -289,6 +301,7 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
             "victimCompilation": task.get("victim_compilation", False),
             "victimAfter": task.get("victim_after", 1.5),
             "keepRaw": task.get("keep_raw", False),
+            "myCrosshairCode": task.get("my_crosshair_code"),
         },
         (path("demo_path"), output, work),
         (path("cs2_path"), path("hlae_path"), path("ffmpeg_path")),

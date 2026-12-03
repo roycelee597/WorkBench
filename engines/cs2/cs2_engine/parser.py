@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .crosshair import normalize_crosshair_code
 from .models import AliveState, Demo, Kill, Player, Round, Shot
 from .module_control import check_cancelled
 
@@ -244,12 +245,15 @@ def _make_rounds(
     )
 
 
-def recorded_crosshairs(path: Path, targets: Iterable[tuple[str, int]]) -> set[tuple[str, int]]:
-    """一次读取多个玩家和片段起点，返回有录像准星设置的玩家与 tick。"""
+def recorded_crosshairs(
+    path: Path, targets: Iterable[tuple[str, int]]
+) -> dict[tuple[str, int], str]:
+    """一次读取多个玩家在片段起点的准星码。"""
     check_cancelled()
+    # demoparser2 0.42.2 丢弃 SteamID 为 0 的控制器，不能按槽位可靠读取机器人准星。
     requested = {(player, tick) for player, tick in targets if _steam_id(player) == player}
     if not requested:
-        return set()
+        return {}
 
     try:
         from demoparser2 import DemoParser
@@ -267,24 +271,18 @@ def recorded_crosshairs(path: Path, targets: Iterable[tuple[str, int]]) -> set[t
         # 旧 demo 可能无法读取这个字段。解析失败只影响准星，用户取消仍向上传递。
         if not isinstance(error, Exception) and type(error).__module__ != "pyo3_runtime":
             raise
-        return set()
+        return {}
 
     check_cancelled()
-    available = set()
+    available = {}
     for row in rows:
         player_id = _steam_id(row.get("steamid"))
         tick = _tick(row)
-        code = row.get("crosshair_code")
-        if player_id is not None and tick is not None and isinstance(code, str) and code.strip():
-            target = (player_id, tick)
-            if target in requested:
-                available.add(target)
+        if player_id is not None and tick is not None and (player_id, tick) in requested:
+            code = normalize_crosshair_code(row.get("crosshair_code"))
+            if code is not None:
+                available[player_id, tick] = code
     return available
-
-
-def has_recorded_crosshair(path: Path, player_id: str, tick: int) -> bool:
-    """检查目标玩家在片段起点是否有准星设置，由 CS2 回放负责读取样式。"""
-    return bool(recorded_crosshairs(path, ((player_id, tick),)))
 
 
 def parse_demo(path: Path) -> Demo:

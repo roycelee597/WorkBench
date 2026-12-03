@@ -1,6 +1,19 @@
 import { WorkbenchError } from "@workbench/sdk";
-import { describe, expect, it } from "vitest";
-import { displayError } from "./api";
+import { describe, expect, it, vi } from "vitest";
+import { cs2Api, displayError, normalizeCrosshairCode } from "./api";
+
+const storage = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), remove: vi.fn() }));
+
+vi.mock(import("@workbench/sdk"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    createWorkbenchSdk: (options) => {
+      const sdk = original.createWorkbenchSdk(options);
+      return { ...sdk, storage: { ...sdk.storage, ...storage } };
+    },
+  };
+});
 
 describe("CS2 权限错误提示", () => {
   it.each([
@@ -28,5 +41,41 @@ describe("CS2 权限错误提示", () => {
     "录制成品目录必须位于已授权的输出目录内。",
   ])("保留其他宿主或引擎错误原文（%s）", (message) => {
     expect(displayError(new WorkbenchError("PERMISSION_DENIED", message))).toBe(message);
+  });
+});
+
+describe("CS2 准星分享码", () => {
+  // 仅构造匹配语法的无效载荷，游戏不会接受这些夹具。
+  const legacyShape = `CSGO${`-${"A".repeat(5)}`.repeat(5)}`;
+  const currentShape = `CS${"A".repeat(44)}`;
+
+  it("接受旧格式和当前格式，并去掉首尾空白", () => {
+    expect(normalizeCrosshairCode(` ${legacyShape} `) === legacyShape).toBe(true);
+    expect(normalizeCrosshairCode(currentShape) === currentShape).toBe(true);
+  });
+
+  it("拒绝错误的长度、字母表和附加的控制台输入", () => {
+    expect(normalizeCrosshairCode(currentShape.slice(0, -1))).toBeNull();
+    expect(normalizeCrosshairCode(`${currentShape.slice(0, -1)}0`)).toBeNull();
+    expect(normalizeCrosshairCode(`${legacyShape}; quit`)).toBeNull();
+    expect(normalizeCrosshairCode(null)).toBeNull();
+  });
+
+  it("通过模块存储读取、保存和清除已验证格式的设置", async () => {
+    storage.get.mockResolvedValueOnce(currentShape).mockResolvedValueOnce("无效设置");
+    storage.set.mockResolvedValueOnce(null);
+    storage.remove.mockResolvedValueOnce(null);
+
+    expect((await cs2Api.loadCrosshairCode()) === currentShape).toBe(true);
+    expect(await cs2Api.loadCrosshairCode()).toBeNull();
+    await cs2Api.saveCrosshairCode(legacyShape);
+    await expect(cs2Api.saveCrosshairCode("无效设置")).rejects.toThrow("准星分享码格式不正确");
+    await cs2Api.saveCrosshairCode(null);
+
+    expect(storage.get).toHaveBeenCalledWith("my-crosshair-code");
+    expect(storage.set).toHaveBeenCalledTimes(1);
+    expect(storage.set.mock.calls[0]?.[0]).toBe("my-crosshair-code");
+    expect(storage.set.mock.calls[0]?.[1] === legacyShape).toBe(true);
+    expect(storage.remove).toHaveBeenCalledExactlyOnceWith("my-crosshair-code");
   });
 });

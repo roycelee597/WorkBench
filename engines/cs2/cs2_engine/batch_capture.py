@@ -31,15 +31,22 @@ from .recording_commands import (
     _CLEAN_HUD,
     _DEMO_VIEW_CONFIG,
     _POV_SCRIPT,
+    CROSSHAIR_SOURCES,
+    CaptureCrosshairs,
+    CrosshairSource,
     _console_path,
-    _crosshair_commands,
     _validated_target,
     hlae_argv,
 )
+from .recording_crosshair import CROSSHAIR_SCRIPT, CROSSHAIR_SETUP
 from .windows_job import WindowsJob, WindowsProcess
 
 _WRITE_RESERVE = 64 * 1024**2
 _MARKER_WRITE_FAILED = "marker-write-failed.xml"
+_CLIP_MARKERS = (
+    *((f"ready-{source}", source) for source in CROSSHAIR_SOURCES),
+    ("skip", None),
+)
 
 
 def _write_batch_config(
@@ -47,7 +54,7 @@ def _write_batch_config(
     demo: Path,
     tasks: Sequence[RecordTask],
     captures: Sequence[Path],
-    crosshairs: Sequence[bool],
+    crosshairs: Sequence[CaptureCrosshairs],
 ) -> None:
     markers = profile.parent / "markers"
     options = {
@@ -61,7 +68,8 @@ def _write_batch_config(
                 "end": task.segment.end_tick,
                 "death": task.death_tick,
                 "nameCommand": f"mirv_streams record name {_console_path(capture)}",
-                "crosshair": _crosshair_commands(crosshair),
+                "demoCrosshair": crosshair.demo,
+                "personalCrosshair": crosshair.personal,
                 "xray": f"spec_show_xray {int(task.xray)}",
             }
             for task, capture, crosshair in zip(tasks, captures, crosshairs, strict=True)
@@ -71,8 +79,10 @@ def _write_batch_config(
     folder = profile / "cfg"
     folder.mkdir(parents=True)
     script = folder / "workbench_p3.js"
+    script_options = f"const options = {json.dumps(options)};\n"
     script.write_text(
-        f"const options = {json.dumps(options)};\n" + _POV_SCRIPT + _BATCH_SCRIPT, encoding="ascii"
+        script_options + CROSSHAIR_SCRIPT + _POV_SCRIPT + _BATCH_SCRIPT,
+        encoding="ascii",
     )
     # 沿用 P2 启动命令的 cfg 入口，配置仍只写入本次隔离目录。
     (folder / "workbench_p2.cfg").write_text(
@@ -80,6 +90,7 @@ def _write_batch_config(
         f"mirv_script_load {_console_path(script)}\n"
         "demo_ui_mode 0\n"
         f"{_DEMO_VIEW_CONFIG}"
+        f"{CROSSHAIR_SETUP}"
         f"playdemo {_console_path(demo)}\n",
         encoding="ascii",
     )
@@ -117,7 +128,7 @@ def _wait_for_clip(
     index: int,
     output_dir: Path,
     timeout: float,
-) -> bool:
+) -> CrosshairSource | None:
     deadline = time.monotonic() + timeout
     next_space_check = 0.0
     while True:
@@ -129,11 +140,11 @@ def _wait_for_clip(
             require_free_space(markers, _WRITE_RESERVE)
             require_free_space(output_dir, _WRITE_RESERVE)
             next_space_check = now + 0.25
-        for suffix in ("ready", "skip"):
+        for suffix, source in _CLIP_MARKERS:
             path = markers / f"{index}.{suffix}"
             try:
                 if path.stat().st_size > 0:
-                    return suffix == "ready"
+                    return source
             except FileNotFoundError:
                 pass
         exited = launch.poll() not in (None, 0) or not job.active_processes()
@@ -200,7 +211,7 @@ def record_multiple(
     notify: Callable[[str, int, str], None],
     warning: Callable[[str], None],
     *,
-    crosshairs: Sequence[bool],
+    crosshairs: Sequence[CaptureCrosshairs],
     completed: dict[int, RecordedClip],
     raw_root: Path,
 ) -> dict[int, RecordedClip]:
@@ -224,8 +235,6 @@ def record_multiple(
             profile = private / "profile"
             markers = private / "markers"
             captures = [private / f"take-{index:04d}" for index in range(len(items))]
-            if not all(crosshairs):
-                warning("部分片段未能读取目标准星，使用 CS2 默认准星。")
             _write_batch_config(profile, staged, [task for task, _ in items], captures, crosshairs)
             job_name = new_recording_job_name()
             with (
@@ -253,7 +262,7 @@ def record_multiple(
                     for index, (task, output) in enumerate(items):
                         capture = captures[index]
                         try:
-                            ready = _wait_for_clip(
+                            crosshair_source = _wait_for_clip(
                                 job,
                                 launch,
                                 markers,
@@ -267,11 +276,14 @@ def record_multiple(
                                 raise
                             warning(f"批量回放未完整退出。{error}")
                             break
-                        if ready:
+                        if crosshair_source is not None:
                             _verify_capture_path(capture)
                             try:
-                                completed[index] = _encode_clip(
-                                    tools, task, capture, output, time.monotonic() - started
+                                completed[index] = replace(
+                                    _encode_clip(
+                                        tools, task, capture, output, time.monotonic() - started
+                                    ),
+                                    crosshair_source=crosshair_source,
                                 )
                             except RecordError as error:
                                 if error.code == "OUTPUT_WRITE_FAILED":
@@ -327,6 +339,7 @@ let deadline = 0;
 let observer;
 let pendingMarker = "";
 let acknowledgement;
+let crosshair;
 // The separate, empty campath is a marker writer only and never controls the camera.
 const markerWriter = new AdvancedfxCampath();
 
@@ -348,6 +361,7 @@ function startNext(tick) {
     }
     clip = options.clips[position];
     observer = undefined;
+    crosshair = undefined;
     seek = Math.max(0, clip.start - 128);
     seekFrom = position > 0 && tick > seek ? tick : undefined;
     phase = "seek";
@@ -359,7 +373,7 @@ function startNext(tick) {
 function finishClip(recording, valid = recording) {
     phase = "flush";
     deadline = Date.now() + 1000;
-    pendingMarker = valid ? "ready" : "skip";
+    pendingMarker = valid ? `ready-${crosshair.source}` : "skip";
     if (recording) mirv.exec("mirv_streams record end");
     mirv.exec("mirv_script_spec_lock 0; demo_pause");
 }
@@ -409,7 +423,7 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         const index = targetIndex(clip.target);
         if (!index) return;
         observer = firstPerson(clip.target, index, tick);
-        mirv.exec(clip.crosshair);
+        crosshair = applyCrosshair(clip.demoCrosshair, clip.personalCrosshair);
         mirv.exec(clip.xray);
         mirv.exec(options.hud);
         mirv.exec(clip.nameCommand);
@@ -421,13 +435,13 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
     if (phase === "armed" && tick > armedAt) {
         const ready = observer.ready(tick);
         if (tick < clip.start) return;
-        if (tick > clip.start + 2 || tick >= clip.end || !ready) {
+        if (tick > clip.start + 2 || tick >= clip.end) {
             finishClip(false);
             return;
         }
+        if (!ready || !crosshair.done || !crosshair.source) return;
         phase = "record";
         mirv.exec(options.hud);
-        mirv.exec(clip.crosshair);
         mirv.exec(clip.xray);
         mirv.exec("mirv_streams record start");
     }
