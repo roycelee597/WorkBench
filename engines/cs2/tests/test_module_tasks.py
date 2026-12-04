@@ -299,6 +299,31 @@ def test_native_preflight_reports_each_volume_and_never_launches(monkeypatch, ca
     assert not synthetic.output.exists()
 
 
+@pytest.mark.parametrize("operation", ["preflight", "record"])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"hideAllUi": "true"},
+        {"xrayByHighlight": None},
+        {"xrayByHighlight": [True]},
+        {"xrayByHighlight": {"1": 1}},
+        {"xrayByHighlight": {"1": "false"}},
+        {"xrayByHighlight": {"01": True}},
+        {"xrayByHighlight": {"2": True}},
+        {"xrayByHighlight": {"victim": True}},
+        {"unexpectedSetting": True},
+    ],
+)
+def test_native_batch_rejects_invalid_hud_and_xray_options(
+    monkeypatch, capsys, synthetic, operation, fields
+):
+    _stdin(monkeypatch, synthetic.request(operation, **fields))
+    assert cli.main([]) != 0
+    (error,) = _messages(capsys)
+    assert error["code"] == "INVALID_TASK"
+    assert not synthetic.output.exists()
+
+
 @pytest.mark.parametrize("victims", [False, True])
 def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, victims):
     synthetic_token = "CS" + "A" * 44
@@ -306,7 +331,7 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
     def record_batch(
         template, clips, _worker, _progress, _warning, *, victim_compilation, on_cancel, naming
     ):
-        assert template.xray and template.keep_raw
+        assert template.xray and template.hide_all_ui and template.keep_raw
         assert template.aspect == "4:3-stretched"
         assert template.capture_size == (1440, 1080)
         assert template.player_id == _PLAYER
@@ -318,6 +343,7 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
             ["player", "victim"] if victims else ["player"]
         )
         assert [clip.target_id for clip in clips] == ([_PLAYER, _VICTIM] if victims else [_PLAYER])
+        assert [clip.xray for clip in clips] == ([False, None] if victims else [False])
         if victims:
             assert clips[1].segment.end_tick == 320 + 2 * 64
         return {
@@ -334,6 +360,8 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
             "record",
             aspect="4:3-stretched",
             xray=True,
+            hideAllUi=True,
+            xrayByHighlight={"1": False},
             keepRaw=True,
             victimCompilation=victims,
             victimAfter=2,
@@ -410,6 +438,8 @@ def test_run_task_file_accepts_batch_paths_and_options(tmp_path):
                 "player": {"steamid64": _PLAYER},
                 "selected_ids": [1, 2],
                 "xray": True,
+                "hide_all_ui": True,
+                "xray_by_highlight": {"2": False},
                 "victim_compilation": True,
                 "victim_after": 2.5,
                 "platform": "5E",
@@ -419,6 +449,7 @@ def test_run_task_file_accepts_batch_paths_and_options(tmp_path):
     )
     task = cli.read_task(path)
     assert task.selected_ids == (1, 2)
+    assert task.hide_all_ui and task.xray_by_highlight == {2: False}
     assert task.xray and task.victim_compilation and task.victim_after == 2.5
     assert task.naming.folder == "5E_2026-11-30_1820"
     assert task.work_dir == tmp_path / "out" / ".cs2-work"

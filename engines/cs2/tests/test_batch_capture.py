@@ -8,7 +8,7 @@ import pytest
 from cs2_engine import batch_capture
 from cs2_engine.compilation import VideoInfo
 from cs2_engine.record_task import RecordError, RecordTask, Segment
-from cs2_engine.recording import CaptureIncomplete, CaptureTools
+from cs2_engine.recording import CaptureIncomplete, CaptureTools, SteamPrecheckFailed
 
 
 @pytest.fixture
@@ -126,6 +126,7 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setattr(batch_capture, "_staging_root", lambda _: tmp_path)
     monkeypatch.setattr(batch_capture, "_stage_demo", lambda *_: task.demo_path)
     monkeypatch.setattr(batch_capture, "_ensure_cs2_closed", lambda: None)
+    monkeypatch.setattr(batch_capture, "_ensure_steam_running", lambda: None)
     monkeypatch.setattr(batch_capture, "_recovery_dir", lambda: tmp_path)
     monkeypatch.setattr(batch_capture, "_write_batch_config", write_config)
     monkeypatch.setattr(batch_capture, "_wait_for_clip", wait_for_clip)
@@ -147,6 +148,17 @@ def _record(session):
         completed=session.completed,
         raw_root=session.task.work_dir / "batch-raw-test",
     )
+
+
+def test_batch_session_does_not_launch_hlae_when_steam_is_closed(session, monkeypatch):
+    def missing_steam():
+        raise SteamPrecheckFailed("请先打开并登录 Steam，再开始录制。")
+
+    monkeypatch.setattr(batch_capture, "_ensure_steam_running", missing_steam)
+    with pytest.raises(SteamPrecheckFailed, match="请先打开并登录 Steam"):
+        _record(session)
+    assert session.lifecycle == ["game_terminated", "gameinfo_checked", "game_job_closed"]
+    assert session.processed == []
 
 
 @pytest.mark.parametrize("keep_raw", [False, True])

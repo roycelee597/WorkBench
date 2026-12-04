@@ -46,6 +46,7 @@ export function normalizeCrosshairCode(value: unknown): string | null {
 export interface Settings {
   aspect: "16:9" | "4:3-stretched";
   xray: boolean;
+  hideAllUi: boolean;
   victimCompilation: boolean;
   victimAfter: string;
   keepRaw: boolean;
@@ -54,6 +55,7 @@ export interface Settings {
 export const defaults: Settings = {
   aspect: "16:9",
   xray: false,
+  hideAllUi: false,
   victimCompilation: false,
   victimAfter: "1.5",
   keepRaw: false,
@@ -143,6 +145,7 @@ export function parseSettings(value: JsonValue): Settings {
   return {
     aspect: data?.aspect === "4:3-stretched" ? data.aspect : defaults.aspect,
     xray: data?.xray === true,
+    hideAllUi: data?.hideAllUi === true,
     victimCompilation: data?.victimCompilation === true,
     victimAfter:
       typeof after === "number" && Number.isFinite(after) && after >= 0
@@ -156,6 +159,7 @@ export function recordingSettings(settings: Settings) {
   return {
     aspect: settings.aspect,
     xray: settings.xray,
+    hideAllUi: settings.hideAllUi,
     victimCompilation: settings.victimCompilation,
     victimAfter: Number(settings.victimAfter),
     keepRaw: settings.keepRaw,

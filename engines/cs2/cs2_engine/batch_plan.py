@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from math import ceil, isfinite
 from typing import Literal
@@ -17,6 +17,7 @@ class BatchClip:
     target_id: str | None
     kill_index: int | None = None
     death_tick: int | None = None
+    xray: bool | None = None
 
     @property
     def filename(self) -> str:
@@ -83,6 +84,7 @@ def plan_batch(
     victim_before: float,
     victim_after: float,
     victim_compilation: bool = True,
+    xray_by_highlight: Mapping[int, bool] | None = None,
 ) -> tuple[BatchClip, ...]:
     rate = demo.tick_rate
     if not isfinite(rate) or rate <= 0:
@@ -130,6 +132,7 @@ def plan_batch(
                 round_number,
                 kind,
                 player_id,
+                xray=xray_by_highlight.get(number) if xray_by_highlight is not None else None,
             )
         )
         if not victim_compilation:

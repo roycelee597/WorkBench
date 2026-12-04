@@ -216,6 +216,14 @@ async function editInput(label: string, value: string) {
 
 const editTime = (value: string) => editInput("用于命名的时间", value);
 
+function rowXray(id: number) {
+  const input = container.querySelector<HTMLInputElement>(
+    `input[aria-label="显示高光 ${id} 的 X 光轮廓"]`,
+  );
+  if (!input) throw new Error(`未找到高光 ${id} 的 X 光开关`);
+  return input;
+}
+
 async function demoAndDirectories() {
   await click("选择 Demo");
   await click("解析 Demo");
@@ -257,6 +265,8 @@ it("根据合成结果筛选及勾选高光，只有通过本次空间预检才�
       matchTime: "2026-12-01_2130",
       aspect: "16:9",
       xray: true,
+      xrayByHighlight: { 2: true },
+      hideAllUi: false,
       victimCompilation: false,
       victimAfter: 1.5,
       keepRaw: false,
@@ -272,6 +282,67 @@ it("根据合成结果筛选及勾选高光，只有通过本次空间预检才�
       .click(),
   );
   expect(api.openOutput).toHaveBeenCalledWith("record-task", compilation);
+});
+
+it("逐段 X 光保留手动修改，未修改的段跟随总开关，并随录制选项提交", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  expect(container.querySelector(".cs2-setup")?.textContent).toContain(
+    "请先打开并登录 Steam，并退出正在运行的 CS2。",
+  );
+  await demoAndDirectories();
+  await click("全选");
+  const globalXray = field("显示 X 光轮廓").querySelector("input")!;
+  const hideUi = field("去掉所有界面（只保留准星）").querySelector("input")!;
+  expect([globalXray.checked, rowXray(1).checked, rowXray(2).checked, hideUi.checked]).toEqual([
+    false,
+    false,
+    false,
+    false,
+  ]);
+  await act(async () => globalXray.click());
+  expect([rowXray(1).checked, rowXray(2).checked]).toEqual([true, true]);
+  await act(async () => rowXray(1).click());
+  await act(async () => globalXray.click());
+  expect([rowXray(1).checked, rowXray(2).checked]).toEqual([false, false]);
+  await act(async () => globalXray.click());
+  expect([rowXray(1).checked, rowXray(2).checked]).toEqual([false, true]);
+  await act(async () => hideUi.click());
+  await act(async () => field("录制受害者视角与合集").querySelector("input")!.click());
+
+  await click("检查磁盘空间");
+  await click("开始录制");
+  const configuration = {
+    selectedIds: [1, 2],
+    xray: true,
+    xrayByHighlight: { 1: false, 2: true },
+    hideAllUi: true,
+    victimCompilation: true,
+  };
+  expect(api.start.mock.calls.at(-2)?.[0]).toMatchObject({
+    operation: "preflight",
+    ...configuration,
+  });
+  expect(api.start.mock.calls.at(-1)?.[0]).toMatchObject({ operation: "record", ...configuration });
+});
+
+it("只提交选中的高光设置，重新生成高光时恢复跟随总开关", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await act(async () => rowXray(1).click());
+  expect(rowXray(1).checked).toBe(true);
+
+  await select("筛选类型", "clutch");
+  await click("全选当前列表");
+  await click("检查磁盘空间");
+  const input = api.start.mock.lastCall?.[0];
+  expect(input).toMatchObject({ operation: "preflight", selectedIds: [2], xray: false });
+  expect(input).toHaveProperty("xrayByHighlight", { 2: false });
+  await select("筛选类型", "");
+  expect(rowXray(1).checked).toBe(true);
+  await select("玩家", players[1]!.steamid64);
+  expect([rowXray(1).checked, rowXray(2).checked]).toEqual([false, false]);
 });
 
 it("将第二位同名玩家和 4:3 拉伸选项送到预检及录制任务", async () => {

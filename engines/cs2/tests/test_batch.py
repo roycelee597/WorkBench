@@ -11,7 +11,7 @@ from cs2_engine import batch, disk_space
 from cs2_engine.batch_plan import BatchClip
 from cs2_engine.models import Demo, Player
 from cs2_engine.record_task import RecordError, RecordTask, Segment
-from cs2_engine.recording import CaptureTools, RecordedClip
+from cs2_engine.recording import CaptureTools, RecordedClip, SteamPrecheckFailed
 
 _PLAYER = "00000000000000001"
 _VICTIM = "00000000000000002"
@@ -46,13 +46,21 @@ def _task_and_tools(tmp_path):
     ), tools
 
 
-def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monkeypatch):
+@pytest.mark.parametrize("global_xray", [False, True])
+def test_batch_retries_missing_segments_and_skips_a_failed_victim(
+    tmp_path, monkeypatch, global_xray
+):
     task, tools = _task_and_tools(tmp_path)
     task = replace(
-        task, keep_raw=True, aspect="4:3-stretched", my_crosshair_code="fixture-personal"
+        task,
+        keep_raw=True,
+        aspect="4:3-stretched",
+        my_crosshair_code="fixture-personal",
+        xray=global_xray,
+        hide_all_ui=True,
     )
     clips = (
-        BatchClip("player", task.segment, 4, "multikill", _PLAYER),
+        BatchClip("player", task.segment, 4, "multikill", _PLAYER, xray=not global_xray),
         BatchClip("victim", Segment(1, 120, 184, 1), 4, "multikill", _VICTIM, 1, 168),
         BatchClip("victim", Segment(1, 140, 204, 1), 4, "multikill", _VICTIM, 2, 188),
     )
@@ -71,6 +79,8 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monk
     def record_multiple(items, *_args, crosshairs, completed, raw_root):
         assert [choice.demo is not None for choice in crosshairs] == [True, False, True]
         assert all(choice.personal is not None for choice in crosshairs)
+        assert [item.xray for item, _ in items] == [not global_xray, global_xray, global_xray]
+        assert all(item.hide_all_ui for item, _ in items)
         item, target = items[0]
         target.write_bytes(b"synthetic")
         raw = raw_root / target.stem
@@ -91,6 +101,7 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(tmp_path, monk
 
     def record_segment(item, *_args, crosshairs):
         retries.append((item.death_tick, crosshairs.demo is not None))
+        assert item.xray is global_xray and item.hide_all_ui
         if item.death_tick == 168:
             raise RecordError("RECORD_FAILED", "片段未生成。")
         assert item.output_dir == item.work_dir and item.work_dir.parent == task.work_dir
@@ -205,6 +216,38 @@ def test_batch_leaves_no_unverified_mp4_or_victim_without_a_living_frame(tmp_pat
         "COMPILE_FAILED",
     ]
     assert next(tmp_path.rglob("*.mp4"), None) is None
+
+
+@pytest.mark.parametrize("use_bulk", [True, False])
+def test_batch_reports_steam_precheck_error_without_retrying(tmp_path, monkeypatch, use_bulk):
+    task, tools = _task_and_tools(tmp_path)
+    if not use_bulk:
+        task = replace(task, method="startmovie")
+    clips = (
+        BatchClip("player", task.segment, 4, "multikill", _PLAYER),
+        BatchClip("victim", Segment(1, 120, 184, 1), 4, "multikill", _VICTIM, 1, 168),
+    )
+    attempts = []
+    warnings = []
+
+    def bulk(*_args, **_kwargs):
+        attempts.append("bulk")
+        raise SteamPrecheckFailed("请先打开并登录 Steam，再开始录制。")
+
+    def single(*_args, **_kwargs):
+        attempts.append("single")
+        raise SteamPrecheckFailed("请先打开并登录 Steam，再开始录制。")
+
+    monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
+    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
+    monkeypatch.setattr(batch, "record_multiple", bulk)
+    monkeypatch.setattr(batch, "record_segment", single)
+    with pytest.raises(SteamPrecheckFailed) as error:
+        batch.record_batch(task, clips, ["synthetic"], lambda *_: None, warnings.append)
+    assert error.value.code == "RECORD_FAILED"
+    assert str(error.value) == "请先打开并登录 Steam，再开始录制。"
+    assert attempts == (["bulk"] if use_bulk else ["single"])
+    assert warnings == []
 
 
 def test_batch_cancellation_propagates_and_does_not_start_fallback(tmp_path, monkeypatch):

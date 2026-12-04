@@ -43,6 +43,11 @@ class CaptureIncomplete(RecordError):
         super().__init__("RECORD_FAILED", message)
 
 
+class SteamPrecheckFailed(RecordError):
+    def __init__(self, message: str) -> None:
+        super().__init__("RECORD_FAILED", message)
+
+
 @dataclass(frozen=True, slots=True)
 class CaptureTools:
     cs2: Path
@@ -131,16 +136,16 @@ def _capture_tools(task: RecordTask) -> CaptureTools:
     return CaptureTools(cs2, gameinfo, hlae, ffmpeg, ffprobe)
 
 
-def _ensure_cs2_closed() -> None:
+def _process_is_running(image_name: str, query_error: RecordError) -> bool:
     system_root = os.environ.get("SystemRoot")
     if not system_root:
-        raise RecordError("RECORD_FAILED", "无法检查 CS2 是否已退出。")
+        raise query_error
     try:
         running = subprocess.run(
             [
                 str(Path(system_root) / "System32" / "tasklist.exe"),
                 "/FI",
-                "IMAGENAME eq cs2.exe",
+                f"IMAGENAME eq {image_name}",
                 "/FO",
                 "CSV",
                 "/NH",
@@ -151,10 +156,19 @@ def _ensure_cs2_closed() -> None:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError):
-        raise RecordError("RECORD_FAILED", "无法检查 CS2 是否已退出。") from None
+        raise query_error from None
     rows = csv.reader(running.stdout.decode("ascii", errors="replace").splitlines())
-    if any(row and row[0].lower() == "cs2.exe" for row in rows):
+    return any(row and row[0].lower() == image_name for row in rows)
+
+
+def _ensure_cs2_closed() -> None:
+    if _process_is_running("cs2.exe", RecordError("RECORD_FAILED", "无法检查 CS2 是否已退出。")):
         raise RecordError("RECORD_FAILED", "请先退出正在运行的 CS2，再启动录制。")
+
+
+def _ensure_steam_running() -> None:
+    if not _process_is_running("steam.exe", SteamPrecheckFailed("无法检查 Steam 是否已启动。")):
+        raise SteamPrecheckFailed("请先打开并登录 Steam，再开始录制。")
 
 
 def _staging_root(work_dir: Path) -> Path:
@@ -502,6 +516,7 @@ def _record_attempt(
         crosshairs=crosshairs,
         death_tick=task.death_tick,
         xray=task.xray,
+        hide_all_ui=task.hide_all_ui,
     )
     with (
         WindowsJob(job_name) as job,
@@ -515,6 +530,7 @@ def _record_attempt(
     ):
         try:
             _ensure_cs2_closed()
+            _ensure_steam_running()
             notify("record", 0, "已校验 gameinfo.gi 备份，正在启动离线回放。")
             started = time.monotonic()
             storage = (capture, csgo) if method == "startmovie" else (capture,)

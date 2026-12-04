@@ -20,6 +20,7 @@ from .recording import (
     _capture_sequence,
     _capture_tools,
     _ensure_cs2_closed,
+    _ensure_steam_running,
     _publish_video,
     _recovery_dir,
     _run_encoder,
@@ -28,13 +29,13 @@ from .recording import (
     _verify_writable,
 )
 from .recording_commands import (
-    _CLEAN_HUD,
     _DEMO_VIEW_CONFIG,
     _POV_SCRIPT,
     CROSSHAIR_SOURCES,
     CaptureCrosshairs,
     CrosshairSource,
     _console_path,
+    _hud_commands,
     _validated_target,
     hlae_argv,
 )
@@ -58,7 +59,7 @@ def _write_batch_config(
 ) -> None:
     markers = profile.parent / "markers"
     options = {
-        "hud": _CLEAN_HUD,
+        "hud": _hud_commands(tasks[0].hide_all_ui),
         "markers": markers.as_posix(),
         "markerWriteFailure": (markers.parent / _MARKER_WRITE_FAILED).as_posix(),
         "clips": [
@@ -246,6 +247,7 @@ def record_multiple(
                 started = None
                 try:
                     _ensure_cs2_closed()
+                    _ensure_steam_running()
                     check_cancelled()
                     require_free_space(
                         private, raw_bytes(first.segment.duration_s, first.capture_size)
