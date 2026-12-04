@@ -274,6 +274,7 @@ def _module_batch(task: ModuleBatch) -> int:
         victim_before=3,
         victim_after=task.victim_after,
         victim_compilation=task.victim_compilation,
+        xray_by_highlight=task.xray_by_highlight,
     )
     _module_progress("parse", 1, 1, "高光准备完成。")
     check_cancelled()
@@ -298,6 +299,7 @@ def _module_batch(task: ModuleBatch) -> int:
         xray=task.xray,
         keep_raw=task.keep_raw,
         my_crosshair_code=task.my_crosshair_code,
+        hide_all_ui=task.hide_all_ui,
     )
     if task.operation == "preflight":
         volumes = report_recording_space(

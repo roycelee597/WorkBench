@@ -1,6 +1,6 @@
 import { WorkbenchError } from "@workbench/sdk";
 import { describe, expect, it, vi } from "vitest";
-import { cs2Api, displayError, normalizeCrosshairCode } from "./api";
+import { cs2Api, defaults, displayError, normalizeCrosshairCode, parseSettings } from "./api";
 
 const storage = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), remove: vi.fn() }));
 
@@ -77,5 +77,25 @@ describe("CS2 准星分享码", () => {
     expect(storage.set.mock.calls[0]?.[0]).toBe("my-crosshair-code");
     expect(storage.set.mock.calls[0]?.[1] === legacyShape).toBe(true);
     expect(storage.remove).toHaveBeenCalledExactlyOnceWith("my-crosshair-code");
+  });
+});
+
+describe("CS2 录制界面设置", () => {
+  it("仅布尔 true 启用去掉界面，旧存档和其他值维持默认画面", () => {
+    expect(parseSettings({ xray: true })).toMatchObject({ xray: true, hideAllUi: false });
+    expect(parseSettings({ hideAllUi: true }).hideAllUi).toBe(true);
+    expect(parseSettings({ hideAllUi: "true" }).hideAllUi).toBe(false);
+    expect(parseSettings({ hideAllUi: 1 }).hideAllUi).toBe(false);
+  });
+
+  it("把去掉界面保存到录制选项，并从同一个键读取", async () => {
+    storage.get.mockResolvedValueOnce({ hideAllUi: true });
+    expect((await cs2Api.loadSettings()).hideAllUi).toBe(true);
+    await cs2Api.saveSettings({ ...defaults, hideAllUi: true });
+    expect(storage.get).toHaveBeenLastCalledWith("recording-options");
+    expect(storage.set).toHaveBeenLastCalledWith(
+      "recording-options",
+      expect.objectContaining({ xray: false, hideAllUi: true }),
+    );
   });
 });

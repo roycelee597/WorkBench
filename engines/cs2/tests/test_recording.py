@@ -51,6 +51,7 @@ def test_record_task_paths_and_selected_segment_are_resolved(tmp_path):
     assert task.segment == Segment(1, 1000, 1064, 1)
     assert task.aspect == "16:9"
     assert task.xray is False
+    assert task.hide_all_ui is False
     assert task.keep_raw is False
     assert task.capture_size == (1920, 1080)
 
@@ -65,6 +66,7 @@ def test_record_task_paths_and_selected_segment_are_resolved(tmp_path):
         ({"aspect": "4:3"}, "INVALID_TASK"),
         ({"aspect": None}, "INVALID_TASK"),
         ({"xray": "true"}, "INVALID_TASK"),
+        ({"hide_all_ui": "true"}, "INVALID_TASK"),
         ({"keep_raw": "true"}, "INVALID_TASK"),
         ({"demo_path": "match.zip"}, "INVALID_TASK"),
     ],
@@ -121,7 +123,10 @@ def test_hlae_arguments_isolate_game_and_preserve_spaces(aspect, width):
     ],
 )
 @pytest.mark.parametrize("xray", [False, True])
-def test_generated_config_uses_exact_steamid_and_tick_bounds(tmp_path, method, start, stop, xray):
+@pytest.mark.parametrize("hide_all_ui", [False, True])
+def test_generated_config_uses_exact_steamid_and_tick_bounds(
+    tmp_path, method, start, stop, xray, hide_all_ui
+):
     profile = tmp_path / "profile"
     write_capture_config(
         profile,
@@ -134,6 +139,7 @@ def test_generated_config_uses_exact_steamid_and_tick_bounds(tmp_path, method, s
         native_prefix="wbp2_test",
         crosshairs=CaptureCrosshairs(),
         xray=xray,
+        hide_all_ui=hide_all_ui,
     )
     cfg = (profile / "cfg/workbench_p2.cfg").read_text(encoding="ascii")
     script = (profile / "cfg/workbench_p2.js").read_text(encoding="ascii")
@@ -148,66 +154,86 @@ def test_generated_config_uses_exact_steamid_and_tick_bounds(tmp_path, method, s
     assert settings["demoCrosshair"] is None and settings["personalCrosshair"] is None
     assert settings["xray"] == f"spec_show_xray {int(xray)}"
     assert "getSteamId() === wanted" in script and "spec_mode 1" in script
-    hud_commands = settings["hud"].split("; ")
-    assert "r_show_build_info 0" in hud_commands
-    assert "cl_drawhud 1" in hud_commands
-    assert "cl_draw_only_deathnotices 0" in hud_commands
-    assert "cl_drawhud_force_radar 1" in hud_commands
-    for panel in (
-        "HudDemoController",
-        "jsHudSpecplayer__Bg",
-        "HudSpecplayer__Avatar",
-    ):
-        assert f"mirv_panorama panelStyle panelId={panel} opacity=0" in hud_commands
-    for panel in (
-        "HudTeamCounter",
-        "HudWeaponSelection",
-        "HudReticle",
-        "HudInWorld",
-        "HudTopLeft",
-        "HudRadar",
-        "jsHudHealthArmorAmmoMore",
-        "HudDeathNotice",
-    ):
-        assert f"mirv_panorama panelStyle panelId={panel} opacity=0" not in hud_commands
-    assert script.index("mirv.exec(options.hud)") < script.index("mirv.exec(options.begin)")
-    assert script.index("applyCrosshair(options.demoCrosshair, options.personalCrosshair)") < (
-        script.index("mirv.exec(options.begin)")
+    _assert_hud_commands(settings["hud"], hide_all_ui)
+    begin = script.index("mirv.exec(options.begin)")
+    assert (
+        script.index("applyCrosshair(options.demoCrosshair, options.personalCrosshair)")
+        < script.index("if (!ready || !crosshair.done || !crosshair.source) return;")
+        < script.rindex("mirv.exec(options.hud)")
+        < script.rindex("mirv.exec(options.xray)")
+        < begin
     )
-    assert script.rindex("mirv.exec(options.xray)") < script.index("mirv.exec(options.begin)")
     if method == "hlae":
         assert "afxClassic" in settings["setup"] and "startMovieWav 1" in settings["setup"]
     else:
         assert settings["setup"] == "host_framerate 60"
 
 
+def _assert_hud_commands(hud, hide_all_ui):
+    commands = hud.split("; ")
+    assert "r_show_build_info 0" in commands
+    assert "cl_drawhud 1" in commands and "cl_drawhud 0" not in commands
+    assert "cl_draw_only_deathnotices 0" in commands
+    radar = -1 if hide_all_ui else 1
+    assert [command for command in commands if command.startswith("cl_drawhud_force_radar ")] == [
+        f"cl_drawhud_force_radar {radar}"
+    ]
+    if not hide_all_ui:
+        assert "cl_radar_square_when_spectating 0" in commands
+        assert "cl_radar_show_all_players_when_spectating 0" in commands
+    for panel in ("HudDemoController", "jsHudSpecplayer__Bg", "HudSpecplayer__Avatar"):
+        assert f"mirv_panorama panelStyle panelId={panel} opacity=0" in commands
+    for panel in (
+        "HudTeamCounter",
+        "HudWeaponSelection",
+        "HudTopLeft",
+        "HudRadar",
+        "jsHudHealthArmorAmmoMore",
+        "HudDeathNotice",
+        "Scoreboard",
+        "EndOfMatch",
+    ):
+        assert (f"mirv_panorama panelStyle panelId={panel} opacity=0" in commands) is hide_all_ui
+    assert ("mirv_panorama panelStyle panelClassName=CSGOHudHintText opacity=0" in commands) is (
+        hide_all_ui
+    )
+    for crosshair_panel in ("HudReticle", "HudInWorld"):
+        assert all(crosshair_panel not in command for command in commands)
+
+
 @pytest.mark.parametrize("xray", [False, True])
-def test_batch_config_keeps_radar_and_selects_crosshair_and_xray(tmp_path, xray):
-    task = replace(read_record_task(_task(tmp_path), tmp_path), xray=xray)
+@pytest.mark.parametrize("hide_all_ui", [False, True])
+def test_batch_config_applies_hud_crosshair_and_each_clip_xray(tmp_path, xray, hide_all_ui):
+    task = read_record_task({**_task(tmp_path), "hide_all_ui": hide_all_ui, "xray": xray}, tmp_path)
+    assert task.hide_all_ui is hide_all_ui
+    override = replace(task, xray=not xray)
     victim = replace(task, player_id="bot:9", death_tick=1020)
     profile = tmp_path / "profile"
 
     _write_batch_config(
         profile,
         Path("demo.dem"),
-        [task, victim],
-        [Path("one"), Path("two")],
-        [CaptureCrosshairs(), CaptureCrosshairs()],
+        [task, override, victim],
+        [Path("one"), Path("two"), Path("three")],
+        [CaptureCrosshairs()] * 3,
     )
 
     script = (profile / "cfg/workbench_p3.js").read_text(encoding="ascii")
     settings = json.loads(script.splitlines()[0].removeprefix("const options = ").rstrip(";"))
     assert [(clip["target"], clip["death"], clip["xray"]) for clip in settings["clips"]] == [
         (PLAYER, None, f"spec_show_xray {int(xray)}"),
+        (PLAYER, None, f"spec_show_xray {int(not xray)}"),
         ("bot:9", 1020, f"spec_show_xray {int(xray)}"),
     ]
-    assert "cl_drawhud_force_radar 1" in settings["hud"].split("; ")
-    assert "panelId=HudTopLeft opacity=0" not in settings["hud"]
+    _assert_hud_commands(settings["hud"], hide_all_ui)
     assert all(clip["demoCrosshair"] is None for clip in settings["clips"])
-    apply_crosshair = script.index("applyCrosshair(clip.demoCrosshair, clip.personalCrosshair)")
-    assert apply_crosshair < script.index('mirv.exec("mirv_streams record start")')
-    assert script.rindex("mirv.exec(clip.xray)") < script.index(
-        'mirv.exec("mirv_streams record start")'
+    begin = script.index('mirv.exec("mirv_streams record start")')
+    assert (
+        script.index("applyCrosshair(clip.demoCrosshair, clip.personalCrosshair)")
+        < script.index("if (!ready || !crosshair.done || !crosshair.source) return;")
+        < script.rindex("mirv.exec(options.hud)")
+        < script.rindex("mirv.exec(clip.xray)")
+        < begin
     )
 
 
@@ -473,6 +499,7 @@ def test_capture_cancel_terminates_job_before_restoring_config(tmp_path, monkeyp
     monkeypatch.setattr(recording, "GameInfoProtection", Protection)
     monkeypatch.setattr(recording, "write_capture_config", lambda *args, **kwargs: None)
     monkeypatch.setattr(recording, "_ensure_cs2_closed", lambda: None)
+    monkeypatch.setattr(recording, "_ensure_steam_running", lambda: None)
     monkeypatch.setattr(recording, "_wait_for_game", cancel)
     task = read_record_task(_task(tmp_path), tmp_path)
     tools = recording.CaptureTools(

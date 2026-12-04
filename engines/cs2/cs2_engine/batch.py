@@ -25,6 +25,7 @@ from .parser import recorded_crosshairs
 from .record_task import RecordError, RecordTask, validate_record_path
 from .recording import (
     RecordedClip,
+    SteamPrecheckFailed,
     _capture_tools,
     _demo_size,
     _publish_video,
@@ -263,6 +264,9 @@ def record_batch(
             segment=clip.segment,
             player_id=clip.target_id,
             death_tick=clip.death_tick,
+            xray=clip.xray
+            if clip.perspective == "player" and clip.xray is not None
+            else template.xray,
         )
         work.append((clip, task, path))
 
@@ -321,7 +325,7 @@ def record_batch(
                     raw_root=raw_root,
                 )
             except RecordError as error:
-                if error.code == "OUTPUT_WRITE_FAILED":
+                if isinstance(error, SteamPrecheckFailed) or error.code == "OUTPUT_WRITE_FAILED":
                     raise
                 warning(f"整批录制未完成。{error}将逐段重试。")
             if len(bulk) < len(work):
@@ -362,6 +366,8 @@ def record_batch(
                             retained = _retain_raw(output.raw_output, raw_root, path)
                             row["raw_output"] = str(retained)
             except (RecordError, OSError) as error:
+                if isinstance(error, SteamPrecheckFailed):
+                    raise
                 if isinstance(error, OSError):
                     error = RecordError("OUTPUT_WRITE_FAILED", "无法写入单段成品。")
                 if not _published_size(path):

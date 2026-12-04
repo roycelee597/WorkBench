@@ -97,6 +97,14 @@ export function RecordingOptions({
         <label className="cs2-check-row">
           <input
             type="checkbox"
+            checked={settings.hideAllUi}
+            onChange={(event) => onChange({ hideAllUi: event.currentTarget.checked })}
+          />
+          <span>去掉所有界面（只保留准星）</span>
+        </label>
+        <label className="cs2-check-row">
+          <input
+            type="checkbox"
             checked={settings.victimCompilation}
             onChange={(event) => onChange({ victimCompilation: event.currentTarget.checked })}
           />

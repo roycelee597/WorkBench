@@ -47,6 +47,7 @@ class RecordTask:
     xray: bool = False
     keep_raw: bool = False
     my_crosshair_code: str | None = field(default=None, repr=False)
+    hide_all_ui: bool = False
 
     @property
     def capture_size(self) -> tuple[int, int]:
@@ -125,6 +126,9 @@ def read_record_task(task: dict, base: Path) -> RecordTask:
     xray = task.get("xray", False)
     if type(xray) is not bool:
         raise RecordError("INVALID_TASK", "xray 必须是布尔值。")
+    hide_all_ui = task.get("hide_all_ui", False)
+    if type(hide_all_ui) is not bool:
+        raise RecordError("INVALID_TASK", "hide_all_ui 必须是布尔值。")
     keep_raw = task.get("keep_raw", False)
     if type(keep_raw) is not bool:
         raise RecordError("INVALID_TASK", "keep_raw 必须是布尔值。")
@@ -155,6 +159,7 @@ def read_record_task(task: dict, base: Path) -> RecordTask:
         xray=xray,
         keep_raw=keep_raw,
         my_crosshair_code=my_crosshair_code,
+        hide_all_ui=hide_all_ui,
     )
 
 

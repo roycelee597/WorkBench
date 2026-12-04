@@ -112,6 +112,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [highlights, setHighlights] = useState<Highlight[] | null>(null);
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [xrayOverrides, setXrayOverrides] = useState<Map<number, boolean>>(() => new Map());
   const [space, setSpace] = useState<{ key: string; value: SpaceCheck } | null>(null);
   const [action, setAction] = useState<Action | null>("setup");
   const [progress, setProgress] = useState<TaskState["progress"]>();
@@ -183,6 +184,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     setPlayerId("");
     setHighlights(null);
     setSelected(new Set());
+    setXrayOverrides(new Map());
     setFilter("");
     setSpace(null);
     try {
@@ -357,6 +359,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       setHighlights(null);
       setFilter("");
       setSelected(new Set());
+      setXrayOverrides(new Map());
       const input: Record<string, JsonValue> = { operation: "inspect" };
       if (target) input.playerId = target;
       const state = await start(input, [demo.handle], signal);
@@ -373,6 +376,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const visible = (highlights ?? []).filter(
     (highlight) => !filter || highlight.types.includes(filter),
   );
+  const highlightXray = (id: number) => xrayOverrides.get(id) ?? settings.xray;
   const counts = new Map<string, number>();
   for (const player of players ?? []) counts.set(player.name, (counts.get(player.name) ?? 0) + 1);
   const naming = demoNaming?.handle === paths.demo?.handle ? demoNaming : null;
@@ -399,9 +403,11 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       ...settings,
       victimAfter: validSeconds(settings.victimAfter) ? settings.victimAfter : defaults.victimAfter,
     });
+    const selectedIds = [...selected].sort((a, b) => a - b);
     const input = {
       playerId,
-      selectedIds: [...selected].sort((a, b) => a - b),
+      selectedIds,
+      xrayByHighlight: Object.fromEntries(selectedIds.map((id) => [String(id), highlightXray(id)])),
       platform: naming.platform,
       matchTime: naming.matchTime,
       ...configuration,
@@ -497,7 +503,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
           <div className="cs2-action-row">
             <p className="cs2-quiet">
               本模块包含完全信任的本地引擎。录制会以 <code>-insecure</code> 启动
-              CS2，期间请勿进入启用 VAC 的服务器。
+              CS2，期间请勿进入启用 VAC 的服务器。请先打开并登录 Steam，并退出正在运行的 CS2。
             </p>
             <Button size="sm" variant="outline" disabled={busy} onClick={detect}>
               重新探测
@@ -665,6 +671,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
                     <tr>
                       <th scope="col">选择</th>
                       <th scope="col">编号</th>
+                      <th scope="col">X 光</th>
                       <th scope="col">回合</th>
                       <th scope="col">类型与标签</th>
                       <th scope="col">时长</th>
@@ -683,6 +690,20 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
                           />
                         </td>
                         <td>{highlight.id}</td>
+                        <td>
+                          <input
+                            type="checkbox"
+                            aria-label={`显示高光 ${highlight.id} 的 X 光轮廓`}
+                            checked={highlightXray(highlight.id)}
+                            disabled={busy}
+                            onChange={(event) => {
+                              const checked = event.currentTarget.checked;
+                              setXrayOverrides((previous) =>
+                                new Map(previous).set(highlight.id, checked),
+                              );
+                            }}
+                          />
+                        </td>
                         <td>{highlight.round}</td>
                         <td>
                           {highlight.types.map(typeName).join(" · ")}

@@ -60,6 +60,8 @@ class ModuleBatch:
     keep_raw: bool
     naming: BatchNaming | None
     my_crosshair_code: str | None = field(default=None, repr=False)
+    hide_all_ui: bool = False
+    xray_by_highlight: dict[int, bool] = field(default_factory=dict)
 
 
 type ModuleTask = ModuleInspect | ModuleMetadata | ModuleTool | ModuleBatch
@@ -146,6 +148,17 @@ def _flag(fields: dict, key: str, default: bool = False) -> bool:
     return value
 
 
+def _highlight_xray(value: object, ids: list[int]) -> dict[int, bool]:
+    selected = {str(id_): id_ for id_ in ids}
+    if (
+        not isinstance(value, dict)
+        or not value.keys() <= selected.keys()
+        or any(type(enabled) is not bool for enabled in value.values())
+    ):
+        raise _invalid("逐段 X 光设置必须对应本次勾选的高光编号，且值必须是布尔值。")
+    return {selected[key]: enabled for key, enabled in value.items()}
+
+
 def _batch(
     operation: Literal["preflight", "record"],
     fields: dict,
@@ -189,6 +202,8 @@ def _batch(
         read_optional_crosshair_code(fields.get("myCrosshairCode"))
         if operation == "record"
         else None,
+        hide_all_ui=_flag(fields, "hideAllUi"),
+        xray_by_highlight=_highlight_xray(fields.get("xrayByHighlight", {}), ids),
     )
 
 
@@ -239,6 +254,8 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
                 "selectedIds",
                 "aspect",
                 "xray",
+                "hideAllUi",
+                "xrayByHighlight",
                 "victimCompilation",
                 "victimAfter",
                 "keepRaw",
@@ -270,6 +287,8 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
             "selected_ids",
             "aspect",
             "xray",
+            "hide_all_ui",
+            "xray_by_highlight",
             "victim_compilation",
             "victim_after",
             "keep_raw",
@@ -298,6 +317,8 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
             "selectedIds": task.get("selected_ids"),
             "aspect": task.get("aspect", "16:9"),
             "xray": task.get("xray", False),
+            "hideAllUi": task.get("hide_all_ui", False),
+            "xrayByHighlight": task.get("xray_by_highlight", {}),
             "victimCompilation": task.get("victim_compilation", False),
             "victimAfter": task.get("victim_after", 1.5),
             "keepRaw": task.get("keep_raw", False),

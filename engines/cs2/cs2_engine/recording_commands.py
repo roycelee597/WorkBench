@@ -16,7 +16,7 @@ CROSSHAIR_SOURCES: tuple[CrosshairSource, ...] = ("demo", "personal", "default")
 _DEMO_VIEW_CONFIG = "cl_demo_predict 0\ncl_obs_interp_enable 0\n"
 CAPTURE_READY_MARKER = "view-complete.xml"
 
-# 按面板隐藏回放控件和观战资料。小地图 HudRadar 位于 HudTopLeft 下，必须保留父面板。
+# 默认只隐藏回放控件和观战资料，保留 HudTopLeft 下的雷达。
 _HIDDEN_HUD_PANELS = (
     "HudDemoController",
     "jsHudSpecplayer__Bg",
@@ -31,7 +31,9 @@ _CLEAN_HUD = "; ".join(
     (
         "cl_drawhud 1",
         "cl_draw_only_deathnotices 0",
-        "cl_drawhud_force_radar 1",
+        "cl_drawhud_force_radar {radar}",
+        "cl_radar_square_when_spectating 0",
+        "cl_radar_show_all_players_when_spectating 0",
         "cl_spec_show_bindings 0",
         "cl_trueview_show_status 0",
         "r_show_build_info 0",
@@ -42,6 +44,33 @@ _CLEAN_HUD = "; ".join(
         "mirv_panorama panelStyle panelClassName=HudPerfStatsBasics opacity=0",
     )
 )
+_EXTRA_HIDDEN_HUD_PANELS = (
+    "HudTeamCounter",
+    "HudWeaponSelection",
+    "HudTopLeft",
+    "HudRadar",
+    "jsHudHealthArmorAmmoMore",
+    "HudDeathNotice",
+    "Scoreboard",
+    "EndOfMatch",
+)
+
+
+def _hud_commands(hide_all_ui: bool) -> str:
+    # 让游戏继续绘制准星，分别隐藏其余 HUD 面板。
+    common = _CLEAN_HUD.format(radar=-1 if hide_all_ui else 1)
+    if not hide_all_ui:
+        return common
+    return "; ".join(
+        (
+            common,
+            *(
+                f"mirv_panorama panelStyle panelId={name} opacity=0"
+                for name in _EXTRA_HIDDEN_HUD_PANELS
+            ),
+            "mirv_panorama panelStyle panelClassName=CSGOHudHintText opacity=0",
+        )
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +141,7 @@ def write_capture_config(
     crosshairs: CaptureCrosshairs,
     death_tick: int | None = None,
     xray: bool = False,
+    hide_all_ui: bool = False,
 ) -> None:
     target = _validated_target(player_id)
     if re.fullmatch(r"[a-z0-9_]+", native_prefix) is None:
@@ -133,7 +163,7 @@ def write_capture_config(
         "end": end_tick,
         "death": death_tick,
         "seek": max(0, start_tick - 128),
-        "hud": _CLEAN_HUD,
+        "hud": _hud_commands(hide_all_ui),
         "demoCrosshair": crosshairs.demo,
         "personalCrosshair": crosshairs.personal,
         "xray": f"spec_show_xray {int(xray)}",
