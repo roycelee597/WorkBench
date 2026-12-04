@@ -93,7 +93,15 @@ function pawn(offset) {
     return {
         isPlayerPawn: () => true,
         getHealth: () => selectedHealth,
-        getRenderEyeAngles: () => [4, invalidAngles ? NaN : demoTick % 360 + offset, 6],
+        getRenderEyeAngles() {
+            if (invalidAngles) return [4, NaN, 6];
+            if (scenario === "recoil-only") return [4, 5, 6];
+            if (scenario === "eye-wrap") return [4, demoTick % 2 ? -179.75 : 179.75, 6];
+            if (scenario === "frozen-view" || scenario === "camera-wrap") {
+                return [4, Math.max(0, demoTick - 320) * 2, 6];
+            }
+            return [4, (demoTick + offset) % 360, 6];
+        },
     };
 }
 const entities = new Map([
@@ -135,12 +143,19 @@ class AdvancedfxCampath {
 class AdvancedfxPath {
     isFile() { return scenario === "backward-seek"; }
 }
+// 复用视图对象，确保冻结帧保存的是当时的镜头数据副本。
+const gameView = {};
 function frame(tick) {
     demoTick = tick;
     callbacks.frame({ isBefore: false, curStage: 12 });
-    return callbacks.view({
-        gameView: { x: 10, y: 20, z: 30, rX: 0, rY: 0, rZ: 0, fov: 90 },
+    const [pitch, yaw, roll] = entities.get(observedHandle).getRenderEyeAngles();
+    Object.assign(gameView, {
+        x: 10 + tick, y: 20, z: 30, rX: pitch + 0.5, rY: yaw - 0.25, rZ: roll + 0.75, fov: 90,
     });
+    if (scenario === "recoil-only") gameView.rX = pitch + (tick % 2 ? 2 : -2);
+    if (scenario === "frozen-view" || scenario === "eye-wrap") gameView.rY = 5;
+    if (scenario === "camera-wrap") gameView.rY = tick % 2 ? -179.75 : 179.75;
+    return callbacks.view({ gameView });
 }
 """
 
@@ -195,8 +210,8 @@ frame(96);
 frame(192);
 frame(200);
 frame(201);
-const first = frame(320);
-const next = frame(321);
+const first = frame(320) === undefined;
+const next = frame(321) === undefined;
 if (scenario === "invalid-angles") invalidAngles = true;
 if (scenario === "switch-during-recording" || scenario === "victim" ||
     scenario === "player-died") observedHandle = 109;
@@ -227,25 +242,23 @@ console.log(JSON.stringify({ trace, markers, first, next, later }));
     if scenario == "wrong-target":
         assert sequence == commands
         assert data["markers"] == []
-        assert "first" not in data
+        assert data["first"] and data["next"]
         return
 
     start = "startmovie wbp2_fixture" if method == "startmovie" else "mirv_streams record start"
     assert sequence[len(commands) : len(commands) + 2] == ["mirv_script_spec_lock 0", start]
-    # 只替换镜头旋转，位置和视野继续由原生第一人称控制。
-    assert data["first"] == {"rX": 4, "rY": 330 if victim else 320, "rZ": 6}
-    assert data["next"]["rY"] == (331 if victim else 321)
+    assert data["first"] and data["next"]
     if scenario in {"victim", "player-died"}:
         assert data["later"] == {
-            "x": 10,
+            "x": 331,
             "y": 20,
             "z": 30,
-            "rX": 4,
-            "rY": 331 if victim else 321,
-            "rZ": 6,
+            "rX": 4.5,
+            "rY": 330.75 if victim else 320.75,
+            "rZ": 6.75,
             "fov": 90,
         }
-    elif not accepted:
+    else:
         assert "later" not in data
 
     marker = (
@@ -254,6 +267,56 @@ console.log(JSON.stringify({ trace, markers, first, next, later }));
         else f"{CAPTURE_READY_MARKER}.default"
     )
     assert data["markers"] == ([marker] if accepted or method == "batch" else [])
+
+
+@pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
+@pytest.mark.parametrize(
+    ("method", "scenario", "frozen"),
+    [
+        ("hlae", "frozen-view", True),
+        ("startmovie", "frozen-view", True),
+        ("batch", "frozen-view", True),
+        ("hlae", "camera-wrap", True),
+        ("hlae", "eye-wrap", False),
+        ("batch", "recoil-only", False),
+    ],
+)
+def test_capture_rejects_a_frozen_camera_only_after_eight_views(tmp_path, method, scenario, frozen):
+    _, script = _generate(tmp_path, method)
+    data = _run_camera_script(
+        script.read_text(encoding="ascii"),
+        scenario,
+        """
+const stopped = () => trace.includes("mirv_streams record end") ||
+    trace.includes("endmovie; host_framerate 0");
+frame(96);
+frame(192);
+frame(200);
+frame(201);
+const views = [];
+for (let tick = 320; tick < 327; tick++) views.push(frame(tick));
+const stoppedWithSevenViews = stopped();
+views.push(frame(327), frame(328));
+const stoppedAfterEightViews = stopped();
+views.push(frame(384));
+now = 2000;
+views.push(frame(385));
+console.log(JSON.stringify({
+    stoppedWithSevenViews, stoppedAfterEightViews, markers,
+    keptNativeView: views.every(view => view === undefined),
+}));
+""",
+    )
+    if method == "batch":
+        markers = ["0.skip" if frozen else "0.ready-default"]
+    else:
+        markers = [] if frozen else [f"{CAPTURE_READY_MARKER}.default"]
+    assert data == {
+        "stoppedWithSevenViews": False,
+        "stoppedAfterEightViews": frozen,
+        "markers": markers,
+        "keptNativeView": True,
+    }
 
 
 @pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
@@ -283,14 +346,14 @@ frame(292);
 const onLanding = trace.includes("mirv_script_spec_lock 9; spec_mode 1");
 frame(300);
 frame(301);
-const victim = frame(420);
+const victim = frame(420) === undefined;
 console.log(JSON.stringify({ beforeLanding, onLanding, victim, crosshairApplications }));
 """,
     )
     assert data == {
         "beforeLanding": "demo_gototick 292",
         "onLanding": True,
-        "victim": {"rX": 4, "rY": 70, "rZ": 6},
+        "victim": True,
         "crosshairApplications": 2,
     }
 
