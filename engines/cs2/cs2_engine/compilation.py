@@ -1,14 +1,15 @@
 import json
 import subprocess
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .module_control import check_cancelled
 from .record_task import OUTPUT_SIZE, RecordError
-from .recording import _encoding_exit_code, _publish_video
+from .recording import CaptureTools, RecordedClip, _encoding_exit_code, _publish_video
 from .windows_job import WindowsJob
 
 _FPS = 60
@@ -292,3 +293,41 @@ def compile_videos(
     except ValueError:
         raise RecordError("FFMPEG_FAILED", "无法启动编码进程或写入合集成品。") from None
     return info
+
+
+def join_recorded_takes(
+    tools: CaptureTools,
+    takes: Sequence[RecordedClip],
+    output: Path,
+    *,
+    work_dir: Path,
+    elapsed_s: float,
+    raw_directory: Path,
+) -> RecordedClip:
+    """复用合集接缝，把所有已校验的小段发布为原高光的一份成品。"""
+    check_cancelled()
+    retained = [(index, take.raw_output) for index, take in enumerate(takes, 1) if take.raw_output]
+    if retained:
+        raw_directory.mkdir()
+        for index, folder in retained:
+            folder.replace(raw_directory / f"part-{index:02d}")
+    info = compile_videos(
+        tools.ffmpeg, tools.ffprobe, [take.output for take in takes], output, work_dir=work_dir
+    )
+    first = takes[0]
+    sources = {take.crosshair_source for take in takes}
+    return replace(
+        first,
+        output=output,
+        method="startmovie" if any(take.method == "startmovie" for take in takes) else "hlae",
+        duration_s=info.duration_s,
+        capture_elapsed_s=elapsed_s,
+        size_bytes=output.stat().st_size,
+        fallback_reason=next(
+            (take.fallback_reason for take in takes if take.fallback_reason), None
+        ),
+        tail_padding_frames=sum(take.tail_padding_frames for take in takes),
+        raw_output=raw_directory if retained else None,
+        probe=asdict(info),
+        crosshair_source=first.crosshair_source if len(sources) == 1 else None,
+    )

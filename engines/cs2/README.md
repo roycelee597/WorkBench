@@ -34,7 +34,7 @@ P1 读取本地 `.dem`，列出可选玩家，并为指定玩家计算高光和�
 | 判定       | 配置与默认值                                                                                                                                                                                                                                     |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 多杀       | `multikill_min_kills` 为 3，`ace_min_kills` 为 5                                                                                                                                                                                                 |
-| 残局       | `clutch_min_enemies` 为 2，`clutch_include_losses` 为 `false`，`clutch_max_s` 为 30。超时保留残局期间的击杀窗口                                                                                                                                  |
+| 残局       | `clutch_min_enemies` 为 2，`clutch_include_losses` 为 `false`。残局整段连续保留。`clutch_max_s` 默认 30，保留以兼容旧配置，剪辑时不再按它拆分                                                                                                    |
 | 短时间连杀 | `quick_kills_min_kills` 为 2，`quick_kills_window_s` 为 3                                                                                                                                                                                        |
 | 特殊击杀   | `special_conditions` 为 `wallbang`、`airborne`、`blind`、`through_smoke`，分别对应穿墙、空中击杀、致盲和穿烟。`special_min_penetrations` 为 1，`knife_as_special`、`zeus_as_special` 均为 `true`                                                 |
 | 武器类型   | `knife_weapons` 和 `knife_weapon_prefixes` 匹配刀，`zeus_weapons` 默认为 `taser`，`noscope_weapons` 默认为 `awp`、`ssg08`，`onetap_weapons` 默认为 `ak47`、`deagle`。单发爆头要求 `onetap_window_s`（默认 1 秒）内有且只有一次对应武器的开火事件 |
@@ -49,7 +49,7 @@ P1 读取本地 `.dem`，列出可选玩家，并为指定玩家计算高光和�
 
 任务、demo、玩家和输出目录出错时分别返回 `INVALID_TASK`、`DEMO_PARSE_FAILED`、`PLAYER_NOT_FOUND`、`OUTPUT_WRITE_FAILED`。录制还会返回 `CS2_NOT_FOUND`、`HLAE_NOT_FOUND`、`RECORD_FAILED`、`FFMPEG_FAILED`、`GAMEINFO_FAILED` 或 `PERMISSION_DENIED`。终端中断返回 `CANCELLED`。其他异常返回 `INTERNAL_ERROR`，异常堆栈只写到标准错误。失败的最后一行是 `error`，退出状态为非零。
 
-工作目录内的 `parsed.json` 保存归一化事件，`highlights.json` 对应 `result.inspect`。每段预览带从 1 开始的编号 `id`、回合号 `round`、类别 `types`、标签 `tags`、`start_tick`、`end_tick`、`duration_s` 和 `victim_povs`。同一 demo、玩家和判定规则会生成相同编号。受害者窗口包含 `steamid64`（机器人或无法识别时为 `null`）、`death_tick`、起止 tick 和时长。
+工作目录内的 `parsed.json` 保存归一化事件，`highlights.json` 对应 `result.inspect`。每段预览带从 1 开始的编号 `id`、回合号 `round`、类别 `types`、标签 `tags`、`start_tick`、`end_tick`、`duration_s` 和 `victim_povs`。跳过空档的多杀另带 `parts`，记录每个要录制的小段的起止 tick。原高光起止 tick 仍用于关联受害者窗口，`duration_s` 为小段时长之和。同一 demo、玩家和判定规则会生成相同编号。受害者窗口包含 `steamid64`（机器人或无法识别时为 `null`）、`death_tick`、起止 tick 和时长。
 
 ## 在 Windows 上批量录制 P3
 
@@ -66,10 +66,11 @@ uv run --project engines/cs2 --locked cs2-engine record-batch `
 
 `list-highlights` 和 `record-batch` 使用默认高光类型和判定规则。编号只与使用默认类型和规则的 `inspect` 结果一致。列表会显示编号、回合、类型、标签及片段时长。可把 `--select '1,3,5'` 换成 `--all`。编号错误时会列出可选编号。
 
-- 受害者片段默认从死亡前 3 秒录到死亡后 1.5 秒，可用 `--victim-before` 和 `--victim-after` 修改。死亡前时长须大于 0 秒，死亡后时长可设为 0 秒。窗口按实际回合和 demo 的边界截断。同一次击杀若落在多个选中高光里，只录一次受害者片段。
+- 受害者片段默认从死亡前 3 秒录到死亡后 1 秒，可用 `--victim-before` 和 `--victim-after` 修改。死亡前时长须大于 0 秒，死亡后时长可设为 0 秒。窗口按实际回合和 demo 的边界截断。同一次击杀若落在多个选中高光里，只录一次受害者片段。
 - 默认以 `--aspect 16:9` 录制，也可指定 `--aspect 4:3-stretched`。玩家与受害者均沿用 P2 的 HUD 和准星设置。受害者死亡后如游戏自动切换观战对象，录制保留受害者最后的视角。
 - X 光轮廓默认关闭。`--xray` 开启透视轮廓，`--no-xray` 关闭。玩家和受害者视角都使用同一个开关。[CS2 1.42.0.1 的 spec_show_xray 定义](https://github.com/SteamTracking/GameTracking-CS2/blob/1049512/DumpSource2/convars.txt#L10755-L10756)
-- 默认在一次 HLAE 会话中逐段录制。每段录完后暂停 CS2，完成 FFmpeg 编码和 ffprobe 校验，发布 MP4 并清理原始文件后再开始下一段。未通过录制校验的片段逐段重试。`--recording-method startmovie` 使用逐段启动的原生录制方式。
+- 默认在一次 HLAE 会话中逐段录制。每次跳转落地并确认镜头和准星后，开录前执行一次 `stopsound`，停掉跳转带来的声音。每段录完后暂停 CS2，完成 FFmpeg 编码和 ffprobe 校验，保存该段 MP4 并清理原始文件后再开始下一段。未通过录制校验的片段逐段重试。`--recording-method startmovie` 使用逐段启动的原生录制方式。
+- 多杀相邻击杀间隔超过 10 秒时，前一小段保留击杀后 1.5 秒，下一小段从击杀前 3 秒开始。进入残局后连续保留到原高光结尾。每个小段独立录制，全部校验通过后才用合集的淡入淡出方式拼回同一个高光文件。小段沿用该高光的 X 光设置。受害者单段和合集照常录制，空间预检按实际的小段时长计算。
 - 批量成品写入 `<输出目录>/<平台>_<时间>/`，例如 `官匹_2026-12-01_2130`。同名路径已存在则依次加 `_2`、`_3`。单段保存在 `player-clips` 和 `victim-clips` 中。合集为 `高光合集.mp4` 和 `受害者合集.mp4`，每个接缝约有 0.3 秒的音画淡出淡入。
 - 自动从录像头、游戏规则和文件名推测平台。时间优先读取同名 `.dem.info` 的 `matchtime`，其后使用录像的文件修改时间，两者都以本地时间显示到分钟。桌面可直接修改预填值。批量任务 JSON 可以同时提供 `platform` 和 `match_time`，例如 `"platform": "官匹"`、`"match_time": "2026-12-01_2130"`。
 - `record-batch` 标准输出为 JSON Lines。`batch-results.json` 保存已完成成品的 ffprobe 校验、耗时和失败原因。受害者片段的 `tail_padding_frames` 记录用末帧补齐的帧数，实际补帧时会输出日志。有可用合集时，`done` 也包含失败明细。任何一个完整合集都未生成时返回 `BATCH_FAILED`。
@@ -87,7 +88,7 @@ uv run --project engines/cs2 --locked cs2-engine record-batch `
 | HLAE 原始 TGA/WAV、暂存 demo、编码和淡化临时文件 | `--work-dir` 下本次运行的专用目录。临时文件在运行结束时清理，保留的原始文件路径记录在 `raw_output`。                                                   |
 | `USRLOCALCSGO` 隔离配置                          | `--work-dir` 下的临时 `profile`，录制完成、失败或取消后清理。                                                                                          |
 
-开启 `--keep-raw` 时，批量录制和逐段重试的原始文件统一放在 `batch-raw-*/<片段名>/`，片段目录名与成品 MP4 的文件名去掉扩展名后一致。独立的单段任务使用 `raw-*`。
+开启 `--keep-raw` 时，批量录制和逐段重试的原始文件统一放在 `batch-raw-*/<片段名>/`，片段目录名与成品 MP4 的文件名去掉扩展名后一致。独立的单段任务使用 `raw-*`。已拼接的多杀高光在原始文件目录下按 `part-01` 等编号存放各小段。
 
 实测 HLAE 2.193.2 在 1920×1080、60 fps 下，366 张 24 位 TGA 与一条 WAV 合计 2,277,894,632 字节。将文件长度相加，再除以 366 ÷ 60 秒，得到 **373.43 MB/s**。预算按 32 位 TGA、帧数容差和安全余量计算。开始前按卷分别预估单段成品、合集和临时数据，MP4 成品按 **8 MB/s** 预留（实测约 2.5 MB/s）。默认只为最长一段预留原始录制空间，开启 `--keep-raw` 时为所有选中片段预留。空间不足会在启动 CS2 前退出并列出对应卷的所需、可用和缺少空间。
 

@@ -15,6 +15,7 @@ from .gameinfo import GameInfoError, run_gameinfo_watchdog
 from .models import Demo
 from .module_control import check_cancelled, module_cancellation
 from .module_tasks import (
+    DEFAULT_VICTIM_AFTER_S,
     ModuleBatch,
     ModuleMetadata,
     ModuleTask,
@@ -230,9 +231,13 @@ def run_recording(task: RecordTask) -> None:
         "gameinfo_restored": True,
         "fallback_reason": clip.fallback_reason,
     }
-    write_result(
-        task.work_dir / "segments.json", {"segments": [{**asdict(task.segment), **result}]}
-    )
+    segment_record = {
+        "index": task.segment.index,
+        "start_tick": task.segment.start_tick,
+        "end_tick": task.segment.end_tick,
+        **result,
+    }
+    write_result(task.work_dir / "segments.json", {"segments": [segment_record]})
     emit("done", segments=1, **result)
 
 
@@ -302,14 +307,16 @@ def _module_batch(task: ModuleBatch) -> int:
         hide_all_ui=task.hide_all_ui,
     )
     if task.operation == "preflight":
+        segments = [clip.segment for clip in clips if recordable_clip(clip)]
         volumes = report_recording_space(
             recording_space_requirements(
                 template.output_dir,
                 template.work_dir,
-                (clip.segment.duration_s for clip in clips if recordable_clip(clip)),
+                (part.duration_s for segment in segments for part in segment.takes),
                 capture_size=template.capture_size,
                 demo_bytes=_demo_size(template.demo_path),
                 keep_raw=template.keep_raw,
+                split_duration_s=sum(segment.duration_s for segment in segments if segment.parts),
             )
         )
         emit(
@@ -467,7 +474,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     batch.add_argument("--aspect", choices=("16:9", "4:3-stretched"), default="16:9")
     batch.add_argument("--recording-method", choices=("auto", "hlae", "startmovie"), default="auto")
     batch.add_argument("--victim-before", type=float, default=3, help="死亡前的秒数，默认 3")
-    batch.add_argument("--victim-after", type=float, default=1.5, help="死亡后的秒数，默认 1.5")
+    batch.add_argument(
+        "--victim-after",
+        type=float,
+        default=DEFAULT_VICTIM_AFTER_S,
+        help="死亡后的秒数，默认 %(default)s",
+    )
     recover = commands.add_parser("recover-gameinfo", help="从本机记录恢复 CS2 的 gameinfo.gi。")
     recover.add_argument("--cs2-path", required=True, type=Path, help="CS2 安装目录或 cs2.exe")
     recover.add_argument(

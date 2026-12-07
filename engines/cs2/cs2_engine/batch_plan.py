@@ -4,7 +4,7 @@ from math import ceil, isfinite
 from typing import Literal
 
 from .models import Demo
-from .record_task import RecordError, Segment
+from .record_task import RecordError, Segment, segment_from_preview
 from .scoring import _clip_end, _enemy_kills, _tick_distance
 
 
@@ -128,7 +128,9 @@ def plan_batch(
         player_clips.append(
             BatchClip(
                 "player",
-                Segment(number, start, end, (end - start) / rate),
+                segment_from_preview(number, highlight, rate)
+                if "parts" in highlight
+                else Segment(number, start, end, (end - start) / rate),
                 round_number,
                 kind,
                 player_id,

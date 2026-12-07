@@ -445,6 +445,7 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         phase = "record";
         mirv.exec(options.hud);
         mirv.exec(clip.xray);
+        mirv.exec("stopsound");
         mirv.exec("mirv_streams record start");
     }
     if (phase === "record" && (tick >= clip.end || observer.lostView())) {

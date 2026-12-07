@@ -81,6 +81,24 @@ describe("CS2 准星分享码", () => {
 });
 
 describe("CS2 录制界面设置", () => {
+  it("死亡后时长默认 1 秒并保留有效的旧存档设置", async () => {
+    expect(defaults.victimAfter).toBe("1");
+    expect(parseSettings(null).victimAfter).toBe("1");
+    expect(parseSettings({}).victimAfter).toBe("1");
+    expect(parseSettings({ victimAfter: -1 }).victimAfter).toBe("1");
+    expect(parseSettings({ victimAfter: "1.5" }).victimAfter).toBe("1");
+    expect(parseSettings({ victimAfter: 0 }).victimAfter).toBe("0");
+
+    storage.get.mockResolvedValueOnce({ victimAfter: 1.5 });
+    const saved = await cs2Api.loadSettings();
+    expect(saved.victimAfter).toBe("1.5");
+    await cs2Api.saveSettings(saved);
+    expect(storage.set).toHaveBeenLastCalledWith(
+      "recording-options",
+      expect.objectContaining({ victimAfter: 1.5 }),
+    );
+  });
+
   it("仅布尔 true 启用去掉界面，旧存档和其他值维持默认画面", () => {
     expect(parseSettings({ xray: true })).toMatchObject({ xray: true, hideAllUi: false });
     expect(parseSettings({ hideAllUi: true }).hideAllUi).toBe(true);

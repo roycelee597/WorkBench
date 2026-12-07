@@ -147,8 +147,8 @@ def test_invalid_victim_timing_is_rejected(before, after):
 @pytest.mark.parametrize(
     "flags, xray, windows",
     [
-        ([], False, (128, 416)),
-        (["--xray"], True, (128, 416)),
+        ([], False, (128, 384)),
+        (["--xray"], True, (128, 384)),
         (["--no-xray", "--victim-before", "2", "--victim-after", "0.5"], False, (192, 352)),
     ],
 )

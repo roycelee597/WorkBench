@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 
 from cs2_engine import __main__ as cli
-from cs2_engine import recording
+from cs2_engine import compilation, recording
 from cs2_engine.batch_capture import _write_batch_config
+from cs2_engine.compilation import VideoInfo
 from cs2_engine.native_capture import native_outputs
 from cs2_engine.record_task import RecordError, Segment, read_record_task
 from cs2_engine.recording_commands import CaptureCrosshairs, hlae_argv, write_capture_config
@@ -54,6 +55,111 @@ def test_record_task_paths_and_selected_segment_are_resolved(tmp_path):
     assert task.hide_all_ui is False
     assert task.keep_raw is False
     assert task.capture_size == (1920, 1080)
+
+
+def _split_task(directory: Path) -> dict:
+    task = _task(directory)
+    (directory / task["highlights_path"]).write_text(
+        json.dumps(
+            {
+                "players": [{"steamid64": PLAYER}],
+                "highlights": [
+                    {
+                        "start_tick": 1000,
+                        "end_tick": 2328,
+                        "duration_s": 3.75,
+                        "parts": [
+                            {"start_tick": 1000, "end_tick": 1128},
+                            {"start_tick": 2216, "end_tick": 2328},
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return task
+
+
+@pytest.mark.parametrize("invalid", ["overlap", "duration", "bounds", "missing-part"])
+def test_record_task_rejects_invalid_split_highlight(tmp_path, invalid):
+    task = _split_task(tmp_path)
+    preview_path = tmp_path / task["highlights_path"]
+    preview = json.loads(preview_path.read_text(encoding="utf-8"))
+    (highlight,) = preview["highlights"]
+    if invalid == "overlap":
+        highlight["parts"][1]["start_tick"] = 1100
+    elif invalid == "duration":
+        highlight["duration_s"] = 20.75
+    elif invalid == "bounds":
+        highlight["parts"][0]["start_tick"] = 998
+    else:
+        highlight["parts"].pop()
+    preview_path.write_text(json.dumps(preview), encoding="utf-8")
+    with pytest.raises(RecordError, match="起止 tick 或时长无效"):
+        read_record_task(task, tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="单段录制是 Windows 功能")
+@pytest.mark.parametrize("fail_second", [False, True])
+def test_single_split_highlight_publishes_one_file_only_after_all_takes(
+    tmp_path, monkeypatch, fail_second
+):
+    task = read_record_task(
+        {**_split_task(tmp_path), "work_dir": "work", "xray": True, "keep_raw": True}, tmp_path
+    )
+    parts = (Segment(1, 1000, 1128, 2), Segment(1, 2216, 2328, 1.75))
+    assert task.segment == Segment(1, 1000, 2328, 3.75, parts)
+    task.demo_path.write_bytes(b"PBDEMS2\0synthetic")
+    tools = recording.CaptureTools(
+        task.cs2_path,
+        tmp_path / "gameinfo.gi",
+        task.hlae_path,
+        task.ffmpeg_path,
+        task.ffmpeg_path.with_name("ffprobe.exe"),
+    )
+    attempted = []
+    joins = []
+
+    def budget(_output, _work, durations, **options):
+        assert tuple(durations) == (2, 1.75)
+        assert options["split_duration_s"] == 3.75
+
+    def record_take(item, *_args, **_kwargs):
+        assert item.xray and item.work_dir == item.output_dir
+        attempted.append(item.segment)
+        if fail_second and len(attempted) == 2:
+            raise recording.CaptureIncomplete("无法确认片段的第一人称视角。")
+        output = item.output_dir / f"take-{len(attempted)}.mp4"
+        output.write_bytes(b"synthetic")
+        raw = output.with_suffix("")
+        raw.mkdir()
+        return recording.RecordedClip(output, "hlae", item.segment.duration_s, 1, 9, raw_output=raw)
+
+    def join(_ffmpeg, _ffprobe, inputs, output, *, work_dir):
+        assert work_dir == task.work_dir
+        assert [item.name for item in inputs] == ["take-1.mp4", "take-2.mp4"]
+        assert all(item.read_bytes() == b"synthetic" for item in inputs)
+        assert not list(output.parent.iterdir())
+        joins.append(output)
+        output.write_bytes(b"joined")
+        return VideoInfo(3.75, 3.75, 3.75, 1920, 1080, 60, "1:1", "h264", "aac", 225)
+
+    monkeypatch.setattr(recording, "_capture_tools", lambda _task: tools)
+    monkeypatch.setattr(recording, "check_recording_space", budget)
+    monkeypatch.setattr(recording, "_record_take", record_take)
+    monkeypatch.setattr(compilation, "compile_videos", join)
+    if fail_second:
+        with pytest.raises(recording.CaptureIncomplete):
+            recording.record_segment(task, ["synthetic"], lambda *_: None, lambda _: None)
+        assert not joins and not list(task.output_dir.iterdir())
+    else:
+        clip = recording.record_segment(task, ["synthetic"], lambda *_: None, lambda _: None)
+        assert [clip.output] == joins == list(task.output_dir.iterdir())
+        assert clip.duration_s == 3.75 and clip.probe["frame_count"] == 225
+        assert sorted(item.name for item in clip.raw_output.iterdir()) == ["part-01", "part-02"]
+    assert attempted == list(parts)
+    assert not list(task.work_dir.glob(".takes-*"))
 
 
 @pytest.mark.parametrize(
