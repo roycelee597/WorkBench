@@ -151,13 +151,19 @@ def _archive_directory(value: object, cancel_file: Path | None) -> Path:
     if not isinstance(value, str) or "\0" in value or cancel_file is None:
         raise _invalid("缺少宿主授权的解压缓存。")
     directory = Path(value)
-    root = cancel_file.parent.parent / "demo-imports"
-    if directory.parent != root or not _RUN_CONTROL_DIR.fullmatch(directory.name):
+    if (
+        not directory.is_absolute()
+        or ".." in directory.parts
+        or not _RUN_CONTROL_DIR.fullmatch(directory.name)
+    ):
         raise _invalid("解压缓存路径无效。")
+    cache = cancel_file.parent.parent
     try:
-        if all(_ordinary(path, S_ISDIR) for path in (root.parent, root, directory)):
-            if directory.resolve() == directory:
-                return directory
+        if all(_ordinary(path, S_ISDIR) for path in (cache, directory.parent, directory)):
+            # RunControl 可能收到 Windows 短路径，解压目录一定由宿主规范化。
+            expected = cache.resolve(strict=True) / "demo-imports" / directory.name
+            if directory.resolve(strict=True) == expected:
+                return expected
     except OSError:
         pass
     raise _invalid("无法使用模块的解压缓存。")

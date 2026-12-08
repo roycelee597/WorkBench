@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -50,7 +51,7 @@ def request(
 def main() -> None:
     # PyInstaller 会在宿主的临时目录下再展开多层依赖，缩短合成路径以免超出 Windows 路径限制。
     with TemporaryDirectory(prefix="cs2-") as temporary:
-        directory = Path(temporary)
+        directory = Path(temporary).resolve(strict=True)
         # 复刻正式版宿主的工作目录和临时目录，所有文件都留在合成目录中。
         module = directory / "com.royce.workbench" / "modules" / "com.royce.workbench.cs2"
         data = module / "data"
@@ -98,7 +99,8 @@ def main() -> None:
         archive = directory / "g123-fixture.zip"
         imported = module / "cache" / "demo-imports" / uuid4().hex
         imported.mkdir(parents=True)
-        contents = b"PBDEMS2\0" + os.urandom(32)
+        # 打包检查只用传输头，避免把随机字节当作原生解析器的消息长度。
+        contents = b"PBDEMS2\0" + bytes(8)
         with ZipFile(archive, "w", ZIP_DEFLATED) as fixture:
             fixture.writestr("nested/fixture.dem", contents)
         status, events = request(data, env, cancel_file, {"operation": "archive_list"}, [archive])
@@ -120,7 +122,16 @@ def main() -> None:
             or metadata.get("platform") != "5E"
             or metadata.get("timeSource") != "archive"
         ):
-            raise SystemExit("打包引擎未在正式安装布局的合成缓存中解压 Demo")
+            last = events[-1]
+            code = last.get("code")
+            reason = (
+                code
+                if isinstance(code, str) and re.fullmatch(r"[A-Z_0-9]+", code)
+                else ("METADATA_MISMATCH" if status == 0 else "ENGINE_EXITED")
+            )
+            raise SystemExit(
+                f"打包引擎未在正式安装布局的合成缓存中解压 Demo（{reason}，退出码 {status}）"
+            )
         extracted = imported / "demo.dem"
         status, events = request(
             data,

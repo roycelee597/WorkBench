@@ -200,6 +200,24 @@ def test_archive_import_reuses_native_metadata_and_demo_workflow(
     assert observed == [imported]
 
 
+def test_archive_directory_uses_canonical_cache_when_cancel_path_has_alias(
+    monkeypatch, production_layout, tmp_path
+):
+    cache = production_layout.scratch.parent
+    imported = cache / "demo-imports" / ("b" * 32)
+    imported.mkdir(parents=True)
+    alias = tmp_path / "cache-alias"
+    scratch = alias / production_layout.scratch.name
+    scratch.mkdir(parents=True)
+    resolve = Path.resolve
+
+    def resolve_cache(path, *, strict=False):
+        return resolve(cache if path == alias else path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve_cache)
+    assert module_tasks._archive_directory(str(imported), scratch / "cancel") == imported
+
+
 @pytest.mark.parametrize("misuse", ["missing-scope", "wrong-scope", "another-file", "output"])
 def test_imported_demo_cache_does_not_authorize_arbitrary_paths(
     monkeypatch, capsys, synthetic, production_layout, misuse
