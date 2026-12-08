@@ -4,6 +4,7 @@ import math
 import os
 import re
 import struct
+from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +36,19 @@ class ModuleInspect:
 @dataclass(frozen=True, slots=True)
 class ModuleMetadata:
     demo_path: Path
+    imported: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleArchiveList:
+    path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleArchiveExtract:
+    path: Path
+    entry_id: int
+    directory: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +79,14 @@ class ModuleBatch:
     xray_by_highlight: dict[int, bool] = field(default_factory=dict)
 
 
-type ModuleTask = ModuleInspect | ModuleMetadata | ModuleTool | ModuleBatch
+type ModuleTask = (
+    ModuleInspect
+    | ModuleMetadata
+    | ModuleArchiveList
+    | ModuleArchiveExtract
+    | ModuleTool
+    | ModuleBatch
+)
 
 
 def _invalid(message: str) -> RecordError:
@@ -119,9 +140,54 @@ def _cancel_marker(value: object) -> Path:
     return path
 
 
-def _paths(value: object, size: int) -> tuple[Path, ...]:
+def _ordinary(path: Path, kind: Callable[[int], bool]) -> bool:
+    state = path.lstat()
+    return kind(state.st_mode) and not (
+        getattr(state, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _archive_directory(value: object, cancel_file: Path | None) -> Path:
+    if not isinstance(value, str) or "\0" in value or cancel_file is None:
+        raise _invalid("缺少宿主授权的解压缓存。")
+    directory = Path(value)
+    if (
+        not directory.is_absolute()
+        or ".." in directory.parts
+        or not _RUN_CONTROL_DIR.fullmatch(directory.name)
+    ):
+        raise _invalid("解压缓存路径无效。")
+    cache = cancel_file.parent.parent
+    try:
+        if all(_ordinary(path, S_ISDIR) for path in (cache, directory.parent, directory)):
+            # RunControl 可能收到 Windows 短路径，解压目录一定由宿主规范化。
+            expected = cache.resolve(strict=True) / "demo-imports" / directory.name
+            if directory.resolve(strict=True) == expected:
+                return expected
+    except OSError:
+        pass
+    raise _invalid("无法使用模块的解压缓存。")
+
+
+def _cached_demo(value: object, directory: Path) -> Path:
+    expected = directory / "demo.dem"
+    if isinstance(value, str) and "\0" not in value and Path(value) == expected:
+        try:
+            if _ordinary(expected, S_ISREG) and expected.resolve() == expected:
+                return expected
+        except OSError:
+            pass
+    raise _invalid("已解压的 Demo 无法读取，请重新拖入。")
+
+
+def _paths(value: object, size: int, *, archive_directory: Path | None = None) -> tuple[Path, ...]:
     if not isinstance(value, list) or len(value) != size:
         raise _invalid("CS2 任务缺少正确的路径授权。")
+    if archive_directory is not None:
+        return (
+            _cached_demo(value[0], archive_directory),
+            *(_absolute_path(path, "授权路径") for path in value[1:]),
+        )
     return tuple(_absolute_path(path, "授权路径") for path in value)
 
 
@@ -217,17 +283,35 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
         payload = json.loads(line)
     except (OSError, ValueError):
         raise _invalid("无法读取 CS2 任务输入。") from None
-    envelope = _object(payload, {"input", "paths", "execPaths", "cancelFile"})
+    envelope = _object(payload, {"input", "paths", "execPaths", "cancelFile", "archiveDirectory"})
     cancel = envelope.get("cancelFile")
     cancel_file = _cancel_marker(cancel) if cancel is not None else None
     fields = envelope.get("input")
     if not isinstance(fields, dict):
         raise _invalid("缺少 CS2 任务参数。")
     operation = fields.get("operation")
+    directory = None
+    if "archiveDirectory" in envelope:
+        if operation not in ("archive_extract", "inspect", "demo_metadata", "preflight", "record"):
+            raise _invalid("该任务不使用解压缓存。")
+        directory = _archive_directory(envelope["archiveDirectory"], cancel_file)
     paths, executables = envelope.get("paths", []), envelope.get("execPaths", [])
+    if operation == "archive_list":
+        _object(fields, {"operation"})
+        (archive,) = _paths(paths, 1)
+        _paths(executables, 0)
+        return ModuleArchiveList(archive), cancel_file
+    if operation == "archive_extract":
+        _object(fields, {"operation", "entryId"})
+        entry = fields.get("entryId")
+        if directory is None or type(entry) is not int or entry < 0:
+            raise _invalid("缺少有效的压缩包内 Demo 选择。")
+        (archive,) = _paths(paths, 1)
+        _paths(executables, 0)
+        return ModuleArchiveExtract(archive, entry, directory), cancel_file
     if operation == "inspect":
         _object(fields, {"operation", "playerId"})
-        (demo,) = _paths(paths, 1)
+        (demo,) = _paths(paths, 1, archive_directory=directory)
         _paths(executables, 0)
         player = fields.get("playerId")
         return ModuleInspect(
@@ -235,9 +319,9 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
         ), cancel_file
     if operation == "demo_metadata":
         _object(fields, {"operation"})
-        (demo,) = _paths(paths, 1)
+        (demo,) = _paths(paths, 1, archive_directory=directory)
         _paths(executables, 0)
-        return ModuleMetadata(_demo(demo)), cancel_file
+        return ModuleMetadata(_demo(demo), imported=directory is not None), cancel_file
     if operation == "validate_tool":
         _object(fields, {"operation", "tool"})
         tool = fields.get("tool")
@@ -266,7 +350,13 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
             | ({"myCrosshairCode"} if operation == "record" else set()),
         )
         naming = BatchNaming.from_fields(fields.get("platform"), fields.get("matchTime"))
-        task = _batch(operation, fields, _paths(paths, 3), _paths(executables, 3), naming)
+        task = _batch(
+            operation,
+            fields,
+            _paths(paths, 3, archive_directory=directory),
+            _paths(executables, 3),
+            naming,
+        )
         return task, cancel_file
     raise _invalid("未知的 CS2 任务类型。")
 

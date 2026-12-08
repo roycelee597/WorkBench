@@ -321,6 +321,15 @@ export function moduleMethods(moduleId: string, ui: ModuleSurface) {
       },
       "dialog.open",
     ),
+    "dialog.closeCs2Demo": method(
+      z.strictObject({ handle: z.uuidv4() }),
+      "cs2-path",
+      ({ handle }) => {
+        requireCs2();
+        return write("dialog.open", () => hostCall("module_close_cs2_demo", { handle }));
+      },
+      "dialog.open",
+    ),
     "engine.start": method(
       engineStart,
       moduleId === cs2ModuleId ? "engine" : "interaction",

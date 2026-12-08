@@ -145,9 +145,11 @@ export function RecordingOptions({
               <small className="cs2-quiet">
                 {naming.timeSource === "match"
                   ? "比赛时间，可修改"
-                  : naming.timeSource === "file"
-                    ? "文件时间，可修改"
-                    : "手动填写"}
+                  : naming.timeSource === "archive"
+                    ? "压缩包时间，可修改"
+                    : naming.timeSource === "file"
+                      ? "文件时间，可修改"
+                      : "手动填写"}
               </small>
             </label>
           </>

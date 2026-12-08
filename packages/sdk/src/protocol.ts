@@ -186,6 +186,7 @@ export interface WorkbenchMethods {
   "ui.setTitle": Rpc<{ title: string }, null>;
   "ui.setBadge": Rpc<{ count: number }, null>;
   "dialog.open": Rpc<ModuleDialogOptions, ModulePathHandle | null>;
+  "dialog.closeCs2Demo": Rpc<{ handle: string }, null>;
   "engine.start": Rpc<EngineStartInput, EngineTask>;
   "engine.progress": Rpc<EngineTask, EngineProgress>;
   "engine.cancel": Rpc<EngineTask, null>;

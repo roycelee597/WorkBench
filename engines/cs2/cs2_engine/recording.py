@@ -24,7 +24,7 @@ from .gameinfo import (
 )
 from .module_control import check_cancelled, copy_file
 from .native_capture import native_outputs
-from .parser import recorded_crosshairs
+from .parser import has_cs2_demo_header, recorded_crosshairs
 from .record_task import OUTPUT_SIZE, CaptureAspect, RecordError, RecordTask, validate_record_path
 from .recording_commands import (
     CAPTURE_READY_MARKER,
@@ -212,7 +212,7 @@ def _publish_video(source: Path, target: Path) -> None:
 def _stage_demo(source: Path, directory: Path, required: int) -> Path:
     try:
         with source.open("rb") as demo:
-            if demo.read(8) != b"PBDEMS2\x00":
+            if not has_cs2_demo_header(demo):
                 raise RecordError("DEMO_PARSE_FAILED", "所选文件不是有效的 CS2 demo。")
         _check_space(directory, source.stat().st_size + required)
         staged = directory / "workbench_demo.dem"

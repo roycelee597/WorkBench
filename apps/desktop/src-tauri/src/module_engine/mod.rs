@@ -1,4 +1,5 @@
 mod cs2;
+mod cs2_archive;
 mod cs2_drop;
 #[cfg(windows)]
 mod windows_job;
@@ -108,14 +109,21 @@ struct ModuleTasks {
 }
 
 impl ModuleTasks {
-    fn accept_cs2_demo(
-        &mut self,
-        path: &Path,
-        data: &Path,
-        exiting: bool,
-    ) -> Result<Value, EngineError> {
+    fn clear_paths(&mut self) {
+        self.paths.clear();
+        self.cs2_paths = cs2::Authorizations::default();
+    }
+
+    fn require_demo_change(&self, exiting: bool) -> Result<(), EngineError> {
         if exiting || self.stopping.is_some() {
             return Err(EngineError::new("ENGINE_BUSY", "应用或模块正在关闭"));
+        }
+        if self
+            .tasks
+            .iter()
+            .any(|task| task.cs2_extract && active(task))
+        {
+            return Err(EngineError::new("ENGINE_BUSY", "正在解压，请稍候或先取消"));
         }
         if self
             .tasks
@@ -127,6 +135,16 @@ impl ModuleTasks {
                 "CS2 正在录制，请等录制结束后再拖入 demo",
             ));
         }
+        Ok(())
+    }
+
+    fn accept_cs2_demo(
+        &mut self,
+        path: &Path,
+        data: &Path,
+        exiting: bool,
+    ) -> Result<Value, EngineError> {
+        self.require_demo_change(exiting)?;
         let picked = cs2::pick_demo(path, data)?;
         cs2::save(data, &mut self.cs2_paths, cs2::Role::Demo, picked)
     }
@@ -145,6 +163,7 @@ struct Task {
     job: Arc<windows_job::Job>,
     control: Option<Arc<RunControl>>,
     cs2_output: Option<PathBuf>,
+    cs2_extract: bool,
     updating: bool,
 }
 
@@ -183,6 +202,27 @@ enum State {
 }
 
 impl TaskStatus {
+    #[cfg(windows)]
+    fn finish_archive(
+        &mut self,
+        import: cs2_archive::Import,
+        auth: Option<&mut cs2::Authorizations>,
+    ) {
+        if self.state != State::Succeeded {
+            self.result = None;
+            return;
+        }
+        let finished = auth
+            .zip(self.result.as_mut())
+            .ok_or_else(|| EngineError::new("ENGINE_PROTOCOL", "无法确认已解压的录像。"))
+            .and_then(|(auth, result)| auth.finish_import(import, result));
+        if let Err(error) = finished {
+            self.result = None;
+            self.error = Some(error);
+            self.state = State::Failed;
+        }
+    }
+
     fn snapshot(&self) -> Value {
         let state = match self.state {
             State::Running => "running",
@@ -341,6 +381,9 @@ pub(crate) async fn module_dialog_open(
                     if tasks.stopping.is_some() || state.exiting.load(Ordering::SeqCst) {
                         return Err(EngineError::new("ENGINE_BUSY", "应用或模块正在关闭"));
                     }
+                    if option.role == cs2::Role::Demo {
+                        tasks.require_demo_change(state.exiting.load(Ordering::SeqCst))?;
+                    }
                     cs2::save(&module.data_dir, &mut tasks.cs2_paths, option.role, picked).map(Some)
                 })())
             })
@@ -435,6 +478,34 @@ pub(crate) fn module_accept_cs2_drop(
         .map_err(access_error)?
 }
 
+#[tauri::command]
+pub(crate) fn module_close_cs2_demo(
+    window: WebviewWindow,
+    id: String,
+    handle: String,
+) -> Result<(), EngineError> {
+    only_main(&window)?;
+    let app = window.app_handle();
+    app.state::<ModuleState>()
+        .with_active(&id, "dialog.open", |module| {
+            Ok((|| -> Result<(), EngineError> {
+                cs2::require(&id, &module.grants, false)?;
+                let state = app.state::<EngineState>();
+                let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
+                if let Some(tasks) = all.get_mut(&id) {
+                    // 正在使用录像的引擎仍持有缓存租约，直到读写结束。
+                    tasks.cs2_paths.close_demo(&handle);
+                }
+                Ok(())
+            })())
+        })
+        .map_err(access_error)?
+}
+
+pub(crate) fn clean_stale_cs2_imports(cache: &Path) {
+    cs2_archive::clean_stale(cache);
+}
+
 pub(crate) fn read_event(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<bool> {
     read_bounded_event(reader, line, MAX_LINE)
 }
@@ -525,6 +596,12 @@ fn redact_output(value: &mut Value, secret: &str) {
 }
 
 #[cfg(windows)]
+struct Cs2Capture {
+    import: Option<cs2_archive::Import>,
+    demo: Option<Arc<cs2_archive::Directory>>,
+}
+
+#[cfg(windows)]
 fn capture(
     app: AppHandle,
     process: std::os::windows::io::OwnedHandle,
@@ -536,8 +613,9 @@ fn capture(
     job: Arc<windows_job::Job>,
     finance: Option<FinanceRun>,
     control: Option<Arc<RunControl>>,
-    is_cs2: bool,
+    cs2: Option<Cs2Capture>,
 ) {
+    let is_cs2 = cs2.is_some();
     let finance = finance.as_ref();
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -602,6 +680,13 @@ fn capture(
         if let Some(stderr) = stderr {
             let _ = stderr.join();
         }
+        // 发放解压结果的授权时，沿用「模块 → 任务」加锁顺序。
+        let engine_state = app.state::<EngineState>();
+        let mut all = cs2
+            .as_ref()
+            .is_some_and(|capture| capture.import.is_some())
+            .then(|| engine_state.modules.lock().ok())
+            .flatten();
         if let Ok(mut status) = shared.state.lock() {
             let cancelled = status.cancel_requested
                 || control
@@ -651,6 +736,19 @@ fn capture(
             } else {
                 State::Succeeded
             };
+            if let Some(Cs2Capture { import, demo }) = cs2 {
+                if let Some(import) = import {
+                    let auth = all
+                        .as_mut()
+                        .and_then(|all| all.get_mut(CS2_ID))
+                        .filter(|tasks| {
+                            tasks.stopping.is_none() && !engine_state.exiting.load(Ordering::SeqCst)
+                        })
+                        .map(|tasks| &mut tasks.cs2_paths);
+                    status.finish_archive(import, auth);
+                }
+                drop(demo);
+            }
             let label = if status.state == State::Cancelled {
                 "已取消引擎任务"
             } else {
@@ -697,8 +795,7 @@ pub fn stop_module(app: &AppHandle, id: &str) -> Result<(), String> {
             return Ok(());
         };
         let marker = *tasks.stopping.get_or_insert_with(Uuid::new_v4);
-        tasks.paths.clear();
-        tasks.cs2_paths = cs2::Authorizations::default();
+        tasks.clear_paths();
         for task in &tasks.tasks {
             let mut status = task.status.state.lock().map_err(|_| "引擎任务状态不可用")?;
             // 停止文件无法写入时仍有已经启动的 Job 强制结束计时器。
@@ -726,11 +823,14 @@ pub fn stop_module(app: &AppHandle, id: &str) -> Result<(), String> {
 
 pub(crate) fn defer_exit(app: &AppHandle, code: i32) -> bool {
     let engines = app.state::<EngineState>();
-    let Ok(all) = engines.modules.lock() else {
+    let Ok(mut all) = engines.modules.lock() else {
         return false;
     };
     let already_exiting = engines.exiting.swap(true, Ordering::SeqCst);
     if !all.values().any(|module| module.tasks.iter().any(active)) {
+        if let Some(cs2) = all.get_mut(CS2_ID) {
+            cs2.clear_paths();
+        }
         return false;
     }
     if !already_exiting {
@@ -802,9 +902,12 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                     return Err(EngineError::new("PERMISSION_DENIED", "金融指标权限已撤销"));
                 }
                 if is_cs2 {
-                    let tool_operation = params.input["operation"]
-                        .as_str()
-                        .is_some_and(|op| !matches!(op, "inspect" | "demo_metadata"));
+                    let tool_operation = params.input["operation"].as_str().is_some_and(|op| {
+                        !matches!(
+                            op,
+                            "inspect" | "demo_metadata" | "archive_list" | "archive_extract"
+                        )
+                    });
                     cs2::require(id, &module.grants, tool_operation)?;
                 }
                 if !params.exec_paths.is_empty()
@@ -882,6 +985,25 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                         .map(|request| FinanceRun::prepare(app, request))
                         .transpose()?;
                     module.ensure_runtime_dirs()?;
+                    let cs2_extract = is_cs2 && params.input["operation"] == "archive_extract";
+                    let capture_cs2 = if is_cs2 {
+                        let import = if cs2_extract {
+                            Some(
+                                tasks
+                                    .cs2_paths
+                                    .begin_import(&params.paths[0], &module.cache_dir)?,
+                            )
+                        } else {
+                            None
+                        };
+                        let demo = params
+                            .paths
+                            .first()
+                            .and_then(|handle| tasks.cs2_paths.imported_directory(handle));
+                        Some(Cs2Capture { import, demo })
+                    } else {
+                        None
+                    };
                     let cs2_output = if is_cs2 && params.input["operation"] == "record" {
                         paths.get(1).cloned()
                     } else {
@@ -900,6 +1022,15 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                             "input": params.input, "paths": paths, "execPaths": exec_paths,
                         })
                     });
+                    if let Some(capture) = &capture_cs2
+                        && let Some(directory) = capture
+                            .import
+                            .as_ref()
+                            .map(|import| &import.directory)
+                            .or(capture.demo.as_ref())
+                    {
+                        payload["archiveDirectory"] = json!(directory.path());
+                    }
                     let mut environment = run
                         .as_ref()
                         .map(|run| run.environment().to_vec())
@@ -965,7 +1096,7 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                                 worker_job,
                                 run,
                                 worker_control,
-                                is_cs2,
+                                capture_cs2,
                             )
                         })
                         .map_err(|_| "无法创建引擎监控线程")?;
@@ -985,6 +1116,7 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                         job,
                         control,
                         cs2_output,
+                        cs2_extract,
                         updating,
                     };
                     tasks.tasks.push_back(task.clone());
@@ -1119,6 +1251,36 @@ pub async fn module_engine_call(
 mod tests {
     use super::*;
 
+    #[test]
+    fn module_stop_and_exit_release_path_authorizations_without_deleting_a_leased_demo() {
+        let fixture = tempfile::tempdir().unwrap();
+        let module = fixture.path().join("module");
+        let cache = module.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let data = module.join("data");
+        let archive = fixture.path().join("fixture.zip");
+        std::fs::write(&archive, b"synthetic").unwrap();
+        let mut tasks = ModuleTasks::default();
+        let selection = tasks.accept_cs2_demo(&archive, &data, false).unwrap();
+        let import = tasks
+            .cs2_paths
+            .begin_import(selection["handle"].as_str().unwrap(), &cache)
+            .unwrap();
+        let path = import.directory.path().join("demo.dem");
+        std::fs::write(&path, b"PBDEMS2\0synthetic").unwrap();
+        let mut result = json!({"archiveExtract": {"name": "fixture.dem"}});
+        tasks.cs2_paths.finish_import(import, &mut result).unwrap();
+        let handle = result["archiveExtract"]["demo"]["handle"].as_str().unwrap();
+        let active_capture = tasks.cs2_paths.imported_directory(handle).unwrap();
+
+        tasks.clear_paths();
+        assert!(tasks.cs2_paths.imported_directory(handle).is_none());
+        assert!(path.is_file());
+        drop(active_capture);
+        assert!(!path.exists());
+        assert!(archive.is_file());
+    }
+
     #[cfg(windows)]
     #[test]
     fn demo_drop_allows_background_tasks_but_blocks_recording_and_shutdown() {
@@ -1134,6 +1296,7 @@ mod tests {
             job: Arc::new(windows_job::Job::empty_for_test()),
             control: None,
             cs2_output: None,
+            cs2_extract: false,
             updating: false,
         };
         let mut tasks = ModuleTasks::default();
@@ -1143,6 +1306,11 @@ mod tests {
         assert_eq!(selection["name"], "fixture.dem");
         assert!(Uuid::parse_str(selection["handle"].as_str().unwrap()).is_ok());
 
+        tasks.tasks[0].cs2_extract = true;
+        let error = tasks.accept_cs2_demo(&demo, &data, false).unwrap_err();
+        assert_eq!(error.code, "ENGINE_BUSY");
+        assert_eq!(error.message, "正在解压，请稍候或先取消");
+        tasks.tasks[0].cs2_extract = false;
         tasks.tasks[0].cs2_output = Some(fixture.path().join("output"));
         assert_eq!(
             tasks.accept_cs2_demo(&demo, &data, false).unwrap_err().code,

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cs2_engine.demo_metadata import guess_platform, read_demo_metadata
+from cs2_engine.demo_metadata import guess_platform, read_demo_metadata, read_imported_demo_metadata
 
 
 @pytest.mark.parametrize(
@@ -48,6 +48,21 @@ def test_same_stem_sidecar_takes_priority_and_skips_other_fields(demo):
     match_time = int(datetime(2026, 11, 28, 18, 15).timestamp())
     sidecar.write_bytes(b"\x08\x04\x1a\x02xy\x10" + _varint(match_time) + b"\x2d\x00\x00\x00\x00")
     assert read_demo_metadata(demo) == {
+        "platform": "5E",
+        "matchTime": "2026-11-28_1815",
+        "timeSource": "match",
+    }
+
+
+def test_imported_demo_prefers_info_to_archive_time_and_uses_name_hints(demo):
+    assert read_imported_demo_metadata(demo, "fixture.dem", "g123-fixture.zip") == {
+        "platform": "5E",
+        "matchTime": "2026-12-01_2130",
+        "timeSource": "archive",
+    }
+    match_time = int(datetime(2026, 11, 28, 18, 15).timestamp())
+    demo.with_suffix(".dem.info").write_bytes(b"\x10" + _varint(match_time))
+    assert read_imported_demo_metadata(demo, "g234-fixture.dem", "fixture.zip") == {
         "platform": "5E",
         "matchTime": "2026-11-28_1815",
         "timeSource": "match",
