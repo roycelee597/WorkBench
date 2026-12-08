@@ -262,6 +262,16 @@ def _module_batch_result(result: dict) -> None:
     emit("result", batch={**result, "summary": summary})
 
 
+def _round_end_ticks(demo: Demo) -> tuple[int, ...]:
+    # 缺少回合结束事件时，解析器用片段末尾补齐边界，不把这个边界算作结束事件。
+    return tuple(
+        round_.end_tick
+        for round_ in demo.rounds
+        if round_.winner_team is not None
+        or (round_.clip_end_tick is not None and round_.end_tick < round_.clip_end_tick)
+    )
+
+
 def _module_batch(task: ModuleBatch) -> int:
     from .batch import record_batch, recordable_clip
 
@@ -337,6 +347,7 @@ def _module_batch(task: ModuleBatch) -> int:
         victim_compilation=task.victim_compilation,
         on_cancel=_module_batch_result,
         naming=task.naming,
+        round_end_ticks=_round_end_ticks(demo),
     )
     _module_batch_result(result)
     if error := result.get("error"):
@@ -410,7 +421,14 @@ def run_batch_command(args: argparse.Namespace) -> int:
     def report(stage: str, current: int, total: int, message: str) -> None:
         emit("progress", stage=stage, current=current, total=total, message=message)
 
-    results = record_batch(template, clips, _worker_command(), report, _warning)
+    results = record_batch(
+        template,
+        clips,
+        _worker_command(),
+        report,
+        _warning,
+        round_end_ticks=_round_end_ticks(demo),
+    )
     summary = results.pop("summary", str(Path(results["output_dir"]) / BATCH_SUMMARY))
     if error := results.get("error"):
         emit("error", **error, summary=summary)

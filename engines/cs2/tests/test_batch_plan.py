@@ -28,6 +28,19 @@ def _kill(tick: int, victim_id: str | None) -> Kill:
     return Kill(tick, "target", victim_id, 2, 3, "deagle")
 
 
+def test_rewind_diagnostic_uses_round_ends_and_skips_an_incomplete_round():
+    demo = Demo(
+        64,
+        (),
+        (
+            Round(1, 0, 300, 2, clip_end_tick=300),
+            Round(2, 320, 500, None, clip_end_tick=510),
+            Round(3, 520, 700, None, clip_end_tick=700),
+        ),
+    )
+    assert cli._round_end_ticks(demo) == (300, 500)
+
+
 def test_numbering_list_and_selection_match_existing_clip_positions():
     original = [
         _highlight(2, 100, 164, "multikill"),
@@ -166,11 +179,12 @@ def test_batch_cli_victim_defaults_xray_and_work_directory(
     monkeypatch.setattr(cli, "score_demo", lambda *_args, **_kwargs: [_highlight(1, 250, 350)])
     work = tmp_path / ("work" if explicit_work else ".cs2-work")
 
-    def record_batch(template, clips, *_args):
+    def record_batch(template, clips, *_args, round_end_ticks):
         assert template.xray is xray
         assert template.work_dir == work
         assert template.output_dir == tmp_path
         assert template.keep_raw is keep_raw
+        assert tuple(round_end_ticks) == (500,)
         player_clip, victim_clip = clips
         assert player_clip.perspective == "player"
         assert victim_clip.perspective == "victim"

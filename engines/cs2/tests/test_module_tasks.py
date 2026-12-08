@@ -349,7 +349,16 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
     synthetic_token = "CS" + "A" * 44
 
     def record_batch(
-        template, clips, _worker, _progress, _warning, *, victim_compilation, on_cancel, naming
+        template,
+        clips,
+        _worker,
+        _progress,
+        _warning,
+        *,
+        victim_compilation,
+        on_cancel,
+        naming,
+        round_end_ticks,
     ):
         assert template.xray and template.hide_all_ui and template.keep_raw
         assert template.aspect == "4:3-stretched"
@@ -359,6 +368,7 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
         assert synthetic_token not in repr(template)
         assert victim_compilation is victims and callable(on_cancel)
         assert naming.folder == "完美_2026-12-01_2130"
+        assert tuple(round_end_ticks) == (600,)
         assert [clip.perspective for clip in clips] == (
             ["player", "victim"] if victims else ["player"]
         )
@@ -425,7 +435,8 @@ def test_native_cancel_emits_saved_summary_before_terminal_error(
     marker = production_layout.marker
 
     def record_multiple(items, *_args, completed, **_kwargs):
-        _, output = items[0]
+        ((item, output),) = items
+        assert item.death_tick is None
         output.write_bytes(b"verified synthetic video")
         completed[0] = RecordedClip(output, "hlae", 1, 2, 24)
         marker.touch()

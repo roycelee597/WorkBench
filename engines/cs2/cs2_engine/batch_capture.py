@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -56,12 +57,15 @@ def _write_batch_config(
     tasks: Sequence[RecordTask],
     captures: Sequence[Path],
     crosshairs: Sequence[CaptureCrosshairs],
+    *,
+    round_end_ticks: Sequence[int] = (),
 ) -> None:
     markers = profile.parent / "markers"
     options = {
         "hud": _hud_commands(tasks[0].hide_all_ui),
         "markers": markers.as_posix(),
         "markerWriteFailure": (markers.parent / _MARKER_WRITE_FAILED).as_posix(),
+        "roundEndTicks": sorted(set(round_end_ticks)),
         "clips": [
             {
                 "target": _validated_target(task.player_id),
@@ -95,6 +99,27 @@ def _write_batch_config(
         f"playdemo {_console_path(demo)}\n",
         encoding="ascii",
     )
+
+
+def _report_backward_seek(
+    markers: Path,
+    index: int,
+    previous_id: int,
+    next_id: int,
+    warning: Callable[[str], None],
+) -> None:
+    for path in markers.glob(f"{index}.rewind.*"):
+        match = re.fullmatch(rf"{index}\.rewind\.([0-9]+)\.([0-9]+)\.([0-9]+)", path.name)
+        if match is None:
+            continue
+        source, target, round_end = map(int, match.groups())
+        if target < round_end <= source:
+            warning(
+                f"本轮第 {index} 段（高光 {previous_id}）到第 {index + 1} 段（高光 {next_id}）"
+                f"从 tick {source} 回跳到 tick {target}，"
+                f"跨过已播放的回合结束 tick {round_end}。"
+            )
+            return
 
 
 def _verify_capture_path(capture: Path) -> None:
@@ -215,6 +240,7 @@ def record_multiple(
     crosshairs: Sequence[CaptureCrosshairs],
     completed: dict[int, RecordedClip],
     raw_root: Path,
+    round_end_ticks: Sequence[int] = (),
 ) -> dict[int, RecordedClip]:
     """一次离线游戏会话，逐段录制、编码并发布。"""
     if not items:
@@ -236,7 +262,14 @@ def record_multiple(
             profile = private / "profile"
             markers = private / "markers"
             captures = [private / f"take-{index:04d}" for index in range(len(items))]
-            _write_batch_config(profile, staged, [task for task, _ in items], captures, crosshairs)
+            _write_batch_config(
+                profile,
+                staged,
+                [task for task, _ in items],
+                captures,
+                crosshairs,
+                round_end_ticks=round_end_ticks,
+            )
             job_name = new_recording_job_name()
             with (
                 WindowsJob(job_name) as job,
@@ -278,6 +311,17 @@ def record_multiple(
                                 raise
                             warning(f"批量回放未完整退出。{error}")
                             break
+                        finally:
+                            if index and round_end_ticks:
+                                # 只转发诊断信息，不更改本段的成功、失败或取消状态。
+                                with suppress(OSError):
+                                    _report_backward_seek(
+                                        markers,
+                                        index,
+                                        items[index - 1][0].segment.index,
+                                        task.segment.index,
+                                        warning,
+                                    )
                         if crosshair_source is not None:
                             _verify_capture_path(capture)
                             try:
@@ -330,6 +374,7 @@ def record_multiple(
 
 
 # 每次跳转保留两秒预滚。停录后进入暂停，等引擎编码、验证和处理原始文件。
+# 快进跨过的 tick 不计为连续回放。落地后的正常推进会重新开始统计。
 _BATCH_SCRIPT = """
 let position = -1;
 let clip = null;
@@ -342,6 +387,8 @@ let observer;
 let pendingMarker = "";
 let acknowledgement;
 let crosshair;
+let playbackTick;
+const playedRoundEnds = new Set();
 // The separate, empty campath is a marker writer only and never controls the camera.
 const markerWriter = new AdvancedfxCampath();
 
@@ -352,6 +399,15 @@ function marker(suffix) {
 function restoreView(event) {
     if (phase !== "armed" && phase !== "record") return;
     return observer.view(clip.death, phase === "record", event);
+}
+
+function observePlayback(tick) {
+    if (playbackTick !== undefined && tick > playbackTick) {
+        for (const roundEnd of options.roundEndTicks) {
+            if (playbackTick < roundEnd && roundEnd <= tick) playedRoundEnds.add(roundEnd);
+        }
+    }
+    playbackTick = tick;
 }
 
 function startNext(tick) {
@@ -369,7 +425,19 @@ function startNext(tick) {
     phase = "seek";
     deadline = Date.now() + 25000;
     mirv.exec("mirv_script_spec_lock 0; demo_resume");
-    if (seekFrom !== undefined || tick + 1 < seek) mirv.exec(`demo_gototick ${seek}`);
+    if (seekFrom !== undefined || tick + 1 < seek) {
+        if (seekFrom !== undefined) {
+            let roundEnd;
+            for (const end of options.roundEndTicks) {
+                if (seek < end && end <= tick && playedRoundEnds.has(end)) roundEnd = end;
+            }
+            if (roundEnd !== undefined) {
+                markerWriter.save(marker(`rewind.${tick}.${seek}.${roundEnd}`));
+            }
+        }
+        playbackTick = undefined;
+        mirv.exec(`demo_gototick ${seek}`);
+    }
 }
 
 function finishClip(recording, valid = recording) {
@@ -383,6 +451,8 @@ function finishClip(recording, valid = recording) {
 mirv.events.cViewRenderSetupView.on("workbench-p3", restoreView);
 mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
     if (event.isBefore || phase === "done") return;
+    const tick = mirv.getDemoTick();
+    if (typeof tick === "number" && tick >= 0 && phase !== "seek") observePlayback(tick);
     if (phase === "flush") {
         if (Date.now() >= deadline) {
             if (!markerWriter.save(marker(pendingMarker))) {
@@ -399,7 +469,7 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
     if (phase === "encode") {
         if (Date.now() < deadline) return;
         deadline = Date.now() + 100;
-        if (acknowledgement.isFile()) startNext(mirv.getDemoTick());
+        if (acknowledgement.isFile()) startNext(tick);
         return;
     }
     if (!mirv.isPlayingDemo()) {
@@ -407,7 +477,6 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         if (phase === "seek" && Date.now() >= deadline) finishClip(false);
         return;
     }
-    const tick = mirv.getDemoTick();
     if (typeof tick !== "number" || tick < 0) return;
     if (phase === "load") {
         if (tick < Math.min(96, Math.max(0, options.clips[0].start - 2))) return;
@@ -421,6 +490,7 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         if (Date.now() >= deadline) { finishClip(false); return; }
         if (tick < seek || (seekFrom !== undefined && tick >= seekFrom)) return;
         seekFrom = undefined;
+        observePlayback(tick);
         if (tick >= clip.start) { finishClip(false); return; }
         const index = targetIndex(clip.target);
         if (!index) return;

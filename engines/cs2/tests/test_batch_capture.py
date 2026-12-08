@@ -78,9 +78,9 @@ def session(tmp_path, monkeypatch):
 
     write_original_config = batch_capture._write_batch_config
 
-    def write_config(profile, demo, tasks, captures, crosshairs):
+    def write_config(profile, demo, tasks, captures, crosshairs, **settings):
         state.captures = captures
-        write_original_config(profile, demo, tasks, captures, crosshairs)
+        write_original_config(profile, demo, tasks, captures, crosshairs, **settings)
 
     def wait_for_clip(_job, _launch, markers, capture, index, _output, _timeout):
         state.processed.append(index)
@@ -138,7 +138,7 @@ def session(tmp_path, monkeypatch):
     return state
 
 
-def _record(session):
+def _record(session, *, round_end_ticks=()):
     return batch_capture.record_multiple(
         [(session.task, output) for output in session.outputs],
         ["synthetic"],
@@ -147,6 +147,7 @@ def _record(session):
         crosshairs=[batch_capture.CaptureCrosshairs()] * len(session.outputs),
         completed=session.completed,
         raw_root=session.task.work_dir / "batch-raw-test",
+        round_end_ticks=round_end_ticks,
     )
 
 
@@ -159,6 +160,33 @@ def test_batch_session_does_not_launch_hlae_when_steam_is_closed(session, monkey
         _record(session)
     assert session.lifecycle == ["game_terminated", "gameinfo_checked", "game_job_closed"]
     assert session.processed == []
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_batch_reports_backward_seek_diagnostics_even_when_take_is_cancelled(
+    session, monkeypatch, cancel
+):
+    original_wait = batch_capture._wait_for_clip
+
+    def wait_for_clip(job, launch, markers, capture, index, output, timeout):
+        if index == 1:
+            (markers / "1.rewind.bad.120.190").touch()
+            (markers / "1.rewind.195.120.190").touch()
+            if cancel:
+                raise KeyboardInterrupt
+        return original_wait(job, launch, markers, capture, index, output, timeout)
+
+    monkeypatch.setattr(batch_capture, "_wait_for_clip", wait_for_clip)
+    if cancel:
+        with pytest.raises(KeyboardInterrupt):
+            _record(session, round_end_ticks=(190,))
+        assert list(session.completed) == [0]
+    else:
+        assert list(_record(session, round_end_ticks=(190,))) == [0, 3]
+    assert [msg for msg in session.warnings if "回跳" in msg] == [
+        "本轮第 1 段（高光 1）到第 2 段（高光 1）从 tick 195 回跳到 tick 120，"
+        "跨过已播放的回合结束 tick 190。"
+    ]
 
 
 @pytest.mark.parametrize("keep_raw", [False, True])
