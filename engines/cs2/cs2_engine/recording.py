@@ -10,7 +10,7 @@ import tempfile
 import time
 import wave
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -575,6 +575,69 @@ def _record_attempt(
 
 
 def record_segment(
+    task: RecordTask,
+    worker_command: Sequence[str],
+    notify: Callable[[str, int, str], None],
+    warning: Callable[[str], None],
+    *,
+    crosshairs: CaptureCrosshairs | None = None,
+) -> RecordedClip:
+    if not task.segment.parts:
+        return _record_take(task, worker_command, notify, warning, crosshairs=crosshairs)
+    if os.name != "nt":
+        raise RecordError("RECORD_FAILED", "P2 录制原型需要 Windows。")
+
+    # 编码模块也复用这里的 FFmpeg 进程和原子发布工具。
+    from .compilation import join_recorded_takes
+
+    check_cancelled()
+    tools = _capture_tools(task)
+    scratch = _staging_root(task.work_dir)
+    parts = task.segment.parts
+    check_recording_space(
+        task.output_dir,
+        scratch,
+        (part.duration_s for part in parts),
+        capture_size=task.capture_size,
+        demo_bytes=_demo_size(task.demo_path),
+        keep_raw=task.keep_raw,
+        compilation=False,
+        native_dir=tools.gameinfo.parent if task.method == "startmovie" else None,
+        split_duration_s=task.segment.duration_s,
+    )
+    token = uuid4().hex
+    target = task.output_dir / f"cs2-clip-{token[:12]}.mp4"
+    try:
+        scratch.mkdir(parents=True, exist_ok=True)
+        task.output_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".takes-", dir=scratch) as temporary:
+            staging = Path(temporary)
+            takes = []
+            for part in parts:
+                check_cancelled()
+                takes.append(
+                    _record_take(
+                        replace(task, segment=part, work_dir=staging, output_dir=staging),
+                        worker_command,
+                        notify,
+                        warning,
+                        crosshairs=crosshairs,
+                    )
+                )
+            result = join_recorded_takes(
+                tools,
+                takes,
+                target,
+                work_dir=scratch,
+                elapsed_s=sum(take.capture_elapsed_s for take in takes),
+                raw_directory=scratch / f"raw-{token}",
+            )
+    except OSError:
+        raise RecordError("OUTPUT_WRITE_FAILED", "无法暂存或发布多杀高光成品。") from None
+    return result
+
+
+def _record_take(
     task: RecordTask,
     worker_command: Sequence[str],
     notify: Callable[[str, int, str], None],

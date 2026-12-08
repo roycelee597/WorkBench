@@ -141,7 +141,7 @@ class AdvancedfxCampath {
     save(path) { markers.push(path.replaceAll("\\\\", "/").split("/").at(-1)); return true; }
 }
 class AdvancedfxPath {
-    isFile() { return scenario === "backward-seek"; }
+    isFile() { return ["backward-seek", "multiple-takes"].includes(scenario); }
 }
 // 复用视图对象，确保冻结帧保存的是当时的镜头数据副本。
 const gameView = {};
@@ -230,7 +230,7 @@ console.log(JSON.stringify({ trace, markers, first, next, later }));
         if command.startswith(
             ("demo_gototick", "mirv_script_spec_lock", "mirv_streams record start")
         )
-        or command == "startmovie wbp2_fixture"
+        or command in {"startmovie wbp2_fixture", "stopsound"}
     ]
     entity = 8 if victim else 7
     commands = ["demo_gototick 192", f"mirv_script_spec_lock {entity + 1}; spec_mode 1"]
@@ -246,7 +246,12 @@ console.log(JSON.stringify({ trace, markers, first, next, later }));
         return
 
     start = "startmovie wbp2_fixture" if method == "startmovie" else "mirv_streams record start"
-    assert sequence[len(commands) : len(commands) + 2] == ["mirv_script_spec_lock 0", start]
+    assert sequence[len(commands) : len(commands) + 3] == [
+        "mirv_script_spec_lock 0",
+        "stopsound",
+        start,
+    ]
+    assert sequence.count("stopsound") == 1
     assert data["first"] and data["next"]
     if scenario in {"victim", "player-died"}:
         assert data["later"] == {
@@ -359,6 +364,85 @@ console.log(JSON.stringify({ beforeLanding, onLanding, victim, crosshairApplicat
 
 
 @pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
+@pytest.mark.parametrize(
+    ("round_ends", "next_start", "rewind"),
+    [
+        ([352, 384], 360, "1.rewind.385.232.384"),
+        ([180], 300, None),
+        ([232], 360, None),
+        ([384], 900, None),
+    ],
+)
+def test_batch_warns_once_only_for_backward_seek_crossing_a_played_round_end(
+    tmp_path, round_ends, next_start, rewind
+):
+    _, script = _generate(tmp_path, "batch")
+    settings, body = script.read_text(encoding="ascii").split("\n", 1)
+    options = json.loads(settings.removeprefix("const options = ").rstrip(";"))
+    options["roundEndTicks"] = round_ends
+    options["clips"].append({**options["clips"][0], "start": next_start, "end": next_start + 64})
+    data = _run_camera_script(
+        f"const options = {json.dumps(options)};\n{body}",
+        "backward-seek",
+        """
+frame(96);
+frame(192);
+frame(200);
+frame(201);
+frame(320);
+frame(384);
+now = 2000;
+frame(385);
+frame(385);
+console.log(JSON.stringify({ commands: trace.filter(cmd => cmd.startsWith("demo_gototick ")),
+    markers }));
+""",
+    )
+    assert data["commands"] == ["demo_gototick 192", f"demo_gototick {next_start - 128}"]
+    assert data["markers"] == ["0.ready-default", *([rewind] if rewind else [])]
+
+
+@pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
+def test_fresh_player_and_victim_sessions_do_not_rewind_across_the_player_round_end(tmp_path):
+    _, script = _generate(tmp_path, "batch")
+    settings, body = script.read_text(encoding="ascii").split("\n", 1)
+    options = json.loads(settings.removeprefix("const options = ").rstrip(";"))
+    options["roundEndTicks"] = [384]
+    player = options["clips"][0]
+    victim = {**player, "target": _VICTIM, "start": 360, "end": 424, "death": 400}
+
+    for clip, seek in ((player, 192), (victim, 232)):
+        options["clips"] = [clip]
+        data = _run_camera_script(
+            f"const options = {json.dumps(options)};\n{body}",
+            "backward-seek",
+            """
+const clipStart = options.clips[0].start;
+const landing = clipStart - 128;
+frame(96);
+frame(landing);
+frame(landing + 8);
+frame(landing + 9);
+frame(clipStart);
+frame(options.clips[0].end);
+now = 2000;
+frame(options.clips[0].end + 1);
+frame(options.clips[0].end + 1);
+console.log(JSON.stringify({ trace, markers, crosshairApplications }));
+""",
+        )
+        assert [command for command in data["trace"] if command.startswith("demo_gototick ")] == [
+            f"demo_gototick {seek}"
+        ]
+        start = data["trace"].index("mirv_streams record start")
+        assert data["trace"][start - 3 : start] == [options["hud"], clip["xray"], "stopsound"]
+        assert data["trace"].index("mirv_script_spec_lock 0") < start
+        assert data["trace"][-1] == "quit"
+        assert data["crosshairApplications"] == 1
+        assert data["markers"] == ["0.ready-default"]
+
+
+@pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
 @pytest.mark.parametrize("method", ["hlae", "startmovie", "batch"])
 def test_capture_waits_for_crosshair_confirmation(tmp_path, method):
     _, script = _generate(tmp_path, method)
@@ -366,16 +450,68 @@ def test_capture_waits_for_crosshair_confirmation(tmp_path, method):
         script.read_text(encoding="ascii"),
         "crosshair-pending",
         """
-const begun = () => trace.includes("mirv_streams record start") ||
-    trace.includes("startmovie wbp2_fixture");
+const beginCommands = () => trace.filter(command => [
+    "stopsound", "mirv_streams record start", "startmovie wbp2_fixture",
+].includes(command));
 frame(96);
 frame(192);
 frame(200);
 frame(201);
 frame(320);
-const before = begun();
+const before = beginCommands();
 frame(321);
-console.log(JSON.stringify({ before, after: begun() }));
+console.log(JSON.stringify({ before, after: beginCommands() }));
 """,
     )
-    assert timing == {"before": False, "after": True}
+    start = "startmovie wbp2_fixture" if method == "startmovie" else "mirv_streams record start"
+    assert timing == {"before": [], "after": ["stopsound", start]}
+
+
+@pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
+def test_batch_stops_sound_before_each_take_after_seeking(tmp_path):
+    _, script = _generate(tmp_path, "batch")
+    settings, body = script.read_text(encoding="ascii").split("\n", 1)
+    options = json.loads(settings.removeprefix("const options = ").rstrip(";"))
+    options["clips"].append(
+        {
+            **options["clips"][0],
+            "start": 900,
+            "end": 964,
+            "nameCommand": 'mirv_streams record name "second-take"',
+        }
+    )
+    data = _run_camera_script(
+        f"const options = {json.dumps(options)};\n{body}",
+        "multiple-takes",
+        """
+const recordingCommands = () => trace.filter(command => command.startsWith("demo_gototick ") ||
+    ["stopsound", "mirv_streams record start", "mirv_streams record end"].includes(command));
+frame(96);
+frame(191);
+const beforeFirstLanding = recordingCommands();
+frame(192);
+frame(200);
+frame(201);
+frame(320);
+frame(384);
+now = 2000;
+frame(385);
+frame(385);
+frame(386);
+const beforeSecondLanding = recordingCommands();
+frame(772);
+frame(780);
+frame(781);
+frame(900);
+frame(964);
+console.log(JSON.stringify({ beforeFirstLanding, beforeSecondLanding,
+    commands: recordingCommands(), crosshairApplications }));
+""",
+    )
+    take = ["stopsound", "mirv_streams record start", "mirv_streams record end"]
+    assert data == {
+        "beforeFirstLanding": ["demo_gototick 192"],
+        "beforeSecondLanding": ["demo_gototick 192", *take, "demo_gototick 772"],
+        "commands": ["demo_gototick 192", *take, "demo_gototick 772", *take],
+        "crosshairApplications": 2,
+    }

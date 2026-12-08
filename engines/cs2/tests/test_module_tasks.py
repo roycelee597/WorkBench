@@ -299,6 +299,26 @@ def test_native_preflight_reports_each_volume_and_never_launches(monkeypatch, ca
     assert not synthetic.output.exists()
 
 
+def test_native_preflight_checks_the_retained_multikill_takes(monkeypatch, capsys, synthetic):
+    kills = tuple(
+        Kill(tick, _PLAYER, f"bot:{slot}", 2, 3, "deagle")
+        for slot, tick in enumerate((320, 384, 1500), 1)
+    )
+    demo = Demo(64, (Player(_PLAYER, "合成玩家"),), (Round(1, 80, 2000, 2, kills),))
+    monkeypatch.setattr(cli, "_parse_demo", lambda _path: demo)
+
+    def requirements(output, work, durations, **options):
+        assert (output, work) == (synthetic.output, synthetic.work)
+        assert tuple(durations) == (5.5, 4.5)
+        assert options["split_duration_s"] == 10
+        return []
+
+    monkeypatch.setattr(cli, "recording_space_requirements", requirements)
+    _stdin(monkeypatch, synthetic.request("preflight"))
+    assert cli.main([]) == 0
+    assert _messages(capsys)[-1]["preflight"] == {"volumes": [], "sufficient": True}
+
+
 @pytest.mark.parametrize("operation", ["preflight", "record"])
 @pytest.mark.parametrize(
     "fields",
@@ -329,7 +349,16 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
     synthetic_token = "CS" + "A" * 44
 
     def record_batch(
-        template, clips, _worker, _progress, _warning, *, victim_compilation, on_cancel, naming
+        template,
+        clips,
+        _worker,
+        _progress,
+        _warning,
+        *,
+        victim_compilation,
+        on_cancel,
+        naming,
+        round_end_ticks,
     ):
         assert template.xray and template.hide_all_ui and template.keep_raw
         assert template.aspect == "4:3-stretched"
@@ -339,6 +368,7 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
         assert synthetic_token not in repr(template)
         assert victim_compilation is victims and callable(on_cancel)
         assert naming.folder == "完美_2026-12-01_2130"
+        assert tuple(round_end_ticks) == (600,)
         assert [clip.perspective for clip in clips] == (
             ["player", "victim"] if victims else ["player"]
         )
@@ -375,6 +405,15 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
     assert Path(result["summary"]).name == "batch-results.json"
 
 
+@pytest.mark.parametrize(("fields", "expected"), [({}, 1), ({"victimAfter": 1.5}, 1.5)])
+def test_native_victim_after_defaults_to_one_and_respects_an_explicit_value(
+    synthetic, fields, expected
+):
+    request = synthetic.request("record", **fields)
+    task, _ = module_tasks.read_module_task(io.BytesIO(json.dumps(request).encode()))
+    assert task.victim_after == expected
+
+
 def test_native_rejects_unsafe_crosshair_input_without_echoing_it(monkeypatch, capsys, synthetic):
     invalid = 'invalid; echo "fixture"'
     _stdin(monkeypatch, synthetic.request("record", myCrosshairCode=invalid))
@@ -396,7 +435,8 @@ def test_native_cancel_emits_saved_summary_before_terminal_error(
     marker = production_layout.marker
 
     def record_multiple(items, *_args, completed, **_kwargs):
-        _, output = items[0]
+        ((item, output),) = items
+        assert item.death_tick is None
         output.write_bytes(b"verified synthetic video")
         completed[0] = RecordedClip(output, "hlae", 1, 2, 24)
         marker.touch()
@@ -423,7 +463,8 @@ def test_native_cancel_emits_saved_summary_before_terminal_error(
     assert Path(saved["segments"][0]["output"]).is_file()
 
 
-def test_run_task_file_accepts_batch_paths_and_options(tmp_path):
+@pytest.mark.parametrize(("timing", "expected"), [({}, 1), ({"victim_after": 2.5}, 2.5)])
+def test_run_task_file_accepts_batch_paths_and_options(tmp_path, timing, expected):
     path = tmp_path / "task.json"
     path.write_text(
         json.dumps(
@@ -441,7 +482,7 @@ def test_run_task_file_accepts_batch_paths_and_options(tmp_path):
                 "hide_all_ui": True,
                 "xray_by_highlight": {"2": False},
                 "victim_compilation": True,
-                "victim_after": 2.5,
+                **timing,
                 "platform": "5E",
                 "match_time": "2026-11-30_1820",
             }
@@ -450,7 +491,7 @@ def test_run_task_file_accepts_batch_paths_and_options(tmp_path):
     task = cli.read_task(path)
     assert task.selected_ids == (1, 2)
     assert task.hide_all_ui and task.xray_by_highlight == {2: False}
-    assert task.xray and task.victim_compilation and task.victim_after == 2.5
+    assert task.xray and task.victim_compilation and task.victim_after == expected
     assert task.naming.folder == "5E_2026-11-30_1820"
     assert task.work_dir == tmp_path / "out" / ".cs2-work"
 

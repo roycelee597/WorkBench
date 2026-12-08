@@ -20,6 +20,7 @@ from .record_task import (
 )
 from .recording import _ffmpeg_location, _game_location, _hlae_location
 
+DEFAULT_VICTIM_AFTER_S = 1
 _MAX_INPUT = 64 * 1024
 _TOOLS = ("cs2", "hlae", "ffmpeg")
 _RUN_CONTROL_DIR = re.compile(r"[0-9a-f]{32}")
@@ -175,7 +176,7 @@ def _batch(
     aspect = fields.get("aspect", "16:9")
     if aspect not in ("16:9", "4:3-stretched"):
         raise _invalid("画面比例必须是 16:9 或 4:3 拉伸。")
-    victim_after = fields.get("victimAfter", 1.5)
+    victim_after = fields.get("victimAfter", DEFAULT_VICTIM_AFTER_S)
     try:
         if type(victim_after) not in (float, int) or not math.isfinite(victim_after):
             raise _invalid("死亡后秒数必须是非负有限数。")
@@ -320,7 +321,7 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
             "hideAllUi": task.get("hide_all_ui", False),
             "xrayByHighlight": task.get("xray_by_highlight", {}),
             "victimCompilation": task.get("victim_compilation", False),
-            "victimAfter": task.get("victim_after", 1.5),
+            "victimAfter": task.get("victim_after", DEFAULT_VICTIM_AFTER_S),
             "keepRaw": task.get("keep_raw", False),
             "myCrosshairCode": task.get("my_crosshair_code"),
         },

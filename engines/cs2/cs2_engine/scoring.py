@@ -3,13 +3,15 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import pairwise
 from math import ceil, floor, isfinite
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from .models import Demo, Kill, Round
 from .rules import Rules, weapon_name
 
 _OPPONENT_TEAM = {2: 3, 3: 2}
+_MULTIKILL_GAP_S = 10
 
 
 class VictimPreview(TypedDict):
@@ -20,14 +22,18 @@ class VictimPreview(TypedDict):
     duration_s: float
 
 
-class HighlightPreview(TypedDict):
+class CapturePart(TypedDict):
+    start_tick: int
+    end_tick: int
+
+
+class HighlightPreview(CapturePart):
     round: int
     types: list[str]
     tags: list[str]
-    start_tick: int
-    end_tick: int
     duration_s: float
     victim_povs: list[VictimPreview]
+    parts: NotRequired[list[CapturePart]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,11 +160,7 @@ def _candidates(
         start_tick, opponent_count = clutch
         tags = (f"1v{opponent_count}",)
         first = bisect_left(kill_ticks, start_tick)
-        if round_.end_tick - start_tick <= _tick_distance(rules.clutch_max_s, rate):
-            yield _Candidate("clutch", tags, start_tick, round_.end_tick, range(first, len(kills)))
-        else:
-            for index in range(first, len(kills)):
-                yield kill_window("clutch", tags, range(index, index + 1))
+        yield _Candidate("clutch", tags, start_tick, round_.end_tick, range(first, len(kills)))
 
     shots: dict[str, list[int]] = defaultdict(list)
     for shot in sorted(round_.shots, key=lambda item: item.tick):
@@ -214,6 +216,37 @@ def _merge_candidates(
         yield clip
 
 
+def _multikill_parts(
+    kill_ticks: list[int],
+    start_tick: int,
+    end_tick: int,
+    clutch_start: int | None,
+    rules: Rules,
+    rate: float,
+) -> list[CapturePart]:
+    limit = _tick_distance(_MULTIKILL_GAP_S, rate)
+    pre = ceil(_tick_distance(rules.pre_s, rate))
+    post = ceil(_tick_distance(rules.post_s, rate))
+    first = bisect_left(kill_ticks, start_tick)
+    after_last = bisect_right(kill_ticks, end_tick)
+    parts: list[CapturePart] = []
+    part_start = start_tick
+    for previous, following in pairwise(kill_ticks[first:after_last]):
+        # 只跳残局开始前的空档，下一段必须覆盖残局的起点。
+        before_clutch = following if clutch_start is None else min(following, clutch_start)
+        if before_clutch - previous <= limit:
+            continue
+        part_end = previous + post
+        next_start = min(following - pre, before_clutch)
+        # 自定义前后窗口可能相接或重叠。
+        if part_start < part_end < next_start < end_tick:
+            parts.append({"start_tick": part_start, "end_tick": part_end})
+            part_start = next_start
+    if parts:
+        parts.append({"start_tick": part_start, "end_tick": end_tick})
+    return parts
+
+
 def _score_round(
     round_: Round,
     player_id: str,
@@ -223,9 +256,11 @@ def _score_round(
     victim_pov: bool,
 ) -> Iterator[HighlightPreview]:
     kills = _enemy_kills(round_, player_id)
+    kill_ticks = [kill.tick for kill in kills]
     candidates = sorted(
         _candidates(round_, kills, player_id, rules, rate), key=lambda item: item.start_tick
     )
+    clutch_start = next((item.start_tick for item in candidates if item.kind == "clutch"), None)
     matching_types: dict[int, set[str]] = defaultdict(set)
     matching_tags: dict[int, set[str]] = defaultdict(set)
     for candidate in candidates:
@@ -246,7 +281,7 @@ def _score_round(
         start_tick = clip[0].start_tick
         end_tick = max(item.end_tick for item in clip)
         victim_povs = _victim_previews(round_, kills, indices, rules, rate) if victim_pov else []
-        yield {
+        preview: HighlightPreview = {
             "round": round_.number,
             "types": sorted(types),
             "tags": sorted(tags),
@@ -255,6 +290,14 @@ def _score_round(
             "duration_s": (end_tick - start_tick) / rate,
             "victim_povs": victim_povs,
         }
+        if "multikill" in types:
+            parts = _multikill_parts(kill_ticks, start_tick, end_tick, clutch_start, rules, rate)
+            if parts:
+                preview["parts"] = parts
+                preview["duration_s"] = (
+                    sum(part["end_tick"] - part["start_tick"] for part in parts) / rate
+                )
+        yield preview
 
 
 def score_demo(

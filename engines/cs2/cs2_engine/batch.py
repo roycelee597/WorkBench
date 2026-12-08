@@ -9,7 +9,7 @@ from time import monotonic
 
 from .batch_capture import _retain_raw, record_multiple
 from .batch_plan import BatchClip
-from .compilation import compile_videos, probe_video
+from .compilation import compile_videos, join_recorded_takes, probe_video
 from .crosshair import crosshair_candidate
 from .demo_metadata import read_demo_metadata
 from .disk_space import check_recording_space
@@ -66,6 +66,39 @@ def _failure(error: RecordError, **fields: object) -> dict:
 
 def _clip_path(directory: Path, clip: BatchClip) -> Path:
     return directory / f"{clip.perspective}-clips" / clip.filename
+
+
+def _capture_work(
+    template: RecordTask,
+    clips: Sequence[BatchClip],
+    directory: Path,
+    work_dir: Path,
+    takes_dir: Path,
+) -> list[tuple[BatchClip, RecordTask, Path]]:
+    work = []
+    for clip in clips:
+        path = _clip_path(directory, clip)
+        xray = (
+            clip.xray if clip.perspective == "player" and clip.xray is not None else template.xray
+        )
+        for index, segment in enumerate(clip.segment.takes, 1):
+            destination = (
+                takes_dir / f"{path.stem}-part-{index:02d}.mp4" if clip.segment.parts else path
+            )
+            task = replace(
+                template,
+                work_dir=work_dir,
+                output_dir=destination.parent,
+                segment=segment,
+                player_id=clip.target_id,
+                death_tick=clip.death_tick,
+                xray=xray,
+            )
+            work.append((clip, task, destination))
+
+    # 玩家录完再录受害者，每个会话按 take 的起始 tick 排序。
+    work.sort(key=lambda item: (item[0].perspective, item[1].segment.start_tick))
+    return work
 
 
 def _recording_order(row: dict) -> tuple:
@@ -207,6 +240,7 @@ def record_batch(
     victim_compilation: bool = True,
     on_cancel: Callable[[dict], None] | None = None,
     naming: BatchNaming | None = None,
+    round_end_ticks: Sequence[int] = (),
 ) -> dict:
     """完成能录制的片段，并拼接选用的视角。"""
     check_cancelled()
@@ -237,11 +271,12 @@ def record_batch(
         check_recording_space(
             output_root,
             work_dir,
-            (clip.segment.duration_s for clip in planned),
+            (part.duration_s for clip in planned for part in clip.segment.takes),
             capture_size=template.capture_size,
             demo_bytes=_demo_size(template.demo_path),
             keep_raw=template.keep_raw,
             native_dir=tools.gameinfo.parent if template.method == "startmovie" else None,
+            split_duration_s=sum(clip.segment.duration_s for clip in planned if clip.segment.parts),
         )
     try:
         if naming is None:
@@ -254,31 +289,19 @@ def record_batch(
     except OSError:
         raise RecordError("OUTPUT_WRITE_FAILED", "无法创建批量录制输出目录。") from None
 
-    work = []
-    for clip in planned:
-        path = _clip_path(directory, clip)
-        task = replace(
-            template,
-            work_dir=work_dir,
-            output_dir=path.parent,
-            segment=clip.segment,
-            player_id=clip.target_id,
-            death_tick=clip.death_tick,
-            xray=clip.xray
-            if clip.perspective == "player" and clip.xray is not None
-            else template.xray,
-        )
-        work.append((clip, task, path))
-
-    # 按回放时间安排跳转，受害者合集仍按死亡时间排序。
-    work.sort(key=lambda item: item[1].segment.start_tick)
     try:
         reserved = _reserve_summary(directory, len(clips))
     except OSError:
         raise RecordError("OUTPUT_WRITE_FAILED", "无法为批量录制汇总预留空间。") from None
     bulk: dict[int, RecordedClip] = {}
     raw_root = raw_batch_directory(work_dir)
-    attempted_bulk = len(work) > 1 and template.method != "startmovie"
+    work = []
+    crosshairs = []
+    takes_workspace = None
+    attempted_bulk = False
+    bulk_elapsed = []
+    pending_parts: dict[BatchClip, list[tuple[RecordedClip, bool]]] = {}
+    failed_splits: set[BatchClip] = set()
     recordings = []
     compilations = {}
     retries = 0
@@ -292,16 +315,49 @@ def record_batch(
             "failures": failures,
             "single_session_attempted": attempted_bulk,
             "single_session_segments": len(bulk),
-            "single_session_elapsed_s": max(
-                (round(clip.capture_elapsed_s, 3) for clip in bulk.values()), default=None
-            ),
+            "single_session_elapsed_s": round(sum(bulk_elapsed), 3) if bulk_elapsed else None,
             "individual_attempts": retries,
             "elapsed_s": round(monotonic() - started, 3),
         }
 
+    def capture_session(start: int, end: int, prefix: str) -> None:
+        notify("batch-record", start, len(work), f"{prefix}正在启动 CS2 批量录制。")
+        captured: dict[int, RecordedClip] = {}
+
+        def report_session(stage: str, current: int, message: str) -> None:
+            notify(stage, start + current, len(work), prefix + message)
+
+        try:
+            record_multiple(
+                [(task, path) for _, task, path in work[start:end]],
+                worker_command,
+                report_session,
+                warning,
+                crosshairs=crosshairs[start:end],
+                completed=captured,
+                raw_root=raw_root,
+                round_end_ticks=round_end_ticks,
+            )
+        except RecordError as error:
+            if isinstance(error, SteamPrecheckFailed) or error.code == "OUTPUT_WRITE_FAILED":
+                raise
+            warning(f"{prefix}整批录制未完成。{error}将逐段重试。")
+        finally:
+            # 会话自己的编号从 0 开始，中断时也保留已发布片段的全局位置。
+            bulk.update((start + index, output) for index, output in captured.items())
+            if captured:
+                bulk_elapsed.append(max(clip.capture_elapsed_s for clip in captured.values()))
+        if len(captured) < end - start:
+            warning(f"{prefix}未完成的片段将各自重新启动 CS2 录制。")
+
     try:
         check_cancelled()
-        crosshairs = []
+        takes_dir = work_dir
+        if any(clip.segment.parts for clip in planned):
+            takes_workspace = TemporaryDirectory(prefix=".takes-", dir=work_dir)
+            takes_dir = Path(takes_workspace.name)
+        work = _capture_work(template, planned, directory, work_dir, takes_dir)
+        attempted_bulk = len(work) > 1 and template.method != "startmovie"
         if work:
             notify("batch-record", 0, len(work), "正在读取准星…")
             targets = [(task.player_id, task.segment.start_tick) for _, task, _ in work]
@@ -312,35 +368,30 @@ def record_batch(
                 for target in targets
             ]
 
-        if attempted_bulk:
-            notify("batch-record", 0, len(work), "正在尝试用一次 CS2 启动录制全部片段。")
-            try:
-                record_multiple(
-                    [(task, path) for _, task, path in work],
-                    worker_command,
-                    lambda stage, current, message: notify(stage, current, len(work), message),
-                    warning,
-                    crosshairs=crosshairs,
-                    completed=bulk,
-                    raw_root=raw_root,
-                )
-            except RecordError as error:
-                if isinstance(error, SteamPrecheckFailed) or error.code == "OUTPUT_WRITE_FAILED":
-                    raise
-                warning(f"整批录制未完成。{error}将逐段重试。")
-            if len(bulk) < len(work):
-                warning("未完成的片段将各自重新启动 CS2 录制。")
-
-        # 用计划位置关联不同视角的片段，即使高光编号相同也不会覆盖。
+        player_count = sum(clip.perspective == "player" for clip, _, _ in work)
+        separate_sessions = 0 < player_count < len(work)
+        prefix = ""
         for index, (clip, task, path) in enumerate(work):
             check_cancelled()
+            if index == 0 or (separate_sessions and index == player_count):
+                end = len(work)
+                if separate_sessions:
+                    if index == 0:
+                        prefix, end = "第 1/2 轮（玩家高光）：", player_count
+                    else:
+                        prefix = "第 2/2 轮（受害者片段）："
+                if attempted_bulk:
+                    capture_session(index, end, prefix)
+                check_cancelled()
+            if clip in failed_splits:
+                continue
+            output_path = _clip_path(directory, clip)
             try:
                 output = bulk.get(index)
-                if output is not None:
-                    recordings.append(_recorded_row(clip, output, bulk=True))
-                else:
+                from_bulk = output is not None
+                if output is None:
                     retries += 1
-                    notify("batch-record", index, len(work), f"正在单独录制 {path.stem}。")
+                    notify("batch-record", index, len(work), f"{prefix}正在单独录制 {path.stem}。")
                     with TemporaryDirectory(prefix=".retry-", dir=work_dir) as temporary:
                         workspace = Path(temporary)
                         output = record_segment(
@@ -352,30 +403,66 @@ def record_batch(
                         )
                         verification = probe_video(tools.ffprobe, output.output, work_dir=workspace)
                         _publish_video(output.output, path)
-                        row = _recorded_row(
-                            clip,
-                            replace(
-                                output, output=path, raw_output=None, probe=asdict(verification)
-                            ),
-                            bulk=False,
+                        raw = output.raw_output
+                        output = replace(
+                            output, output=path, raw_output=None, probe=asdict(verification)
                         )
-                        recordings.append(row)
+                        if not clip.segment.parts:
+                            row = _recorded_row(clip, output, bulk=False)
+                            recordings.append(row)
                         if output.tail_padding_frames:
                             warning(f"{path.stem} 已在片尾补齐 {output.tail_padding_frames} 帧。")
-                        if output.raw_output is not None:
-                            retained = _retain_raw(output.raw_output, raw_root, path)
-                            row["raw_output"] = str(retained)
+                        if raw is not None:
+                            retained = _retain_raw(raw, raw_root, path)
+                            output = replace(output, raw_output=retained)
+                            if not clip.segment.parts:
+                                row["raw_output"] = str(retained)
+                if clip.segment.parts:
+                    parts = pending_parts.setdefault(clip, [])
+                    parts.append((output, from_bulk))
+                    if len(parts) == len(clip.segment.parts):
+                        takes = [part for part, _ in parts]
+                        bulk_seconds = max(
+                            (part.capture_elapsed_s for part, shared in parts if shared), default=0
+                        )
+                        elapsed = bulk_seconds + sum(
+                            part.capture_elapsed_s for part, shared in parts if not shared
+                        )
+                        joined = join_recorded_takes(
+                            tools,
+                            takes,
+                            output_path,
+                            work_dir=work_dir,
+                            elapsed_s=elapsed,
+                            raw_directory=raw_root / output_path.stem,
+                        )
+                        recordings.append(
+                            _recorded_row(clip, joined, bulk=all(shared for _, shared in parts))
+                        )
+                        del pending_parts[clip]
+                        for part in takes:
+                            part.output.unlink()
+                elif from_bulk:
+                    recordings.append(_recorded_row(clip, output, bulk=True))
             except (RecordError, OSError) as error:
                 if isinstance(error, SteamPrecheckFailed):
                     raise
                 if isinstance(error, OSError):
                     error = RecordError("OUTPUT_WRITE_FAILED", "无法写入单段成品。")
-                if not _published_size(path):
+                if not _published_size(output_path):
                     failures.append(_failure(error, **_clip_fields(clip)))
+                if clip.segment.parts:
+                    failed_splits.add(clip)
+                    pending_parts.pop(clip, None)
                 warning(f"{path.stem} 录制失败。{error}")
                 if error.code == "OUTPUT_WRITE_FAILED":
                     raise error from None
-            notify("batch-record", index + 1, len(work), f"已处理 {index + 1}/{len(work)} 段。")
+            notify(
+                "batch-record",
+                index + 1,
+                len(work),
+                f"{prefix}已处理 {index + 1}/{len(work)} 段。",
+            )
 
         recordings.sort(key=_recording_order)
         for view, filename in views:
@@ -412,7 +499,7 @@ def record_batch(
         recordings.extend(
             _recorded_row(work[index][0], output, bulk=True)
             for index, output in bulk.items()
-            if str(output.output) not in saved_paths
+            if not work[index][0].segment.parts and str(output.output) not in saved_paths
         )
         summary = report()
         summary["cancelled"] = isinstance(error, KeyboardInterrupt)
@@ -432,6 +519,11 @@ def record_batch(
             raise
         results = {**summary, "summary": str(target) if target is not None else None}
     finally:
+        if takes_workspace is not None:
+            try:
+                takes_workspace.cleanup()
+            except OSError:
+                warning("无法清理多杀小段临时目录。")
         try:
             reserved.unlink(missing_ok=True)
         except OSError:

@@ -57,7 +57,7 @@ export const defaults: Settings = {
   xray: false,
   hideAllUi: false,
   victimCompilation: false,
-  victimAfter: "1.5",
+  victimAfter: "1",
   keepRaw: false,
 };
 

@@ -18,7 +18,19 @@ const players = [
   { name: "合成玩家", steamid64: "00000000000000002" },
 ];
 const highlights = [
-  { id: 1, round: 3, types: ["multikill"], tags: ["ace"], duration_s: 5.5 },
+  {
+    id: 1,
+    round: 3,
+    types: ["multikill"],
+    tags: ["ace"],
+    start_tick: 640,
+    end_tick: 2064,
+    parts: [
+      { start_tick: 640, end_tick: 992 },
+      { start_tick: 1680, end_tick: 2064 },
+    ],
+    duration_s: 11.5,
+  },
   { id: 2, round: 6, types: ["clutch"], tags: [], duration_s: 4.8 },
 ];
 const path = (role: PathRole) => ({
@@ -268,7 +280,7 @@ it("根据合成结果筛选及勾选高光，只有通过本次空间预检才�
       xrayByHighlight: { 2: true },
       hideAllUi: false,
       victimCompilation: false,
-      victimAfter: 1.5,
+      victimAfter: 1,
       keepRaw: false,
     },
     ["fixture-demo", "fixture-output", "fixture-work"],
@@ -291,6 +303,11 @@ it("逐段 X 光保留手动修改，未修改的段跟随总开关，并随录�
     "请先打开并登录 Steam，并退出正在运行的 CS2。",
   );
   await demoAndDirectories();
+  expect(
+    [...container.querySelectorAll(".cs2-highlights tbody .cs2-duration")].map(
+      (cell) => cell.textContent,
+    ),
+  ).toEqual(["11.5 秒", "4.8 秒"]);
   await click("全选");
   const globalXray = field("显示 X 光轮廓").querySelector("input")!;
   const hideUi = field("去掉所有界面（只保留准星）").querySelector("input")!;

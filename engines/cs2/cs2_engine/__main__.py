@@ -15,6 +15,7 @@ from .gameinfo import GameInfoError, run_gameinfo_watchdog
 from .models import Demo
 from .module_control import check_cancelled, module_cancellation
 from .module_tasks import (
+    DEFAULT_VICTIM_AFTER_S,
     ModuleBatch,
     ModuleMetadata,
     ModuleTask,
@@ -230,9 +231,13 @@ def run_recording(task: RecordTask) -> None:
         "gameinfo_restored": True,
         "fallback_reason": clip.fallback_reason,
     }
-    write_result(
-        task.work_dir / "segments.json", {"segments": [{**asdict(task.segment), **result}]}
-    )
+    segment_record = {
+        "index": task.segment.index,
+        "start_tick": task.segment.start_tick,
+        "end_tick": task.segment.end_tick,
+        **result,
+    }
+    write_result(task.work_dir / "segments.json", {"segments": [segment_record]})
     emit("done", segments=1, **result)
 
 
@@ -255,6 +260,16 @@ def _module_progress(stage: str, current: int, total: int, message: str) -> None
 def _module_batch_result(result: dict) -> None:
     summary = result.get("summary", str(Path(result["output_dir"]) / BATCH_SUMMARY))
     emit("result", batch={**result, "summary": summary})
+
+
+def _round_end_ticks(demo: Demo) -> tuple[int, ...]:
+    # 缺少回合结束事件时，解析器用片段末尾补齐边界，不把这个边界算作结束事件。
+    return tuple(
+        round_.end_tick
+        for round_ in demo.rounds
+        if round_.winner_team is not None
+        or (round_.clip_end_tick is not None and round_.end_tick < round_.clip_end_tick)
+    )
 
 
 def _module_batch(task: ModuleBatch) -> int:
@@ -302,14 +317,16 @@ def _module_batch(task: ModuleBatch) -> int:
         hide_all_ui=task.hide_all_ui,
     )
     if task.operation == "preflight":
+        segments = [clip.segment for clip in clips if recordable_clip(clip)]
         volumes = report_recording_space(
             recording_space_requirements(
                 template.output_dir,
                 template.work_dir,
-                (clip.segment.duration_s for clip in clips if recordable_clip(clip)),
+                (part.duration_s for segment in segments for part in segment.takes),
                 capture_size=template.capture_size,
                 demo_bytes=_demo_size(template.demo_path),
                 keep_raw=template.keep_raw,
+                split_duration_s=sum(segment.duration_s for segment in segments if segment.parts),
             )
         )
         emit(
@@ -330,6 +347,7 @@ def _module_batch(task: ModuleBatch) -> int:
         victim_compilation=task.victim_compilation,
         on_cancel=_module_batch_result,
         naming=task.naming,
+        round_end_ticks=_round_end_ticks(demo),
     )
     _module_batch_result(result)
     if error := result.get("error"):
@@ -403,7 +421,14 @@ def run_batch_command(args: argparse.Namespace) -> int:
     def report(stage: str, current: int, total: int, message: str) -> None:
         emit("progress", stage=stage, current=current, total=total, message=message)
 
-    results = record_batch(template, clips, _worker_command(), report, _warning)
+    results = record_batch(
+        template,
+        clips,
+        _worker_command(),
+        report,
+        _warning,
+        round_end_ticks=_round_end_ticks(demo),
+    )
     summary = results.pop("summary", str(Path(results["output_dir"]) / BATCH_SUMMARY))
     if error := results.get("error"):
         emit("error", **error, summary=summary)
@@ -467,7 +492,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     batch.add_argument("--aspect", choices=("16:9", "4:3-stretched"), default="16:9")
     batch.add_argument("--recording-method", choices=("auto", "hlae", "startmovie"), default="auto")
     batch.add_argument("--victim-before", type=float, default=3, help="死亡前的秒数，默认 3")
-    batch.add_argument("--victim-after", type=float, default=1.5, help="死亡后的秒数，默认 1.5")
+    batch.add_argument(
+        "--victim-after",
+        type=float,
+        default=DEFAULT_VICTIM_AFTER_S,
+        help="死亡后的秒数，默认 %(default)s",
+    )
     recover = commands.add_parser("recover-gameinfo", help="从本机记录恢复 CS2 的 gameinfo.gi。")
     recover.add_argument("--cs2-path", required=True, type=Path, help="CS2 安装目录或 cs2.exe")
     recover.add_argument(

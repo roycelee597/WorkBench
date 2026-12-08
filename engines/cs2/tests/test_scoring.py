@@ -85,6 +85,40 @@ def test_multikill_covers_first_to_last_kill(kill_count, tag):
 
     assert windows(clips) == [(1, 170, kills[-1].tick + 15)]
     assert clips[0]["tags"] == [tag]
+    assert "parts" not in clips[0]
+
+
+@pytest.mark.parametrize(
+    ("second_tick", "parts", "duration"),
+    [
+        (300, None, 17.5),
+        (301, [{"start_tick": 170, "end_tick": 215}, {"start_tick": 271, "end_tick": 345}], 11.9),
+    ],
+)
+def test_multikill_only_skips_gaps_strictly_over_ten_seconds(second_tick, parts, duration):
+    ticks = (200, second_tick, 330)
+    kills = tuple(enemy_kill(tick, victim) for tick, victim in zip(ticks, ENEMIES[:3], strict=True))
+    round_ = Round(1, 100, 600, 2, kills)
+
+    clips = score(round_, victim_pov=True)
+
+    assert windows(clips) == [(1, 170, 345)]
+    assert clips[0].get("parts") == parts
+    assert clips[0]["duration_s"] == duration
+    assert [
+        (pov["death_tick"], pov["start_tick"], pov["end_tick"]) for pov in clips[0]["victim_povs"]
+    ] == [(tick, tick - 20, tick + 5) for tick in ticks]
+
+
+def test_other_highlights_keep_long_gaps():
+    kills = (enemy_kill(200, ENEMIES[0], "knife"), enemy_kill(350, ENEMIES[1], "knife"))
+    round_ = Round(1, 100, 600, 2, kills)
+
+    clips = score(round_, types=("knife",), rules=replace(DEFAULT_RULES, merge_gap_s=11))
+
+    assert windows(clips) == [(1, 170, 365)]
+    assert "parts" not in clips[0]
+    assert clips[0]["duration_s"] == 19.5
 
 
 def test_duplicate_kill_rows_do_not_inflate_counts_or_duplicate_povs():
@@ -203,12 +237,46 @@ def test_clutch_can_be_won_by_objective_without_a_kill():
     assert clips[0]["victim_povs"] == []
 
 
-def test_long_clutch_keeps_only_windows_for_kills_during_clutch():
+@pytest.mark.parametrize("types", [("clutch",), ("clutch", "multikill")])
+def test_long_clutch_keeps_the_whole_round_ending_window(types):
     state = AliveState(150, {2: frozenset((TARGET,)), 3: frozenset(ENEMIES[:2])})
-    kills = (enemy_kill(120, ENEMIES[2]), enemy_kill(220, ENEMIES[0]), enemy_kill(390, ENEMIES[1]))
+    ticks = (220, 390, 510)
+    kills = tuple(enemy_kill(tick, victim) for tick, victim in zip(ticks, ENEMIES[:3], strict=True))
     round_ = Round(1, 100, 600, 2, kills, alive_states=(state,))
 
-    assert windows(score(round_, types=("clutch",))) == [(1, 190, 235), (1, 360, 405)]
+    clips = score(round_, types=types, victim_pov=True)
+
+    assert windows(clips) == [(1, 150, 600)]
+    assert clips[0]["duration_s"] == 45
+    assert "parts" not in clips[0]
+    assert "1v2" in clips[0]["tags"]
+    assert [pov["death_tick"] for pov in clips[0]["victim_povs"]] == list(ticks)
+
+
+@pytest.mark.parametrize(
+    ("start", "parts", "duration"),
+    [
+        (330, [(110, 155), (230, 720)], 53.5),
+        (420, [(110, 155), (230, 275), (420, 720)], 39.0),
+    ],
+)
+def test_multikill_skips_only_long_gaps_before_clutch(start, parts, duration):
+    states = (
+        AliveState(100, {2: frozenset((TARGET, TEAMMATE)), 3: frozenset(ENEMIES[:4])}),
+        AliveState(start, {2: frozenset((TARGET,)), 3: frozenset(ENEMIES[2:4])}),
+    )
+    ticks = (140, 260, 510, 680)
+    kills = tuple(enemy_kill(tick, victim) for tick, victim in zip(ticks, ENEMIES[:4], strict=True))
+    round_ = Round(1, 100, 720, 2, kills, alive_states=states)
+
+    clips = score(round_, victim_pov=True)
+
+    assert windows(clips) == [(1, 110, 720)]
+    assert {"clutch", "multikill"}.issubset(clips[0]["types"])
+    assert {"4K", "1v2"}.issubset(clips[0]["tags"])
+    assert clips[0]["parts"] == [{"start_tick": first, "end_tick": last} for first, last in parts]
+    assert clips[0]["duration_s"] == duration
+    assert [pov["death_tick"] for pov in clips[0]["victim_povs"]] == list(ticks)
 
 
 @pytest.mark.parametrize(

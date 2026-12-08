@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from cs2_engine import __main__ as cli
-from cs2_engine import batch, disk_space
+from cs2_engine import batch, compilation, disk_space
 from cs2_engine.batch_plan import BatchClip
 from cs2_engine.models import Demo, Player
 from cs2_engine.record_task import RecordError, RecordTask, Segment
@@ -46,6 +46,90 @@ def _task_and_tools(tmp_path):
     ), tools
 
 
+@pytest.mark.parametrize("perspective", ["both", "player", "victim"])
+def test_batch_separates_perspectives_without_changing_outputs(tmp_path, monkeypatch, perspective):
+    task, tools = _task_and_tools(tmp_path)
+    players = (
+        BatchClip("player", Segment(3, 320, 640, 5), 2, "clutch", _PLAYER),
+        BatchClip("player", Segment(4, 960, 1152, 3), 3, "multikill", _PLAYER),
+    )
+    victims = (
+        BatchClip("victim", Segment(3, 224, 384, 2.5), 2, "clutch", _VICTIM, 1, 352),
+        BatchClip("victim", Segment(3, 520, 624, 1.625), 2, "clutch", _VICTIM, 2, 560),
+    )
+    groups = {"player": players, "victim": victims}
+    expected = ("player", "victim") if perspective == "both" else (perspective,)
+    clips = [clip for view in expected for clip in groups[view]]
+    sessions = []
+    compositions = {}
+    progress = []
+    round_ends = (600, 1152)
+
+    # 以原先混排的顺序录会从已结束的回合跳回受害者片段的预滚位置。
+    assert victims[1].segment.start_tick - 128 < round_ends[0] <= players[0].segment.end_tick
+
+    def record_multiple(items, _worker, notify, _warning, *, completed, round_end_ticks, **_):
+        assert not completed and tuple(round_end_ticks) == round_ends
+        view = expected[len(sessions)]
+        entries = groups[view]
+        sessions.append(view)
+        assert [(item.segment, item.death_tick, path.name) for item, path in items] == [
+            (clip.segment, clip.death_tick, clip.filename) for clip in entries
+        ]
+        assert all(path.parent.name == f"{view}-clips" for _, path in items)
+        for index, (item, output) in enumerate(items):
+            output.write_bytes(b"verified synthetic video")
+            completed[index] = RecordedClip(output, "hlae", item.segment.duration_s, 2, 24)
+            notify("record", index + 1, "已录制合成片段。")
+        return completed
+
+    def compile_videos(_ffmpeg, _ffprobe, inputs, output, *, work_dir):
+        assert work_dir == task.work_dir
+        compositions[output.name] = [path.name for path in inputs]
+        output.write_bytes(b"verified synthetic compilation")
+        return _Probe()
+
+    monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
+    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
+    monkeypatch.setattr(batch, "record_multiple", record_multiple)
+    monkeypatch.setattr(batch, "compile_videos", compile_videos)
+    monkeypatch.setattr(
+        batch, "record_segment", lambda *_args, **_kwargs: pytest.fail("启动了单段重试")
+    )
+    summary = batch.record_batch(
+        task,
+        tuple(reversed(clips)),
+        ["synthetic"],
+        lambda *event: progress.append(event),
+        lambda message: pytest.fail(message),
+        victim_compilation="victim" in expected,
+        round_end_ticks=round_ends,
+    )
+
+    assert sessions == list(expected)
+    assert summary["single_session_segments"] == len(clips)
+    assert summary["single_session_elapsed_s"] == 2 * len(expected)
+    assert summary["individual_attempts"] == 0
+    assert [
+        (row["id"], row["kill_index"], Path(row["output"]).name) for row in summary["segments"]
+    ] == [(clip.segment.index, clip.kill_index, clip.filename) for clip in clips]
+    assert compositions == {
+        ("高光合集.mp4" if view == "player" else "受害者合集.mp4"): [
+            clip.filename for clip in groups[view]
+        ]
+        for view in expected
+    }
+    capture_progress = [event[1:] for event in progress if event[0] == "record"]
+    if perspective == "both":
+        assert capture_progress == [
+            (index, len(clips), f"第 {number}/2 轮（{label}）：已录制合成片段。")
+            for number, label in [(1, "玩家高光"), (2, "受害者片段")]
+            for index in range(number * 2 - 1, number * 2 + 1)
+        ]
+    else:
+        assert capture_progress == [(1, 2, "已录制合成片段。"), (2, 2, "已录制合成片段。")]
+
+
 @pytest.mark.parametrize("global_xray", [False, True])
 def test_batch_retries_missing_segments_and_skips_a_failed_victim(
     tmp_path, monkeypatch, global_xray
@@ -76,12 +160,18 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(
         queries.append(targets)
         return {(_PLAYER, 100): "fixture-player", (_VICTIM, 140): "fixture-victim"}
 
-    def record_multiple(items, *_args, crosshairs, completed, raw_root):
-        assert [choice.demo is not None for choice in crosshairs] == [True, False, True]
+    def record_multiple(items, *_args, crosshairs, completed, raw_root, round_end_ticks):
+        assert not completed and not round_end_ticks
         assert all(choice.personal is not None for choice in crosshairs)
-        assert [item.xray for item, _ in items] == [not global_xray, global_xray, global_xray]
         assert all(item.hide_all_ui for item, _ in items)
         item, target = items[0]
+        if item.death_tick is not None:
+            assert [take.death_tick for take, _ in items] == [168, 188]
+            assert [take.xray for take, _ in items] == [global_xray, global_xray]
+            assert [choice.demo is not None for choice in crosshairs] == [False, True]
+            return completed
+        assert len(items) == 1 and item.xray is not global_xray
+        assert crosshairs[0].demo is not None
         target.write_bytes(b"synthetic")
         raw = raw_root / target.stem
         raw.mkdir(parents=True)
@@ -185,6 +275,136 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(
     assert any("补齐 2 帧" in line for line in warnings)
 
 
+@pytest.mark.parametrize("outcome", ["bulk", "retry", "failed", "cancelled"])
+def test_batch_publishes_split_highlight_only_after_every_take_is_ready(
+    tmp_path, monkeypatch, outcome
+):
+    task, tools = _task_and_tools(tmp_path)
+    first = task.segment
+    last = Segment(1, 900, 1028, 2)
+    highlight = BatchClip(
+        "player",
+        Segment(1, first.start_tick, last.end_tick, 3, (first, last)),
+        4,
+        "multikill",
+        _PLAYER,
+        xray=True,
+    )
+    victim = BatchClip("victim", Segment(1, 120, 184, 1), 4, "multikill", _VICTIM, 1, 168)
+    joins = []
+    compilations = {}
+    retries = []
+    sessions = []
+
+    def capture(item, path):
+        content = f"合成片段 {item.segment.start_tick}".encode()
+        path.write_bytes(content)
+        return RecordedClip(path, "hlae", item.segment.duration_s, 2, len(content))
+
+    def check_space(_output, _work, durations, **kwargs):
+        assert list(durations) == [1, 2, 1]
+        assert kwargs["split_duration_s"] == 3
+
+    def record_multiple(items, *_args, completed, **_kwargs):
+        assert not completed
+        segments = [
+            (item.segment.start_tick, item.segment.end_tick, item.xray, item.death_tick)
+            for item, _ in items
+        ]
+        assert all(not item.segment.parts and item.segment.index == 1 for item, _ in items)
+        if items[0][0].death_tick is not None:
+            sessions.append("victim")
+            assert segments == [(120, 184, False, 168)]
+            assert retries == ([last.start_tick] if outcome in {"retry", "failed"} else [])
+            item, path = items[0]
+            completed[0] = capture(item, path)
+            return completed
+        sessions.append("player")
+        assert segments == [(100, 164, True, None), (900, 1028, True, None)]
+        for index, (item, path) in enumerate(items if outcome == "bulk" else items[:1]):
+            completed[index] = capture(item, path)
+        if outcome == "cancelled":
+            raise KeyboardInterrupt
+        if outcome == "failed":
+            raise RecordError("RECORD_FAILED", "合成玩家会话提前关闭。")
+        return completed
+
+    def record_segment(item, *_args, **_kwargs):
+        assert item.segment == last and item.xray
+        retries.append(item.segment.start_tick)
+        if outcome == "failed":
+            raise RecordError("RECORD_FAILED", "合成片段视角未确认。")
+        return capture(item, item.output_dir / "retry.mp4")
+
+    def join(_ffmpeg, _ffprobe, inputs, output, *, work_dir):
+        assert output.parent.name == "player-clips" and output.name == highlight.filename
+        assert all(path.is_relative_to(work_dir) for path in inputs)
+        joins.append([path.name for path in inputs])
+        output.write_bytes(b"\n".join(path.read_bytes() for path in inputs))
+        return compilation.VideoInfo(3, 3, 3, 1920, 1080, 60, "1:1", "h264", "aac", 180)
+
+    def compile_final(_ffmpeg, _ffprobe, inputs, output, *, work_dir):
+        assert work_dir == task.work_dir
+        compilations[output.name] = [path.name for path in inputs]
+        output.write_bytes(b"synthetic compilation")
+        return _Probe()
+
+    monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
+    monkeypatch.setattr(batch, "check_recording_space", check_space)
+    monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
+    monkeypatch.setattr(batch, "record_multiple", record_multiple)
+    monkeypatch.setattr(batch, "record_segment", record_segment)
+    monkeypatch.setattr(batch, "probe_video", lambda *_args, **_kwargs: _Probe())
+    monkeypatch.setattr(compilation, "compile_videos", join)
+    monkeypatch.setattr(batch, "compile_videos", compile_final)
+
+    def run():
+        return batch.record_batch(task, (highlight, victim), ["synthetic"], lambda *_: None, print)
+
+    if outcome == "cancelled":
+        with pytest.raises(KeyboardInterrupt):
+            run()
+        (summary_path,) = task.output_dir.rglob("batch-results.json")
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        assert summary["cancelled"] is True
+        assert [(row["id"], row["perspective"]) for row in summary["uncompleted"]] == [
+            (1, "player"),
+            (1, "victim"),
+        ]
+        assert compilations == {}
+        assert sessions == ["player"]
+    else:
+        summary = run()
+        assert sessions == ["player", "victim"]
+        assert compilations["受害者合集.mp4"] == [victim.filename]
+    assert len(retries) == (1 if outcome in {"retry", "failed"} else 0)
+    rows = summary["segments"]
+    if outcome == "cancelled":
+        assert rows == []
+    else:
+        assert Path(rows[-1]["output"]).name == victim.filename
+    if outcome in {"failed", "cancelled"}:
+        assert joins == [] and not list(task.output_dir.rglob(highlight.filename))
+        if outcome == "failed":
+            assert [row["perspective"] for row in rows] == ["victim"]
+            assert "高光合集.mp4" not in compilations
+            assert [(row.get("id"), row["code"]) for row in summary["failures"]] == [
+                (1, "RECORD_FAILED"),
+                (None, "COMPILE_FAILED"),
+            ]
+    else:
+        assert joins == [
+            [f"{Path(highlight.filename).stem}-part-{number:02d}.mp4" for number in (1, 2)]
+        ]
+        assert compilations["高光合集.mp4"] == [highlight.filename]
+        player = rows[0]
+        assert player["id"] == 1 and player["perspective"] == "player"
+        assert player["probe"]["duration_s"] == 3
+        assert Path(player["output"]).read_text(encoding="utf-8") == "合成片段 100\n合成片段 900"
+    assert not list(tmp_path.rglob("*-part-*.mp4"))
+    assert not list(task.work_dir.glob(".takes-*"))
+
+
 def test_batch_leaves_no_unverified_mp4_or_victim_without_a_living_frame(tmp_path, monkeypatch):
     task, tools = _task_and_tools(tmp_path)
     clips = (
@@ -250,19 +470,33 @@ def test_batch_reports_steam_precheck_error_without_retrying(tmp_path, monkeypat
     assert warnings == []
 
 
-def test_batch_cancellation_propagates_and_does_not_start_fallback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cancel_in", ["player", "victim"])
+def test_batch_cancellation_preserves_completed_sessions_and_does_not_start_fallback(
+    tmp_path, monkeypatch, cancel_in
+):
     task, tools = _task_and_tools(tmp_path)
-    completed = BatchClip("player", task.segment, 1, "multikill", _PLAYER)
-    unfinished = BatchClip("victim", Segment(1, 120, 184, 1), 1, "multikill", _VICTIM, 1, 168)
+    clips = (
+        BatchClip("player", task.segment, 1, "multikill", _PLAYER),
+        BatchClip("victim", Segment(1, 120, 184, 1), 1, "multikill", _VICTIM, 1, 168),
+        BatchClip("victim", Segment(1, 200, 264, 1), 1, "multikill", _VICTIM, 2, 240),
+    )
     published = []
+    sessions = []
     warnings = []
 
     def cancel(items, *_args, completed, **_kwargs):
-        _, output = items[0]
+        item, output = items[0]
+        view = "player" if item.death_tick is None else "victim"
+        sessions.append(view)
+        assert [item.segment for item, _ in items] == [
+            clip.segment for clip in clips if clip.perspective == view
+        ]
+        assert not completed
         output.write_bytes(b"verified MP4")
         completed[0] = RecordedClip(output, "hlae", 1, 2, 12, probe=asdict(_Probe()))
         published.append(output)
-        raise KeyboardInterrupt
+        if view == cancel_in:
+            raise KeyboardInterrupt
 
     monkeypatch.setattr(batch, "_capture_tools", lambda _task: tools)
     monkeypatch.setattr(batch, "recorded_crosshairs", lambda *_args: {})
@@ -271,20 +505,19 @@ def test_batch_cancellation_propagates_and_does_not_start_fallback(tmp_path, mon
         batch, "record_segment", lambda *_args, **_kwargs: pytest.fail("entered retry after cancel")
     )
     with pytest.raises(KeyboardInterrupt):
-        batch.record_batch(
-            task, (completed, unfinished), ["synthetic"], lambda *_: None, warnings.append
-        )
+        batch.record_batch(task, clips, ["synthetic"], lambda *_: None, warnings.append)
 
-    assert published[0].read_bytes() == b"verified MP4"
+    assert sessions == (["player"] if cancel_in == "player" else ["player", "victim"])
+    assert all(path.read_bytes() == b"verified MP4" for path in published)
     (summary_path,) = tmp_path.rglob("batch-results.json")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["cancelled"] is True
-    assert [item["output"] for item in summary["segments"]] == [str(published[0])]
-    assert summary["segments"][0]["probe"] == asdict(_Probe())
+    assert [item["output"] for item in summary["segments"]] == [str(path) for path in published]
+    assert all(item["probe"] == asdict(_Probe()) for item in summary["segments"])
     assert [(item["perspective"], item["kill_index"]) for item in summary["uncompleted"]] == [
-        ("victim", 1)
+        ("victim", index) for index in range(len(published), 3)
     ]
-    assert summary["single_session_segments"] == 1
+    assert summary["single_session_segments"] == len(published)
     assert summary["individual_attempts"] == 0
     assert str(summary_path) in warnings[-1]
     assert not list(tmp_path.rglob(".batch-summary-*"))
@@ -360,7 +593,11 @@ def test_batch_storage_failure_preserves_clips_and_lists_disjoint_outcomes(
     )
 
     def record_multiple(items, *_args, completed, **_kwargs):
-        _, output = items[0]
+        item, output = items[0]
+        if item.death_tick is not None:
+            assert failure_stage == "fallback"
+            return completed
+        assert len(items) == 1
         output.write_bytes(b"verified MP4")
         completed[0] = RecordedClip(output, "hlae", 1, 2, 12, probe=asdict(_Probe()))
         if failure_stage != "fallback":

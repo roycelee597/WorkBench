@@ -77,6 +77,7 @@ def recording_space_requirements(
     keep_raw: bool = False,
     compilation: bool = True,
     native_dir: Path | None = None,
+    split_duration_s: float = 0,
 ) -> list[tuple[str, Path, int]]:
     """计算成品、录制和合成的分盘预算。同一卷统一核算。"""
     clips = tuple(durations)
@@ -86,6 +87,8 @@ def recording_space_requirements(
     total_seconds = sum(clips)
     total_mp4 = ceil(total_seconds * _MP4_BYTES_PER_SECOND)
     largest_mp4 = ceil(max(clips) * _MP4_BYTES_PER_SECOND)
+    # 多杀子段先保存在工作卷，全部通过后再发布拼好的单段。
+    split_mp4 = ceil(split_duration_s * _MP4_BYTES_PER_SECOND)
     raw_clips = [raw_bytes(duration, capture_size) for duration in clips]
     largest_raw = max(raw_clips)
     retained_raw = sum(raw_clips) if keep_raw else 0
@@ -96,11 +99,12 @@ def recording_space_requirements(
     live_raw = retained_raw or largest_raw
     if keep_raw and native_dir is not None:
         live_raw += largest_raw
-    capture_workspace = live_raw + largest_mp4
+    capture_workspace = live_raw + largest_mp4 + split_mp4
+    compose_seconds = total_seconds if compilation else split_duration_s
     compose_workspace = (
-        retained_raw + 2 * total_mp4 + ceil(total_seconds * _PCM_BYTES_PER_SECOND)
-        if compilation
-        else 0
+        retained_raw
+        + split_mp4
+        + ceil(compose_seconds * (2 * _MP4_BYTES_PER_SECOND + _PCM_BYTES_PER_SECOND))
     )
     working_bytes = demo_bytes + _PROFILE_BYTES + max(capture_workspace, compose_workspace)
 
@@ -136,6 +140,7 @@ def check_recording_space(
     keep_raw: bool = False,
     compilation: bool = True,
     native_dir: Path | None = None,
+    split_duration_s: float = 0,
 ) -> None:
     requirements = recording_space_requirements(
         output_dir,
@@ -146,6 +151,7 @@ def check_recording_space(
         keep_raw=keep_raw,
         compilation=compilation,
         native_dir=native_dir,
+        split_duration_s=split_duration_s,
     )
     try:
         shortages = [

@@ -1,6 +1,9 @@
+from __future__ import annotations
+
 import json
 import os
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal
 
@@ -29,6 +32,11 @@ class Segment:
     start_tick: int
     end_tick: int
     duration_s: float
+    parts: tuple[Segment, ...] = ()
+
+    @property
+    def takes(self) -> tuple[Segment, ...]:
+        return self.parts or (self,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +79,38 @@ def _task_path(task: dict, key: str, base: Path) -> Path:
     return validate_record_path(base / value)
 
 
+def segment_from_preview(index: int, preview: dict, rate: float) -> Segment:
+    error = RecordError("INVALID_TASK", "所选片段的起止 tick 或时长无效。")
+
+    def bounds(value: object) -> tuple[int, int]:
+        if not isinstance(value, dict):
+            raise error
+        start, end = value.get("start_tick"), value.get("end_tick")
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= 2**31 - 1:
+            raise error
+        return start, end
+
+    start, end = bounds(preview)
+    parts = ()
+    if "parts" in preview:
+        entries = preview["parts"]
+        if not isinstance(entries, list) or len(entries) < 2:
+            raise error
+        windows = [bounds(entry) for entry in entries]
+        if (
+            windows[0][0] != start
+            or windows[-1][1] != end
+            or any(previous[1] >= following[0] for previous, following in pairwise(windows))
+        ):
+            raise error
+        parts = tuple(Segment(index, lo, hi, (hi - lo) / rate) for lo, hi in windows)
+    ticks = sum(part.end_tick - part.start_tick for part in parts) if parts else end - start
+    duration = preview.get("duration_s")
+    if type(duration) not in (int, float) or duration != ticks / rate:
+        raise error
+    return Segment(index, start, end, float(duration), parts)
+
+
 def _segment(path: Path, index: object, player_id: str) -> Segment:
     if type(index) is not int or index < 1:
         raise RecordError("INVALID_TASK", "segment_index 必须是从 1 开始的片段序号。")
@@ -88,18 +128,7 @@ def _segment(path: Path, index: object, player_id: str) -> Segment:
         isinstance(player, dict) and player.get("steamid64") == player_id for player in players
     ):
         raise RecordError("PLAYER_NOT_FOUND", "P1 预览里没有所选玩家。")
-    start = clips[index - 1].get("start_tick")
-    end = clips[index - 1].get("end_tick")
-    duration = clips[index - 1].get("duration_s")
-    if (
-        type(start) is not int
-        or type(end) is not int
-        or not 0 <= start < end <= 2**31 - 1
-        or type(duration) not in (int, float)
-        or duration != (end - start) / 64
-    ):
-        raise RecordError("INVALID_TASK", "所选片段的起止 tick 或时长无效。")
-    return Segment(index, start, end, float(duration))
+    return segment_from_preview(index, clips[index - 1], 64)
 
 
 def read_record_task(task: dict, base: Path) -> RecordTask:
