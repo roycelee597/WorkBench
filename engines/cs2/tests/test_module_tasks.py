@@ -2,6 +2,7 @@ import io
 import json
 import os
 import sys
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_IFDIR, S_IFLNK, S_IFREG
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from cs2_engine import __main__ as cli
-from cs2_engine import batch, disk_space, module_tasks
+from cs2_engine import batch, demo_metadata, disk_space, module_tasks
 from cs2_engine.models import Demo, Kill, Player, Round
 from cs2_engine.module_control import check_cancelled
 from cs2_engine.module_tasks import ModuleTool
@@ -140,6 +141,97 @@ def test_native_metadata_uses_only_demo_handle(monkeypatch, capsys, synthetic):
             "metadata": {"platform": "其他", "matchTime": "2026-12-01_2130", "timeSource": "file"},
         }
     ]
+
+
+def test_archive_import_reuses_native_metadata_and_demo_workflow(
+    monkeypatch, capsys, synthetic, production_layout, tmp_path
+):
+    archive_path = tmp_path / "g123-fixture.ZIP"
+    contents = b"PBDEMS2\0" + os.urandom(32)
+    with zipfile.ZipFile(archive_path, "w") as fixture:
+        fixture.writestr(zipfile.ZipInfo("nested/fixture.DEM", (2026, 7, 5, 12, 30, 0)), contents)
+    directory = production_layout.scratch.parent / "demo-imports" / ("b" * 32)
+    directory.mkdir(parents=True)
+    envelope = {
+        "paths": [str(archive_path)],
+        "cancelFile": str(production_layout.marker),
+    }
+    _stdin(monkeypatch, {**envelope, "input": {"operation": "archive_list"}})
+    assert cli.main([]) == 0
+    (listing,) = _messages(capsys)
+    (entry,) = listing["archiveEntries"]
+    assert entry["name"] == "nested/fixture.DEM"
+    assert entry["sizeBytes"] == len(contents)
+    assert not list(directory.iterdir())
+
+    monkeypatch.setattr(demo_metadata, "_header_and_rules", lambda _path: {})
+    _stdin(
+        monkeypatch,
+        {
+            **envelope,
+            "archiveDirectory": str(directory),
+            "input": {"operation": "archive_extract", "entryId": entry["id"]},
+        },
+    )
+    assert cli.main([]) == 0
+    *events, result = _messages(capsys)
+    assert events[-1]["done"] == 100 and events[-1]["total"] == 100
+    assert result["archiveExtract"] == {
+        "name": "fixture.DEM",
+        "metadata": {"platform": "5E", "matchTime": "2026-07-05_1230", "timeSource": "archive"},
+    }
+    imported = directory / "demo.dem"
+    assert imported.read_bytes() == contents
+    cached = {**envelope, "archiveDirectory": str(directory), "paths": [str(imported)]}
+    _stdin(monkeypatch, {**cached, "input": {"operation": "demo_metadata"}})
+    assert cli.main([]) == 0
+    assert _messages(capsys)[-1]["metadata"] == result["archiveExtract"]["metadata"]
+
+    observed = []
+
+    def parse(path):
+        observed.append(path)
+        return Demo(64, (), ())
+
+    monkeypatch.setattr(cli, "_parse_demo", parse)
+    _stdin(monkeypatch, {**cached, "input": {"operation": "inspect"}})
+    assert cli.main([]) == 0
+    assert _messages(capsys)[-1]["inspect"] == {"players": [], "highlights": []}
+    assert observed == [imported]
+
+
+@pytest.mark.parametrize("misuse", ["missing-scope", "wrong-scope", "another-file", "output"])
+def test_imported_demo_cache_does_not_authorize_arbitrary_paths(
+    monkeypatch, capsys, synthetic, production_layout, misuse
+):
+    directory = production_layout.scratch.parent / "demo-imports" / ("b" * 32)
+    directory.mkdir(parents=True)
+    demo = directory / "demo.dem"
+    demo.touch()
+    request = {
+        **synthetic.request("inspect"),
+        "input": {"operation": "inspect"},
+        "paths": [str(demo)],
+        "execPaths": [],
+        "cancelFile": str(production_layout.marker),
+        "archiveDirectory": str(directory),
+    }
+    if misuse == "missing-scope":
+        request.pop("archiveDirectory")
+    elif misuse == "wrong-scope":
+        request["archiveDirectory"] = str(production_layout.scratch)
+    elif misuse == "another-file":
+        request["paths"] = [str(directory / "another.dem")]
+    else:
+        request = synthetic.request("preflight")
+        request["paths"][:2] = [str(demo), str(directory)]
+        request["archiveDirectory"] = str(directory)
+        request["cancelFile"] = str(production_layout.marker)
+    _stdin(monkeypatch, request)
+    assert cli.main([]) != 0
+    (error,) = _messages(capsys)
+    assert error["code"] in ("INVALID_TASK", "PERMISSION_DENIED")
+    assert str(directory) not in error["message"]
 
 
 @pytest.mark.parametrize(

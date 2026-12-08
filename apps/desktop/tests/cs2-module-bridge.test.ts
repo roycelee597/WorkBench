@@ -68,6 +68,9 @@ describe("CS2 模块消息桥", () => {
     );
     expect(await call("engine.probe", { cs2: true })).toEqual(denied("PERMISSION_DENIED"));
     expect(await call("engine.openOutput", { taskId })).toEqual(denied("PERMISSION_DENIED"));
+    expect(await call("dialog.closeCs2Demo", { handle: taskId })).toEqual(
+      denied("PERMISSION_DENIED"),
+    );
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -95,5 +98,23 @@ describe("CS2 模块消息桥", () => {
     const { call } = harness();
     vi.mocked(invoke).mockRejectedValue({ code: "PERMISSION_DENIED", message: "路径授权已失效" });
     expect(await call("engine.openOutput", { taskId })).toEqual(denied("PERMISSION_DENIED"));
+  });
+
+  it("仅允许官方 CS2 页面通过 UUID 关闭 Demo", async () => {
+    const { call, grants } = harness();
+    expect(await call("dialog.closeCs2Demo", { handle: taskId, path: "fixture.dem" })).toEqual(
+      denied("INVALID_REQUEST"),
+    );
+    expect(await call("dialog.closeCs2Demo", { handle: taskId })).toEqual(
+      expect.objectContaining({ ok: true }),
+    );
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("module_close_cs2_demo", {
+      id: official,
+      handle: taskId,
+    });
+    grants.splice(0, 1);
+    expect(await call("dialog.closeCs2Demo", { handle: taskId })).toEqual(
+      denied("PERMISSION_DENIED"),
+    );
   });
 });

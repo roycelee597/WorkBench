@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ENGINE = Path(__file__).resolve().parents[1] / "dist/cs2-engine.exe"
 
@@ -17,6 +18,8 @@ def request(
     cancel_file: Path,
     operation: dict,
     paths: list[Path],
+    *,
+    archive_directory: Path | None = None,
 ) -> tuple[int, list[dict]]:
     payload = {
         "input": operation,
@@ -24,6 +27,8 @@ def request(
         "execPaths": [],
         "cancelFile": str(cancel_file),
     }
+    if archive_directory is not None:
+        payload["archiveDirectory"] = str(archive_directory)
     process = subprocess.run(
         [ENGINE],
         cwd=directory,
@@ -89,6 +94,48 @@ def main() -> None:
         error = events[-1]
         if status == 0 or error.get("type") != "error" or error.get("code") != "INVALID_TASK":
             raise SystemExit("打包引擎未按 JSON 协议返回错误")
+
+        archive = directory / "g123-fixture.zip"
+        imported = module / "cache" / "demo-imports" / uuid4().hex
+        imported.mkdir(parents=True)
+        contents = b"PBDEMS2\0" + os.urandom(32)
+        with ZipFile(archive, "w", ZIP_DEFLATED) as fixture:
+            fixture.writestr("nested/fixture.dem", contents)
+        status, events = request(data, env, cancel_file, {"operation": "archive_list"}, [archive])
+        if status != 0 or events[-1].get("archiveEntries") != [
+            {"id": 0, "name": "nested/fixture.dem", "sizeBytes": len(contents)}
+        ]:
+            raise SystemExit("打包引擎未返回合成压缩包的目录")
+        status, events = request(
+            data,
+            env,
+            cancel_file,
+            {"operation": "archive_extract", "entryId": 0},
+            [archive],
+            archive_directory=imported,
+        )
+        metadata = events[-1].get("archiveExtract", {}).get("metadata", {})
+        if (
+            status != 0
+            or metadata.get("platform") != "5E"
+            or metadata.get("timeSource") != "archive"
+        ):
+            raise SystemExit("打包引擎未在正式安装布局的合成缓存中解压 Demo")
+        extracted = imported / "demo.dem"
+        status, events = request(
+            data,
+            env,
+            cancel_file,
+            {"operation": "demo_metadata"},
+            [extracted],
+            archive_directory=imported,
+        )
+        if (
+            status != 0
+            or events[-1].get("metadata") != metadata
+            or extracted.read_bytes() != contents
+        ):
+            raise SystemExit("打包引擎未复用已导入的 Demo 元数据")
     sys.stdout.reconfigure(encoding="utf-8")
     print("CS2 打包引擎宿主协议检查通过")
 

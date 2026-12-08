@@ -4,6 +4,7 @@ mod official;
 mod state;
 
 pub use archive::verify_engine;
+pub(crate) use archive::{linked, ordinary_dir};
 pub use manifest::{CS2_ID, FINANCE_ID};
 pub use state::ModuleState;
 pub(crate) use state::{read_json as read_module_json, write_json as write_module_json};
@@ -29,6 +30,9 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         .map_err(|_| "无法定位模块数据目录")?;
     std::fs::create_dir_all(&parent).map_err(|_| "无法建立应用数据目录")?;
     archive::ordinary_dir(&parent)?;
+    crate::module_engine::clean_stale_cs2_imports(
+        &parent.join("modules").join(CS2_ID).join("cache"),
+    );
     let state = app.state::<ModuleState>();
     state.initialize(
         parent.join("modules"),

@@ -7,12 +7,14 @@ import {
   displayError,
   payload,
   recordingSettings,
+  requireArchiveEntries,
   requirePayload,
   tools,
   validMatchTime,
   type BatchResult,
   type Candidates,
   type Cs2Api,
+  type DemoArchiveEntry,
   type DemoNaming,
   type Highlight,
   type Inspection,
@@ -27,6 +29,7 @@ import {
   type TaskState,
   type Tool,
 } from "./api";
+import { DemoArchiveDialog } from "./DemoArchiveDialog";
 import { RecordingOptions } from "./RecordingOptions";
 import { RecordingOutputs } from "./RecordingOutputs";
 
@@ -51,11 +54,24 @@ const typeName = (value: string) => typeNames[value] ?? value;
 const isTool = (role: PathRole): role is Tool => tools.some((tool) => tool === role);
 
 type ToolCheck = { ok: boolean; label: string };
-type Action = "setup" | "metadata" | "inspect" | "highlights" | "preflight" | "record" | "open";
+type Action =
+  | "setup"
+  | "metadata"
+  | "archive-list"
+  | "archive-extract"
+  | "close-demo"
+  | "inspect"
+  | "highlights"
+  | "preflight"
+  | "record"
+  | "open";
 
 const actionLabel: Record<Action, string> = {
   setup: "检查录制环境",
   metadata: "读取 Demo 信息",
+  "archive-list": "读取压缩包目录",
+  "archive-extract": "正在解压…",
+  "close-demo": "关闭 Demo",
   inspect: "解析 Demo",
   highlights: "筛出玩家高光",
   preflight: "检查磁盘空间",
@@ -89,6 +105,10 @@ function validSeconds(seconds: string) {
   return seconds.trim() !== "" && Number.isFinite(Number(seconds)) && Number(seconds) >= 0;
 }
 
+function demoAction(demo: Cs2DemoHandle) {
+  return /(?:\.zip|\.dem\.gz|\.dem\.bz2)$/iu.test(demo.name) ? "archive-list" : "metadata";
+}
+
 interface Plan {
   paths: string[];
   execPaths: string[];
@@ -99,6 +119,10 @@ interface Plan {
 export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [paths, setPaths] = useState<SelectedPaths>({});
   const [pendingDemoName, setPendingDemoName] = useState<string | null>(null);
+  const [archiveChoice, setArchiveChoice] = useState<{
+    source: Cs2DemoHandle;
+    entries: DemoArchiveEntry[];
+  } | null>(null);
   const [demoNaming, setDemoNaming] = useState<(DemoNaming & { handle: string }) | null>(null);
   const [candidates, setCandidates] = useState<Candidates>({});
   const [verified, setVerified] = useState<Partial<Record<Tool, ToolCheck>>>({});
@@ -117,6 +141,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [action, setAction] = useState<Action | null>("setup");
   const [progress, setProgress] = useState<TaskState["progress"]>();
   const [recordId, setRecordId] = useState<string | null>(null);
+  const [extractId, setExtractId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [output, setOutput] = useState<{
     recording: RecordingBookmark;
@@ -126,6 +151,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [error, setError] = useState<string | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
   const working = useRef(false);
+  const extracting = useRef(false);
   const pendingDemo = useRef<Cs2DemoHandle | null>(null);
 
   function loadPendingDemo() {
@@ -133,7 +159,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     const demo = pendingDemo.current;
     pendingDemo.current = null;
     setPendingDemoName(null);
-    launch("metadata", (signal) => chooseDemo(demo, signal));
+    launch(demoAction(demo), (signal) => openDemo(demo, signal));
   }
 
   function launch(next: Action, run: (signal: AbortSignal) => Promise<void>) {
@@ -153,6 +179,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         setAction(null);
         setProgress(undefined);
         setRecordId(null);
+        setExtractId(null);
         setCancelling(false);
         loadPendingDemo();
       });
@@ -175,11 +202,21 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     return track(taskId, signal);
   }
 
-  async function chooseDemo(demo: Cs2DemoHandle, signal: AbortSignal) {
-    const { handle, name } = demo;
-    setAction("metadata");
-    setPaths((previous) => ({ ...previous, demo: { handle, name } }));
-    setDemoNaming({ handle, platform: "其他", matchTime: "", timeSource: null });
+  function setCurrentDemo(demo: Cs2DemoHandle | null, metadata?: DemoNaming) {
+    setPaths((previous) => {
+      const next = { ...previous };
+      if (demo) next.demo = { handle: demo.handle, name: demo.name };
+      else delete next.demo;
+      return next;
+    });
+    setDemoNaming(
+      demo
+        ? {
+            ...(metadata ?? { platform: "其他", matchTime: "", timeSource: null }),
+            handle: demo.handle,
+          }
+        : null,
+    );
     setPlayers(null);
     setPlayerId("");
     setHighlights(null);
@@ -187,6 +224,12 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     setXrayOverrides(new Map());
     setFilter("");
     setSpace(null);
+  }
+
+  async function chooseDemo(demo: Cs2DemoHandle, signal: AbortSignal) {
+    const { handle } = demo;
+    setAction("metadata");
+    setCurrentDemo(demo);
     try {
       const state = await start({ operation: "demo_metadata" }, [handle], signal);
       const naming = requirePayload<DemoNaming>(state, "metadata");
@@ -195,6 +238,49 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       signal.throwIfAborted();
       setError(`无法自动读取 Demo 信息，可以手动填写。${displayError(caught)}`);
     }
+  }
+
+  async function extractDemo(archive: Cs2DemoHandle, entryId: number, signal: AbortSignal) {
+    signal.throwIfAborted();
+    extracting.current = true;
+    setAction("archive-extract");
+    setProgress(undefined);
+    let taskId: string | undefined;
+    try {
+      ({ taskId } = await api.start({ operation: "archive_extract", entryId }, [archive.handle]));
+      signal.throwIfAborted();
+      setExtractId(taskId);
+      const state = await track(taskId, signal);
+      if (state.status === "cancelled") {
+        setError(null);
+        return;
+      }
+      const { demo, metadata } = requirePayload<{ demo: Cs2DemoHandle; metadata: DemoNaming }>(
+        state,
+        "archiveExtract",
+      );
+      if (!demo?.handle || !demo.name || !metadata) {
+        throw new Error("未能接收解压后的 Demo。");
+      }
+      setCurrentDemo(demo, metadata);
+    } finally {
+      extracting.current = false;
+      if (signal.aborted && taskId) void api.cancel(taskId).catch(() => undefined);
+    }
+  }
+
+  async function openDemo(demo: Cs2DemoHandle, signal: AbortSignal) {
+    setArchiveChoice(null);
+    if (demoAction(demo) === "metadata") {
+      await chooseDemo(demo, signal);
+      return;
+    }
+    setAction("archive-list");
+    const state = await start({ operation: "archive_list" }, [demo.handle], signal);
+    if (pendingDemo.current) return;
+    const entries = requireArchiveEntries(state);
+    if (entries.length === 1) await extractDemo(demo, entries[0]!.id, signal);
+    else setArchiveChoice({ source: demo, entries });
   }
 
   async function validateTool(tool: Tool, path: SelectedPath, signal: AbortSignal) {
@@ -280,6 +366,10 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     lifecycle.current = controller;
     launch("setup", initialize);
     const unsubscribe = api.onDemoDrop((demo) => {
+      if (extracting.current) {
+        setError("正在解压，请稍候或先取消");
+        return;
+      }
       pendingDemo.current = demo;
       if (working.current) setPendingDemoName(demo.name);
       else loadPendingDemo();
@@ -310,7 +400,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       signal.throwIfAborted();
       if (!path) return;
       if (role === "demo") {
-        await chooseDemo(path, signal);
+        await openDemo(path, signal);
         return;
       }
       if (role === "output") {
@@ -330,6 +420,16 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         setVerified((previous) => ({ ...previous, [role]: { ok: false, label: "正在验证" } }));
         await validateTool(role, path, signal);
       }
+    });
+  }
+
+  function closeDemo() {
+    const demo = paths.demo;
+    if (!demo) return;
+    launch("close-demo", async (signal) => {
+      await api.closeDemo(demo.handle);
+      signal.throwIfAborted();
+      setCurrentDemo(null);
     });
   }
 
@@ -369,7 +469,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     });
   }
 
-  const busy = action !== null;
+  const busy = action !== null || archiveChoice !== null;
   const demoName = pendingDemoName ?? paths.demo?.name;
   const toolCount = tools.filter((tool) => paths[tool] && verified[tool]?.ok).length;
   const types = [...new Set((highlights ?? []).flatMap((highlight) => highlight.types))];
@@ -460,9 +560,10 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   }
 
   function cancel() {
-    if (!recordId || cancelling) return;
+    const taskId = extractId ?? recordId;
+    if (!taskId || cancelling) return;
     setCancelling(true);
-    void api.cancel(recordId).catch((caught: unknown) => {
+    void api.cancel(taskId).catch((caught: unknown) => {
       if (lifecycle.current?.signal.aborted !== false) return;
       setCancelling(false);
       setError(displayError(caught));
@@ -482,6 +583,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const total = progress?.total ?? 0;
   const current = progress?.message ?? progress?.current;
   const stage = progress?.stage && stageLabel[progress.stage];
+  const showingExtraction = action === "archive-extract";
 
   return (
     <main className="cs2-page">
@@ -557,16 +659,26 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         <section className="cs2-panel cs2-progress" aria-label="任务进度" aria-live="polite">
           <div className="cs2-section-heading">
             <h2>{stage || actionLabel[action]}</h2>
-            {recordId && (
-              <Button size="sm" variant="outline" disabled={cancelling} onClick={cancel}>
-                {cancelling ? "正在取消…" : "取消录制"}
+            {(recordId || showingExtraction) && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={cancelling || (showingExtraction && !extractId)}
+                onClick={cancel}
+              >
+                {cancelling ? "正在取消…" : showingExtraction ? "取消解压" : "取消录制"}
               </Button>
             )}
           </div>
           <p className="cs2-quiet">
             {typeof current === "string" && current ? current : "正在处理，请稍候。"}
           </p>
-          {total > 0 && (
+          {showingExtraction ? (
+            <>
+              <progress max={100} value={Math.min(done, 100)} aria-label="解压进度" />
+              <span className="cs2-quiet">{Math.min(done, 100)}%</span>
+            </>
+          ) : total > 0 ? (
             <>
               <progress max={total} value={Math.min(done, total)} aria-label="任务完成进度" />
               <span className="cs2-quiet">
@@ -575,7 +687,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
                   : `${done} / ${total}`}
               </span>
             </>
-          )}
+          ) : null}
         </section>
       )}
 
@@ -590,19 +702,26 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
           <div className="cs2-demo-row">
             <div className="cs2-demo-selection" aria-live="polite">
               <span className="cs2-path" title={demoName}>
-                {demoName ?? "拖入单个 .dem，或点击「选择 Demo」"}
+                {demoName ?? "拖入 .dem、.zip、.dem.gz 或 .dem.bz2"}
               </span>
               {pendingDemoName !== null && (
                 <small className="cs2-quiet">等待当前步骤完成后读取</small>
               )}
             </div>
-            <Button
-              size="sm"
-              disabled={busy || !paths.demo || !available}
-              onClick={() => inspect()}
-            >
-              解析 Demo
-            </Button>
+            <div className="cs2-button-group">
+              {paths.demo && (
+                <Button size="sm" variant="ghost" disabled={busy} onClick={closeDemo}>
+                  关闭 Demo
+                </Button>
+              )}
+              <Button
+                size="sm"
+                disabled={busy || !paths.demo || !available}
+                onClick={() => inspect()}
+              >
+                解析 Demo
+              </Button>
+            </div>
           </div>
           {players && (
             <label className="cs2-field">
@@ -747,6 +866,21 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
           onRecord={record}
         />
       </div>
+
+      {archiveChoice && (
+        <DemoArchiveDialog
+          key={archiveChoice.source.handle}
+          archiveName={archiveChoice.source.name}
+          entries={archiveChoice.entries}
+          onCancel={() => setArchiveChoice(null)}
+          onConfirm={(entryId) => {
+            setArchiveChoice(null);
+            launch("archive-extract", (signal) =>
+              extractDemo(archiveChoice.source, entryId, signal),
+            );
+          }}
+        />
+      )}
 
       {output && (
         <RecordingOutputs

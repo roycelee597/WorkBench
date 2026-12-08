@@ -25,7 +25,13 @@ export type DemoPlatform = (typeof demoPlatforms)[number];
 export interface DemoNaming {
   platform: DemoPlatform;
   matchTime: string;
-  timeSource: "match" | "file" | null;
+  timeSource: "match" | "archive" | "file" | null;
+}
+
+export interface DemoArchiveEntry {
+  id: number;
+  name: string;
+  sizeBytes: number | null;
 }
 
 export function validMatchTime(value: string) {
@@ -131,12 +137,42 @@ export function payload<T>(state: TaskState, key: string): T | undefined {
   return object(value) ? (value as T) : undefined;
 }
 
-export function requirePayload<T>(state: TaskState, key: string): T {
+function requireTaskSuccess(state: TaskState) {
   if (state.error) throw new WorkbenchError(state.error.code, state.error.message);
   if (state.status !== "succeeded") throw new Error("引擎任务未完成。");
+}
+
+export function requirePayload<T>(state: TaskState, key: string): T {
+  requireTaskSuccess(state);
   const result = payload<T>(state, key);
   if (!result) throw new Error("引擎没有返回本次任务的结果。");
   return result;
+}
+
+export function requireArchiveEntries(state: TaskState): DemoArchiveEntry[] {
+  requireTaskSuccess(state);
+  const values = object(state.result)?.archiveEntries;
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new Error("引擎没有返回压缩包中的 Demo 列表。");
+  }
+  return values.map((value) => {
+    const entry = object(value);
+    const id = entry?.id;
+    const name = entry?.name;
+    const sizeBytes = entry?.sizeBytes;
+    if (
+      typeof id !== "number" ||
+      !Number.isSafeInteger(id) ||
+      id < 0 ||
+      typeof name !== "string" ||
+      !name ||
+      (sizeBytes !== null &&
+        (typeof sizeBytes !== "number" || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0))
+    ) {
+      throw new Error("引擎返回的压缩包目录无效。");
+    }
+    return { id, name, sizeBytes };
+  });
 }
 
 export function parseSettings(value: JsonValue): Settings {
@@ -179,6 +215,7 @@ export interface Cs2Api {
   }>;
   pick: (role: PathRole, source?: PathSource) => Promise<SelectedPath | null>;
   onDemoDrop: (listener: (demo: Cs2DemoHandle) => void) => () => void;
+  closeDemo: (handle: string) => Promise<null>;
   start: (input: JsonValue, paths: string[], execPaths?: string[]) => Promise<{ taskId: string }>;
   progress: (id: string) => Promise<TaskState>;
   cancel: (id: string) => Promise<null>;
@@ -195,6 +232,7 @@ export const cs2Api: Cs2Api = {
   probe: () => sdk.engine.probe({ cs2: true }),
   pick: (role, source = "pick") => sdk.dialog.open({ cs2: { role, source } }),
   onDemoDrop: sdk.dialog.onCs2DemoDrop,
+  closeDemo: (handle) => sdk.dialog.closeCs2Demo(handle),
   start: (input, paths, execPaths) =>
     sdk.engine.start({ input, paths, ...(execPaths && { execPaths }) }),
   progress: sdk.engine.progress,

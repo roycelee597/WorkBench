@@ -1,11 +1,16 @@
-use super::{EngineError, StartParams};
+use super::{
+    EngineError, StartParams,
+    cs2_archive::{Directory, Import},
+};
 use crate::module_runtime::{CS2_ID, local_path, pick_path, read_module_json, write_module_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    env,
+    env, fs,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
 };
 use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -71,6 +76,20 @@ type Choices = BTreeMap<Role, Choice>;
 #[derive(Default)]
 pub(super) struct Authorizations {
     selected: BTreeMap<Role, (String, Choice)>,
+    archive: Option<SelectedArchive>,
+    imported: Option<ImportedDemo>,
+}
+
+struct SelectedArchive {
+    handle: String,
+    path: PathBuf,
+    stamp: (u64, SystemTime),
+}
+
+struct ImportedDemo {
+    handle: String,
+    name: String,
+    directory: Arc<Directory>,
 }
 
 pub(super) fn require(id: &str, grants: &[String], executable: bool) -> Result<(), EngineError> {
@@ -97,7 +116,7 @@ fn normal_path(path: PathBuf) -> Option<PathBuf> {
     Some(PathBuf::from(value))
 }
 
-fn local_canonical(path: &Path) -> Option<PathBuf> {
+pub(super) fn local_canonical(path: &Path) -> Option<PathBuf> {
     if !local_path(path) {
         return None;
     }
@@ -211,7 +230,127 @@ fn path_error() -> EngineError {
     EngineError::new("PERMISSION_DENIED", "路径授权无效或已失效，请重新选择")
 }
 
+fn supported_archive(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".zip") || name.ends_with(".dem.gz") || name.ends_with(".dem.bz2")
+        })
+}
+
+fn check_archive_path(path: &Path) -> Option<PathBuf> {
+    let path = local_canonical(path)?;
+    (path.is_file() && supported_archive(&path) && confined_to_user_files(&path)).then_some(path)
+}
+
+fn archive_stamp(path: &Path) -> Result<(u64, SystemTime), EngineError> {
+    let get = || {
+        let metadata = fs::metadata(path)?;
+        Ok::<_, std::io::Error>((metadata.len(), metadata.modified()?))
+    };
+    get().map_err(|_| EngineError::new("INVALID_REQUEST", "无法读取压缩包，请重新拖入。"))
+}
+
 impl Authorizations {
+    fn select_archive(&mut self, choice: Choice) -> Result<Value, EngineError> {
+        let stamp = archive_stamp(&choice.path)?;
+        let handle = Uuid::new_v4().to_string();
+        let selection = view(Role::Demo, &handle, &choice);
+        self.archive = Some(SelectedArchive {
+            handle,
+            path: choice.path,
+            stamp,
+        });
+        Ok(selection)
+    }
+
+    fn authorized_archive(&self, handle: &str) -> Result<&SelectedArchive, EngineError> {
+        let archive = self
+            .archive
+            .as_ref()
+            .filter(|entry| entry.handle == handle)
+            .ok_or_else(path_error)?;
+        if archive_stamp(&archive.path)? != archive.stamp {
+            return Err(EngineError::new(
+                "INVALID_REQUEST",
+                "压缩包已变更，请重新拖入。",
+            ));
+        }
+        Ok(archive)
+    }
+
+    pub(super) fn close_demo(&mut self, handle: &str) {
+        if self
+            .imported
+            .as_ref()
+            .is_some_and(|selected| selected.handle == handle)
+        {
+            self.imported = None;
+        }
+        if self
+            .selected
+            .get(&Role::Demo)
+            .is_some_and(|selected| selected.0 == handle)
+        {
+            self.selected.remove(&Role::Demo);
+        }
+    }
+
+    pub(super) fn imported_directory(&self, handle: &str) -> Option<Arc<Directory>> {
+        self.imported
+            .as_ref()
+            .filter(|selected| selected.handle == handle)
+            .map(|selected| selected.directory.clone())
+    }
+
+    pub(super) fn begin_import(&self, handle: &str, cache: &Path) -> Result<Import, EngineError> {
+        let archive = self.authorized_archive(handle)?;
+        Ok(Import {
+            archive_handle: handle.into(),
+            archive_name: path_label(&archive.path),
+            directory: Directory::create(cache)?,
+        })
+    }
+
+    pub(super) fn finish_import(
+        &mut self,
+        import: Import,
+        result: &mut Value,
+    ) -> Result<(), EngineError> {
+        self.authorized_archive(&import.archive_handle)?;
+        let invalid = || EngineError::new("ENGINE_PROTOCOL", "无法确认已解压的录像。");
+        let extraction = result
+            .get_mut("archiveExtract")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(invalid)?;
+        let entry = extraction
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| {
+                !name.is_empty()
+                    && name.len() <= 1024
+                    && !name.contains(['/', '\\'])
+                    && !name.chars().any(char::is_control)
+                    && name.to_ascii_lowercase().ends_with(".dem")
+            })
+            .ok_or_else(invalid)?;
+        if import.directory.demo().is_none() {
+            return Err(invalid());
+        }
+        let handle = Uuid::new_v4().to_string();
+        let name = format!("{} › {}", import.archive_name, entry);
+        extraction.insert("demo".into(), json!({"handle": handle, "name": name}));
+        self.archive = None;
+        self.selected.remove(&Role::Demo);
+        self.imported = Some(ImportedDemo {
+            handle,
+            name,
+            directory: import.directory,
+        });
+        Ok(())
+    }
+
     fn apply(&mut self, role: Role, choice: Choice) -> Value {
         let stored = self
             .selected
@@ -244,6 +383,14 @@ impl Authorizations {
                 selected.insert(Role::Demo, view(Role::Demo, handle, choice));
             }
         }
+        if let Some(imported) = &self.imported
+            && imported.directory.demo().is_some()
+        {
+            selected.insert(
+                Role::Demo,
+                json!({ "handle": imported.handle, "name": imported.name }),
+            );
+        }
         Ok(json!({ "selected": selected, "candidates": candidates() }))
     }
 
@@ -253,6 +400,16 @@ impl Authorizations {
         data: &Path,
     ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), EngineError> {
         let operation = params.input["operation"].as_str().unwrap_or_default();
+        if matches!(operation, "archive_list" | "archive_extract") {
+            let ([handle], []) = (params.paths.as_slice(), params.exec_paths.as_slice()) else {
+                return Err(path_error());
+            };
+            let archive = self.authorized_archive(handle)?;
+            let path = check_archive_path(&archive.path)
+                .filter(|path| path == &archive.path && outside_module(path, data))
+                .ok_or_else(path_error)?;
+            return Ok((vec![path], vec![]));
+        }
         let tool;
         let (data_roles, exec_roles): (&[Role], &[Role]) = match operation {
             "inspect" | "demo_metadata" => (&[Role::Demo], &[]),
@@ -274,6 +431,14 @@ impl Authorizations {
                 .iter()
                 .zip(roles)
                 .map(|(handle, role)| {
+                    if *role == Role::Demo
+                        && let Some(imported) = self
+                            .imported
+                            .as_ref()
+                            .filter(|selected| selected.handle == *handle)
+                    {
+                        return imported.directory.demo().ok_or_else(path_error);
+                    }
                     let (_, choice) = self
                         .selected
                         .get(role)
@@ -310,20 +475,44 @@ pub(super) fn pick_demo(path: &Path, data: &Path) -> Result<Picked, EngineError>
         .map(str::to_ascii_lowercase);
     if matches!(
         extension.as_deref(),
-        Some("zip" | "bz2" | "zst" | "gz" | "7z" | "rar" | "xz" | "tar" | "bzip2" | "zstd")
-    ) {
+        Some(
+            "bz2"
+                | "zst"
+                | "gz"
+                | "7z"
+                | "rar"
+                | "xz"
+                | "tar"
+                | "bzip2"
+                | "zstd"
+                | "tgz"
+                | "tbz"
+                | "tbz2"
+                | "txz"
+                | "cab"
+                | "lz4"
+                | "lzma"
+        )
+    ) && !supported_archive(path)
+    {
         return Err(EngineError::new(
             "INVALID_REQUEST",
-            "请先解压，再选择 .dem 文件",
+            "暂不支持这种压缩格式，请先解压后再拖入 .dem",
         ));
     }
-    if extension.as_deref() != Some("dem") {
+    let is_archive = supported_archive(path);
+    if extension.as_deref() != Some("dem") && !is_archive {
         return Err(EngineError::new(
             "INVALID_REQUEST",
             "请选择本机的 .dem 文件",
         ));
     }
-    let path = check_path(Role::Demo, path, false).ok_or_else(path_error)?;
+    let path = if is_archive {
+        check_archive_path(path)
+    } else {
+        check_path(Role::Demo, path, false)
+    }
+    .ok_or_else(path_error)?;
     if !outside_module(&path, data) {
         return Err(path_error());
     }
@@ -427,6 +616,14 @@ pub(super) fn save(
     role: Role,
     picked: Picked,
 ) -> Result<Value, EngineError> {
+    if role == Role::Demo && supported_archive(&picked.choice.path) {
+        if check_archive_path(&picked.choice.path).as_ref() != Some(&picked.choice.path)
+            || !outside_module(&picked.choice.path, data)
+        {
+            return Err(path_error());
+        }
+        return choices.select_archive(picked.choice);
+    }
     if !outside_module(&picked.choice.path, data)
         || check_path(role, &picked.choice.path, picked.choice.derived).as_ref()
             != Some(&picked.choice.path)
@@ -454,6 +651,9 @@ pub(super) fn save(
         if clear_work {
             choices.selected.remove(&Role::Work);
         }
+    } else {
+        choices.archive = None;
+        choices.imported = None;
     }
     Ok(choices.apply(role, picked.choice))
 }
@@ -701,12 +901,15 @@ mod tests {
         let module = fixture.path().join("module");
         std::fs::create_dir(&module).unwrap();
         let data = module.join("data");
-        for extension in ["zip", "bz2", "zst", "ZIP"] {
+        for extension in ["rar", "zst", "7z", "tar.gz", "tar", "xz"] {
             let result = pick_demo(
                 &fixture.path().join(format!("fixture.dem.{extension}")),
                 &data,
             );
-            assert_eq!(result.err().unwrap().message, "请先解压，再选择 .dem 文件");
+            assert_eq!(
+                result.err().unwrap().message,
+                "暂不支持这种压缩格式，请先解压后再拖入 .dem"
+            );
         }
         let result = pick_demo(&fixture.path().join("fixture.txt"), &data);
         assert_eq!(result.err().unwrap().message, "请选择本机的 .dem 文件");
@@ -733,6 +936,200 @@ mod tests {
             auth.paths(&params, &data).unwrap().0,
             [local_canonical(&demo).unwrap()]
         );
+    }
+
+    fn request(operation: &str, handle: &Value) -> StartParams {
+        StartParams {
+            input: json!({"operation": operation}),
+            paths: vec![handle.as_str().unwrap().into()],
+            exec_paths: vec![],
+        }
+    }
+
+    #[test]
+    fn archive_listing_keeps_the_current_demo_and_never_accepts_path_strings() {
+        let fixture = tempfile::tempdir().unwrap();
+        let module = fixture.path().join("module");
+        std::fs::create_dir(&module).unwrap();
+        let data = module.join("data");
+        let demo = fixture.path().join("fixture.dem");
+        std::fs::write(&demo, b"synthetic").unwrap();
+        let mut auth = Authorizations::default();
+        let current = save(
+            &data,
+            &mut auth,
+            Role::Demo,
+            pick_demo(&demo, &data).unwrap(),
+        )
+        .unwrap();
+        for name in ["fixture.ZIP", "fixture.DEM.Gz", "fixture.dem.bz2"] {
+            let archive = fixture.path().join(name);
+            std::fs::write(&archive, b"synthetic").unwrap();
+            let selected = save(
+                &data,
+                &mut auth,
+                Role::Demo,
+                pick_demo(&archive, &data).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(selected["name"], name);
+            assert!(selected.get("path").is_none());
+            assert_eq!(auth.probe(&data).unwrap()["selected"]["demo"], current);
+            assert_eq!(
+                auth.paths(&request("archive_list", &selected["handle"]), &data)
+                    .unwrap()
+                    .0,
+                [local_canonical(&archive).unwrap()]
+            );
+            assert!(
+                auth.paths(&request("inspect", &selected["handle"]), &data)
+                    .is_err()
+            );
+            assert!(
+                auth.paths(&request("archive_extract", &json!(archive)), &data)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn edited_archive_must_be_selected_again_before_using_an_old_entry_id() {
+        let fixture = tempfile::tempdir().unwrap();
+        let module = fixture.path().join("module");
+        std::fs::create_dir(&module).unwrap();
+        let data = module.join("data");
+        let archive = fixture.path().join("fixture.zip");
+        std::fs::write(&archive, b"synthetic").unwrap();
+        let mut auth = Authorizations::default();
+        let choice = save(
+            &data,
+            &mut auth,
+            Role::Demo,
+            pick_demo(&archive, &data).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            auth.paths(&request("archive_list", &choice["handle"]), &data)
+                .is_ok()
+        );
+
+        std::fs::write(&archive, b"updated synthetic fixture").unwrap();
+        let error = auth
+            .paths(&request("archive_extract", &choice["handle"]), &data)
+            .unwrap_err();
+        assert_eq!(error.message, "压缩包已变更，请重新拖入。");
+    }
+
+    #[test]
+    fn cached_import_is_released_on_close_or_replacement_after_its_last_lease() {
+        let fixture = tempfile::tempdir().unwrap();
+        let module = fixture.path().join("module");
+        let cache = module.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let data = module.join("data");
+        let archive = fixture.path().join("fixture.zip");
+        let direct = fixture.path().join("direct.dem");
+        std::fs::write(&archive, b"synthetic").unwrap();
+        std::fs::write(&direct, b"synthetic").unwrap();
+        let mut auth = Authorizations::default();
+
+        for close in [true, false] {
+            let choice = save(
+                &data,
+                &mut auth,
+                Role::Demo,
+                pick_demo(&archive, &data).unwrap(),
+            )
+            .unwrap();
+            let pending = auth
+                .begin_import(choice["handle"].as_str().unwrap(), &cache)
+                .unwrap();
+            let demo = pending.directory.path().join("demo.dem");
+            std::fs::write(&demo, b"PBDEMS2\0synthetic").unwrap();
+            let mut result = json!({"archiveExtract": {"name": "合成.dem"}});
+            auth.finish_import(pending, &mut result).unwrap();
+            let selected = &result["archiveExtract"]["demo"];
+            assert_eq!(selected["name"], "fixture.zip › 合成.dem");
+            assert!(selected.get("path").is_none());
+            assert_eq!(auth.probe(&data).unwrap()["selected"]["demo"], *selected);
+            assert_eq!(
+                auth.paths(&request("inspect", &selected["handle"]), &data)
+                    .unwrap()
+                    .0,
+                [demo.clone()]
+            );
+            let handle = selected["handle"].as_str().unwrap();
+            let recording = auth.imported_directory(handle).unwrap();
+            if close {
+                auth.close_demo(handle);
+                assert_eq!(auth.probe(&data).unwrap()["selected"]["demo"], Value::Null);
+            } else {
+                save(
+                    &data,
+                    &mut auth,
+                    Role::Demo,
+                    pick_demo(&direct, &data).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    auth.probe(&data).unwrap()["selected"]["demo"]["name"],
+                    "direct.dem"
+                );
+            }
+            assert!(
+                auth.paths(&request("inspect", &selected["handle"]), &data)
+                    .is_err()
+            );
+            assert!(demo.is_file());
+            drop(recording);
+            assert!(!demo.parent().unwrap().exists());
+        }
+        assert!(archive.is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_extraction_discards_partial_cache_and_does_not_replace_demo() {
+        use super::super::{State, TaskStatus};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let module = fixture.path().join("module");
+        let cache = module.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let data = module.join("data");
+        let direct = fixture.path().join("current.dem");
+        let archive = fixture.path().join("fixture.zip");
+        std::fs::write(&direct, b"synthetic").unwrap();
+        std::fs::write(&archive, b"synthetic").unwrap();
+        let mut auth = Authorizations::default();
+        let current = save(
+            &data,
+            &mut auth,
+            Role::Demo,
+            pick_demo(&direct, &data).unwrap(),
+        )
+        .unwrap();
+        let selected = save(
+            &data,
+            &mut auth,
+            Role::Demo,
+            pick_demo(&archive, &data).unwrap(),
+        )
+        .unwrap();
+        let attempt = auth
+            .begin_import(selected["handle"].as_str().unwrap(), &cache)
+            .unwrap();
+        let directory = attempt.directory.path().to_path_buf();
+        std::fs::write(directory.join("demo.dem"), b"PBDEMS2\0synthetic").unwrap();
+        let mut status = TaskStatus {
+            state: State::Cancelled,
+            result: Some(json!({"archiveExtract": {"name": "fixture.dem"}})),
+            ..TaskStatus::default()
+        };
+        status.finish_archive(attempt, Some(&mut auth));
+        assert!(status.result.is_none());
+        assert!(!directory.exists());
+        assert_eq!(auth.probe(&data).unwrap()["selected"]["demo"], current);
     }
 
     #[test]

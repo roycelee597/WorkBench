@@ -272,6 +272,7 @@ export function createWorkbenchSdk(options: WorkbenchSdkOptions = {}) {
     },
     dialog: {
       open: (options: ModuleDialogOptions = {}) => request("dialog.open", options),
+      closeCs2Demo: (handle: string) => request("dialog.closeCs2Demo", { handle }),
       onCs2DemoDrop: (listen: (drop: Cs2DemoHandle) => void) =>
         client.on("cs2-demo-dropped", listen),
     },

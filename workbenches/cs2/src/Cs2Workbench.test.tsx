@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   defaults,
   type Cs2Api,
+  type DemoArchiveEntry,
   type DemoNaming,
   type PathRole,
   type SelectedPaths,
@@ -45,7 +46,13 @@ const metadata: DemoNaming = { platform: "5E", matchTime: "2026-12-01_2130", tim
 function fixture() {
   const selected: SelectedPaths = { cs2: path("cs2"), hlae: path("hlae"), ffmpeg: path("ffmpeg") };
   const responses = new Map<string, TaskState>();
-  const controls = { enough: true, recording: false, metadata: { ...metadata } };
+  const controls = {
+    enough: true,
+    recording: false,
+    metadata: { ...metadata },
+    extracting: false,
+    archiveEntries: [{ id: 0, name: "nested/fixture.DEM", sizeBytes: 4096 }] as DemoArchiveEntry[],
+  };
   type DropListener = Parameters<Cs2Api["onDemoDrop"]>[0];
   let acceptDrop: DropListener | undefined;
   let sequence = 0;
@@ -66,9 +73,18 @@ function fixture() {
         acceptDrop = undefined;
       };
     }),
+    closeDemo: vi.fn<Cs2Api["closeDemo"]>(async () => {
+      delete selected.demo;
+      return null;
+    }),
     start: vi.fn<Cs2Api["start"]>(async (input) => {
       const task = typeof input === "object" && input && !Array.isArray(input) ? input : {};
-      const taskId = task.operation === "record" ? "record-task" : `synthetic-${++sequence}`;
+      const taskId =
+        task.operation === "record"
+          ? "record-task"
+          : task.operation === "archive_extract"
+            ? "extract-task"
+            : `synthetic-${++sequence}`;
       if (task.operation === "validate_tool") {
         responses.set(taskId, {
           status: "succeeded",
@@ -78,6 +94,25 @@ function fixture() {
         responses.set(taskId, {
           status: "succeeded",
           result: { type: "result", metadata: controls.metadata },
+        });
+      } else if (task.operation === "archive_list") {
+        responses.set(taskId, {
+          status: "succeeded",
+          result: {
+            type: "result",
+            archiveEntries: controls.archiveEntries.map((entry) => ({ ...entry })),
+          },
+        });
+      } else if (task.operation === "archive_extract") {
+        responses.set(taskId, {
+          status: "succeeded",
+          result: {
+            type: "result",
+            archiveExtract: {
+              demo: { handle: "imported-demo", name: "fixture.ZIP › fixture.DEM" },
+              metadata: controls.metadata,
+            },
+          },
         });
       } else if (task.operation === "inspect") {
         responses.set(taskId, {
@@ -122,6 +157,12 @@ function fixture() {
       return { taskId };
     }),
     progress: vi.fn<Cs2Api["progress"]>(async (id) => {
+      if (id === "extract-task" && controls.extracting) {
+        return {
+          status: "running",
+          progress: { done: 54, total: 100, current: "正在解压…", stage: "archive-extract" },
+        };
+      }
       if (id === "record-task" && controls.recording) {
         return {
           status: "running",
@@ -133,6 +174,11 @@ function fixture() {
       return response;
     }),
     cancel: vi.fn<Cs2Api["cancel"]>(async (id) => {
+      if (id === "extract-task") {
+        controls.extracting = false;
+        responses.set(id, { status: "cancelled" });
+        return null;
+      }
       controls.recording = false;
       responses.set(id, {
         status: "cancelled",
@@ -166,7 +212,7 @@ function fixture() {
     selected,
     responses,
     drop: (...args: Parameters<DropListener>) => {
-      selected.demo = args[0];
+      if (!controls.extracting && /\.dem$/iu.test(args[0].name)) selected.demo = args[0];
       acceptDrop?.(...args);
     },
   };
@@ -189,16 +235,16 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function button(label: string) {
-  const match = [...container.querySelectorAll("button")].find(
+function button(label: string, within: Element = container) {
+  const match = [...within.querySelectorAll("button")].find(
     (candidate) => candidate.textContent?.trim() === label,
   );
   if (!match) throw new Error(`未找到按钮 ${label}`);
   return match;
 }
 
-async function click(label: string) {
-  await act(async () => button(label).click());
+async function click(label: string, within: Element = container) {
+  await act(async () => button(label, within).click());
 }
 
 function field(label: string) {
@@ -484,6 +530,130 @@ it("接收宿主认可的拖入并重新读取预填信息，不沿用上一份 
   expect(container.querySelector("tbody")).toBeNull();
   expect(button("解析 Demo").disabled).toBe(false);
   expect(button("开始录制").disabled).toBe(true);
+});
+
+it("拖入仅有一份 Demo 的 ZIP 后直接解压并沿用现有解析流程", async () => {
+  const { api, controls, drop } = fixture();
+  controls.metadata = { platform: "5E", matchTime: "2026-12-09_1300", timeSource: "archive" };
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await act(async () => drop({ handle: "zip-source", name: "fixture.ZIP" }));
+
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(api.start.mock.calls.slice(-2)).toEqual([
+    [{ operation: "archive_list" }, ["zip-source"], undefined],
+    [{ operation: "archive_extract", entryId: 0 }, ["zip-source"]],
+  ]);
+  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain(
+    "fixture.ZIP › fixture.DEM",
+  );
+  expect(field("用于命名的时间").textContent).toContain("压缩包时间，可修改");
+  expect(field("用于命名的时间").querySelector("input")!.value).toBe("2026-12-09T13:00");
+  expect(field("平台").querySelector("select")!.value).toBe("5E");
+  await click("解析 Demo");
+  expect(api.start).toHaveBeenLastCalledWith(
+    { operation: "inspect" },
+    ["imported-demo"],
+    undefined,
+  );
+});
+
+it("弹出多条目列表并解压明确选中的子目录 Demo", async () => {
+  const { api, controls, drop } = fixture();
+  controls.archiveEntries = [
+    { id: 3, name: "第一份.dem", sizeBytes: 2048 },
+    { id: 6, name: "第二层/更深层/第二份.DEM", sizeBytes: 2_097_152 },
+  ];
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await act(async () => drop({ handle: "zip-source", name: "fixture.ZIP" }));
+
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("第一份.dem");
+  expect(dialog.textContent).toContain("2.0 KiB");
+  expect(dialog.textContent).toContain("第二层/更深层/第二份.DEM");
+  expect(dialog.textContent).toContain("2.0 MiB");
+  expect(button("解压所选 Demo", dialog).disabled).toBe(true);
+  expect(api.start).toHaveBeenLastCalledWith(
+    { operation: "archive_list" },
+    ["zip-source"],
+    undefined,
+  );
+  await act(async () =>
+    dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.click(),
+  );
+  await click("解压所选 Demo", dialog);
+
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(api.start).toHaveBeenLastCalledWith({ operation: "archive_extract", entryId: 6 }, [
+    "zip-source",
+  ]);
+  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain(
+    "fixture.ZIP › fixture.DEM",
+  );
+});
+
+it("取消多条目选择时保留当前 Demo、高光和预检结果", async () => {
+  const { api, controls, drop } = fixture();
+  controls.archiveEntries.push({ id: 1, name: "其他.dem", sizeBytes: 542 });
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  await click("检查磁盘空间");
+  await act(async () => drop({ handle: "zip-source", name: "fixture.zip" }));
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await click("取消", dialog);
+
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain("fixture.dem");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+  expect(button("开始录制").disabled).toBe(false);
+  expect(api.start).toHaveBeenLastCalledWith(
+    { operation: "archive_list" },
+    ["zip-source"],
+    undefined,
+  );
+});
+
+it("显示解压百分比，拒绝并发拖入并在取消后保留原 Demo", async () => {
+  vi.useFakeTimers();
+  const { api, controls, drop } = fixture();
+  controls.extracting = true;
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await click("选择 Demo");
+  await act(async () => drop({ handle: "zip-source", name: "fixture.zip" }));
+  expect(container.querySelector(".cs2-progress")?.textContent).toContain("正在解压…");
+  expect(container.querySelector(".cs2-progress")?.textContent).toContain("54%");
+  expect(
+    container.querySelector<HTMLProgressElement>('progress[aria-label="解压进度"]')?.value,
+  ).toBe(54);
+
+  await act(async () => drop({ handle: "new-drop", name: "另一个合成回放.dem" }));
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("正在解压，请稍候或先取消");
+  await click("取消解压");
+  expect(api.cancel).toHaveBeenCalledWith("extract-task");
+  await act(async () => vi.advanceTimersByTimeAsync(650));
+
+  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain("fixture.dem");
+  expect(container.textContent).not.toContain("另一个合成回放.dem");
+  expect(button("解析 Demo").disabled).toBe(false);
+  expect(api.start).not.toHaveBeenCalledWith(
+    { operation: "demo_metadata" },
+    ["new-drop"],
+    undefined,
+  );
+});
+
+it("关闭已导入的 Demo 会交还宿主授权并清除当前 Demo 信息", async () => {
+  const { api, drop } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await act(async () => drop({ handle: "zip-source", name: "fixture.zip" }));
+  await click("解析 Demo");
+  await click("关闭 Demo");
+
+  expect(api.closeDemo).toHaveBeenCalledWith("imported-demo");
+  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain("拖入 .dem");
+  expect(container.querySelector(".cs2-demo-row")?.textContent).not.toContain("fixture.DEM");
+  expect(container.textContent).not.toContain("合成玩家");
+  expect(button("解析 Demo").disabled).toBe(true);
 });
 
 it("环境检查期间立即显示拖入的 Demo，检查完成后才读取新文件", async () => {

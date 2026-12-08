@@ -4,18 +4,27 @@ import json
 import sys
 import traceback
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .batch_plan import format_highlights, number_highlights, plan_batch, select_highlights
-from .demo_metadata import read_demo_metadata
+from .demo_archive import extract_archive, list_archive
+from .demo_metadata import (
+    ARCHIVE_METADATA,
+    read_cached_demo_metadata,
+    read_demo_metadata,
+    read_imported_demo_metadata,
+)
 from .disk_space import recording_space_requirements, report_recording_space
 from .gameinfo import GameInfoError, run_gameinfo_watchdog
 from .models import Demo
 from .module_control import check_cancelled, module_cancellation
 from .module_tasks import (
     DEFAULT_VICTIM_AFTER_S,
+    ModuleArchiveExtract,
+    ModuleArchiveList,
     ModuleBatch,
     ModuleMetadata,
     ModuleTask,
@@ -359,6 +368,32 @@ def _module_batch(task: ModuleBatch) -> int:
     return 0
 
 
+def _import_archive(task: ModuleArchiveExtract) -> None:
+    demo = task.directory / "demo.dem"
+    metadata_path = task.directory / ARCHIVE_METADATA
+    complete = False
+    try:
+        name = extract_archive(
+            task.path,
+            task.entry_id,
+            task.directory,
+            lambda percent: _module_progress("archive-extract", percent, 100, "正在解压…"),
+        )
+        metadata = read_imported_demo_metadata(demo, name, task.path.name)
+        with metadata_path.open("x", encoding="utf-8") as output:
+            json.dump(metadata, output, ensure_ascii=False)
+        check_cancelled()
+        emit("result", archiveExtract={"name": name, "metadata": metadata})
+        complete = True
+    except OSError:
+        raise RecordError("ARCHIVE_FAILED", "无法写入解压缓存，请检查磁盘空间。") from None
+    finally:
+        if not complete:
+            for file in (demo, demo.with_name("demo.dem.info"), metadata_path):
+                with suppress(OSError):
+                    file.unlink(missing_ok=True)
+
+
 def run_module_task(task: ModuleTask) -> int:
     check_cancelled()
     if isinstance(task, ModuleBatch):
@@ -366,7 +401,16 @@ def run_module_task(task: ModuleTask) -> int:
     if isinstance(task, ModuleTool):
         emit("result", tool=validate_tool(task))
     elif isinstance(task, ModuleMetadata):
-        emit("result", metadata=read_demo_metadata(task.demo_path))
+        metadata = (
+            read_cached_demo_metadata(task.demo_path)
+            if task.imported
+            else read_demo_metadata(task.demo_path)
+        )
+        emit("result", metadata=metadata)
+    elif isinstance(task, ModuleArchiveList):
+        emit("result", archiveEntries=list_archive(task.path))
+    elif isinstance(task, ModuleArchiveExtract):
+        _import_archive(task)
     else:
         inspect_demo(
             InspectTask(

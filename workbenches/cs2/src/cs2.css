@@ -213,6 +213,40 @@ body {
   font-weight: 500;
 }
 
+.cs2-archive-dialog {
+  overflow-wrap: anywhere;
+}
+
+.cs2-archive-entries {
+  display: grid;
+  max-height: min(48vh, 24rem);
+  overflow: auto;
+  margin-top: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+}
+
+.cs2-archive-entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  cursor: pointer;
+}
+
+.cs2-archive-entry + .cs2-archive-entry {
+  border-top: 1px solid var(--border);
+}
+
+.cs2-archive-entry:has(:checked) {
+  background: var(--accent);
+}
+
+.cs2-archive-entry input {
+  accent-color: var(--primary);
+}
+
 .cs2-fields,
 .cs2-field {
   display: grid;

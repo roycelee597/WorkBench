@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from .crosshair import normalize_crosshair_code
 from .models import AliveState, Demo, Kill, Player, Round, Shot
@@ -285,14 +286,18 @@ def recorded_crosshairs(
     return available
 
 
+def has_cs2_demo_header(source: BinaryIO) -> bool:
+    return source.read(len(_CS2_HEADER)) == _CS2_HEADER
+
+
 def parse_demo(path: Path) -> Demo:
     check_cancelled()
     try:
         with path.open("rb") as source:
-            header = source.read(16)
+            header_valid = has_cs2_demo_header(source) and len(source.read(8)) == 8
     except OSError:
         raise DemoParseError("无法读取录像文件。") from None
-    if len(header) < 16 or not header.startswith(_CS2_HEADER):
+    if not header_valid:
         raise DemoParseError("文件不是有效的 CS2 录像。")
 
     try:

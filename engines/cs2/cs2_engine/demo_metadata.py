@@ -1,3 +1,4 @@
+import json
 import re
 from collections.abc import Mapping
 from datetime import datetime
@@ -5,12 +6,14 @@ from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISREG
 
 from .module_control import check_cancelled
+from .output_naming import BatchNaming
+from .parser import has_cs2_demo_header
 from .record_task import RecordError, validate_record_path
 
-_CS2_STAMP = b"PBDEMS2\0"
 _GAME_RULES = ("is_valve_dedicated_server", "is_matchmaking")
 _FACEIT_SERVER = re.compile(r"(?<![\w.-])(?:www\.)?faceit\.com(?![\w.-])", re.ASCII)
 _INFO_LIMIT = 1024**2
+ARCHIVE_METADATA = "metadata.json"
 
 
 def _true_flag(value: object) -> bool:
@@ -36,7 +39,7 @@ def guess_platform(header: Mapping[str, object], filename: str) -> str:
 def _header_and_rules(path: Path) -> dict[str, object]:
     try:
         with path.open("rb") as demo:
-            if demo.read(len(_CS2_STAMP)) != _CS2_STAMP:
+            if not has_cs2_demo_header(demo):
                 return {}
         from demoparser2 import DemoParser
 
@@ -114,7 +117,7 @@ def _sidecar_match_time(demo: Path) -> datetime | None:
             not S_ISREG(file.st_mode)
             or getattr(file, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
             or file.st_size > _INFO_LIMIT
-            or validate_record_path(sidecar).parent != demo.parent
+            or sidecar.resolve().parent != demo.parent
         ):
             return None
         with sidecar.open("rb") as stream:
@@ -128,10 +131,45 @@ def _sidecar_match_time(demo: Path) -> datetime | None:
 
 def read_demo_metadata(path: Path) -> dict[str, str]:
     path = validate_record_path(path)
-    platform = guess_platform(_header_and_rules(path), path.name)
+    return _demo_metadata(path, path.name)
+
+
+def read_imported_demo_metadata(path: Path, entry_name: str, archive_name: str) -> dict[str, str]:
+    """从经过宿主校验的缓存 Demo 中读取与普通 Demo 相同的元数据。"""
+    return _demo_metadata(path, entry_name, archive_name)
+
+
+def read_cached_demo_metadata(demo: Path) -> dict[str, str]:
+    metadata_file = demo.with_name(ARCHIVE_METADATA)
+    try:
+        state = metadata_file.lstat()
+        if (
+            S_ISREG(state.st_mode)
+            and not getattr(state, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+            and state.st_size <= 512
+        ):
+            with metadata_file.open("rb") as stream:
+                data = json.loads(stream.read(513))
+            if isinstance(data, dict) and data.get("timeSource") in ("match", "archive"):
+                naming = BatchNaming.from_fields(data.get("platform"), data.get("matchTime"))
+                return {
+                    "platform": naming.platform,
+                    "matchTime": naming.match_time,
+                    "timeSource": data["timeSource"],
+                }
+    except (OSError, ValueError, RecordError):
+        pass
+    raise RecordError("ARCHIVE_FAILED", "无法读取已解压的 Demo 信息，请重新拖入。")
+
+
+def _demo_metadata(path: Path, name: str, archive_name: str | None = None) -> dict[str, str]:
+    header = _header_and_rules(path)
+    platform = guess_platform(header, name)
+    if platform == "其他" and archive_name is not None:
+        platform = guess_platform(header, archive_name)
     check_cancelled()
     match_time = _sidecar_match_time(path)
-    time_source = "match" if match_time is not None else "file"
+    time_source = "match" if match_time is not None else ("archive" if archive_name else "file")
     if match_time is None:
         try:
             match_time = datetime.fromtimestamp(path.stat().st_mtime)
