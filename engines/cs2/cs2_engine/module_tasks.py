@@ -20,6 +20,7 @@ from .record_task import (
     validate_record_path,
 )
 from .recording import _ffmpeg_location, _game_location, _hlae_location
+from .scoring import RecordingContent
 
 DEFAULT_VICTIM_AFTER_S = 1
 _MAX_INPUT = 64 * 1024
@@ -31,6 +32,7 @@ _RUN_CONTROL_DIR = re.compile(r"[0-9a-f]{32}")
 class ModuleInspect:
     demo_path: Path
     player_id: str | None
+    include_recording_choices: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +79,7 @@ class ModuleBatch:
     my_crosshair_code: str | None = field(default=None, repr=False)
     hide_all_ui: bool = False
     xray_by_highlight: dict[int, bool] = field(default_factory=dict)
+    content: RecordingContent = field(default_factory=RecordingContent)
 
 
 type ModuleTask = (
@@ -215,6 +218,18 @@ def _flag(fields: dict, key: str, default: bool = False) -> bool:
     return value
 
 
+def parse_recording_content(value: object) -> RecordingContent:
+    fields = _object(value, {"highlights", "snipers", "kills"})
+    try:
+        return RecordingContent(
+            highlights=_flag(fields, "highlights", True),
+            snipers=_flag(fields, "snipers"),
+            kills=_flag(fields, "kills"),
+        )
+    except ValueError as error:
+        raise _invalid(str(error)) from None
+
+
 def _highlight_xray(value: object, ids: list[int]) -> dict[int, bool]:
     selected = {str(id_): id_ for id_ in ids}
     if (
@@ -271,6 +286,7 @@ def _batch(
         else None,
         hide_all_ui=_flag(fields, "hideAllUi"),
         xray_by_highlight=_highlight_xray(fields.get("xrayByHighlight", {}), ids),
+        content=parse_recording_content(fields.get("recordingContent", {})),
     )
 
 
@@ -310,12 +326,14 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
         _paths(executables, 0)
         return ModuleArchiveExtract(archive, entry, directory), cancel_file
     if operation == "inspect":
-        _object(fields, {"operation", "playerId"})
+        _object(fields, {"operation", "playerId", "includeRecordingChoices"})
         (demo,) = _paths(paths, 1, archive_directory=directory)
         _paths(executables, 0)
         player = fields.get("playerId")
         return ModuleInspect(
-            _demo(demo), _player(player) if player is not None else None
+            _demo(demo),
+            _player(player) if player is not None else None,
+            _flag(fields, "includeRecordingChoices"),
         ), cancel_file
     if operation == "demo_metadata":
         _object(fields, {"operation"})
@@ -346,6 +364,7 @@ def read_module_task(source: BinaryIO) -> tuple[ModuleTask, Path | None]:
                 "keepRaw",
                 "platform",
                 "matchTime",
+                "recordingContent",
             }
             | ({"myCrosshairCode"} if operation == "record" else set()),
         )
@@ -386,6 +405,7 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
             "platform",
             "match_time",
             "my_crosshair_code",
+            "recording_content",
         },
     )
 
@@ -414,6 +434,7 @@ def read_batch_file(task: dict, base: Path) -> ModuleBatch:
             "victimAfter": task.get("victim_after", DEFAULT_VICTIM_AFTER_S),
             "keepRaw": task.get("keep_raw", False),
             "myCrosshairCode": task.get("my_crosshair_code"),
+            "recordingContent": task.get("recording_content", {}),
         },
         (path("demo_path"), output, work),
         (path("cs2_path"), path("hlae_path"), path("ffmpeg_path")),

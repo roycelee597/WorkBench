@@ -151,6 +151,70 @@ def test_overlapping_highlights_include_each_enemy_death_once_and_keep_unknown_v
     assert all(clip.segment.start_tick == 20 for clip in victims)
 
 
+@pytest.mark.parametrize("victim_compilation", [False, True])
+def test_extra_clips_keep_numbering_and_chronology_and_use_only_their_own_kills(victim_compilation):
+    round_ = Round(
+        4,
+        80,
+        950,
+        2,
+        kills=(
+            _kill(400, "same-tick-unscheduled"),
+            Kill(400, "target", "sniper-victim", 2, 3, "awp"),
+            _kill(650, "first-generic-victim"),
+            _kill(660, "second-generic-victim"),
+            _kill(800, "highlight-victim"),
+        ),
+    )
+    highlight = _highlight(4, 690, 890, "onetap")
+    sniper = dict(_highlight(4, 210, 500, "sniper"), kill_indices=[1], kill_ticks=[400])
+    generic = dict(_highlight(4, 455, 750, "kill"), kill_indices=[2, 3], kill_ticks=[650, 660])
+    selected = number_highlights([highlight, sniper, generic])
+    clips = plan_batch(
+        Demo(64, (), (round_,)),
+        "target",
+        selected,
+        victim_before=3,
+        victim_after=1,
+        victim_compilation=victim_compilation,
+        xray_by_highlight={1: False, 2: True},
+    )
+
+    # 列表的现有高光编号在前，录制及拼接仍按实际时间排列。
+    assert [entry["id"] for entry in selected] == [1, 2, 3]
+    players = [clip for clip in clips if clip.perspective == "player"]
+    assert [clip.segment.index for clip in players] == [2, 3, 1]
+    assert [clip.kind for clip in players] == ["sniper", "kill", "onetap"]
+    assert [clip.filename for clip in players] == [
+        "002-r04-狙杀.mp4",
+        "003-r04-击杀.mp4",
+        "001-r04-onetap.mp4",
+    ]
+    assert [clip.segment.duration_s for clip in players] == [290 / 64, 295 / 64, 200 / 64]
+    assert [clip.xray for clip in players] == [True, None, False]
+    victims = [clip for clip in clips if clip.perspective == "victim"]
+    if not victim_compilation:
+        assert not victims
+        return
+    assert [(clip.segment.index, clip.kill_index, clip.target_id) for clip in victims] == [
+        (2, 1, "sniper-victim"),
+        (3, 1, "first-generic-victim"),
+        (3, 2, "second-generic-victim"),
+        (1, 1, "highlight-victim"),
+    ]
+    assert [(clip.segment.start_tick, clip.segment.end_tick) for clip in victims] == [
+        (208, 464),
+        (458, 714),
+        (468, 724),
+        (608, 864),
+    ]
+    assert [clip.filename for clip in victims[:2]] == [
+        "002-r04-狙杀-victim-01.mp4",
+        "003-r04-击杀-victim-01.mp4",
+    ]
+    assert all(clip.xray is None for clip in victims)
+
+
 @pytest.mark.parametrize("before, after", [(-1, 1), (0, 1), (float("nan"), 1), (1, float("inf"))])
 def test_invalid_victim_timing_is_rejected(before, after):
     with pytest.raises(RecordError, match="死亡前秒数须大于零"):
@@ -227,4 +291,6 @@ def test_list_help_explains_which_inspect_numbers_match(capsys):
         cli.main(["list-highlights", "--help"])
 
     assert result.value.code == 0
-    assert "只与使用默认类型和规则的 inspect 结果一致" in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    assert "使用相同选项与规则时，编号与 inspect 一致" in help_text
+    assert all(flag in help_text for flag in ("--no-highlights", "--all-snipers", "--all-kills"))

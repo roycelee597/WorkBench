@@ -38,6 +38,7 @@ class Rules:
     merge_gap_s: float = 2.0
     victim_pre_s: float = 2.0
     victim_post_s: float = 0.5
+    sniper_weapons: tuple[str, ...] = ("awp", "ssg08")
 
 
 def weapon_name(value: str) -> str:

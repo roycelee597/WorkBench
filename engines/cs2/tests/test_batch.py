@@ -47,15 +47,19 @@ def _task_and_tools(tmp_path):
 
 
 @pytest.mark.parametrize("perspective", ["both", "player", "victim"])
-def test_batch_separates_perspectives_without_changing_outputs(tmp_path, monkeypatch, perspective):
+@pytest.mark.parametrize("kinds", [("clutch", "multikill"), ("sniper", "kill")])
+def test_batch_separates_perspectives_without_changing_outputs(
+    tmp_path, monkeypatch, perspective, kinds
+):
     task, tools = _task_and_tools(tmp_path)
+    first, second = kinds
     players = (
-        BatchClip("player", Segment(3, 320, 640, 5), 2, "clutch", _PLAYER),
-        BatchClip("player", Segment(4, 960, 1152, 3), 3, "multikill", _PLAYER),
+        BatchClip("player", Segment(3, 320, 640, 5), 2, first, _PLAYER),
+        BatchClip("player", Segment(4, 960, 1152, 3), 3, second, _PLAYER),
     )
     victims = (
-        BatchClip("victim", Segment(3, 224, 384, 2.5), 2, "clutch", _VICTIM, 1, 352),
-        BatchClip("victim", Segment(3, 520, 624, 1.625), 2, "clutch", _VICTIM, 2, 560),
+        BatchClip("victim", Segment(3, 224, 384, 2.5), 2, first, _VICTIM, 1, 352),
+        BatchClip("victim", Segment(3, 520, 624, 1.625), 2, first, _VICTIM, 2, 560),
     )
     groups = {"player": players, "victim": victims}
     expected = ("player", "victim") if perspective == "both" else (perspective,)
@@ -111,8 +115,12 @@ def test_batch_separates_perspectives_without_changing_outputs(tmp_path, monkeyp
     assert summary["single_session_elapsed_s"] == 2 * len(expected)
     assert summary["individual_attempts"] == 0
     assert [
-        (row["id"], row["kill_index"], Path(row["output"]).name) for row in summary["segments"]
-    ] == [(clip.segment.index, clip.kill_index, clip.filename) for clip in clips]
+        (row["id"], row["kill_index"], row["kind"], Path(row["output"]).name)
+        for row in summary["segments"]
+    ] == [(clip.segment.index, clip.kill_index, clip.kind, clip.filename) for clip in clips]
+    saved = Path(summary["output_dir"]) / "batch-results.json"
+    persisted = json.loads(saved.read_text(encoding="utf-8"))
+    assert persisted["segments"] == summary["segments"]
     assert compositions == {
         ("高光合集.mp4" if view == "player" else "受害者合集.mp4"): [
             clip.filename for clip in groups[view]

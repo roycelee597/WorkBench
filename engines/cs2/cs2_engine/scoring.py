@@ -34,6 +34,30 @@ class HighlightPreview(CapturePart):
     duration_s: float
     victim_povs: list[VictimPreview]
     parts: NotRequired[list[CapturePart]]
+    kill_ticks: NotRequired[list[int]]
+    kill_indices: NotRequired[list[int]]
+
+
+@dataclass(frozen=True, slots=True)
+class RecordingContent:
+    highlights: bool = True
+    snipers: bool = False
+    kills: bool = False
+
+    def __post_init__(self) -> None:
+        if not (self.highlights or self.snipers or self.kills):
+            raise ValueError("请至少选择一种录制内容。")
+
+
+_RECORDING_CHOICES = {
+    "h": RecordingContent(),
+    "s": RecordingContent(highlights=False, snipers=True),
+    "k": RecordingContent(highlights=False, kills=True),
+    "hs": RecordingContent(snipers=True),
+    "hk": RecordingContent(kills=True),
+    "sk": RecordingContent(highlights=False, snipers=True, kills=True),
+    "hsk": RecordingContent(snipers=True, kills=True),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,13 +273,13 @@ def _multikill_parts(
 
 def _score_round(
     round_: Round,
+    kills: list[Kill],
     player_id: str,
     highlights: Collection[str],
     rules: Rules,
     rate: float,
     victim_pov: bool,
 ) -> Iterator[HighlightPreview]:
-    kills = _enemy_kills(round_, player_id)
     kill_ticks = [kill.tick for kill in kills]
     candidates = sorted(
         _candidates(round_, kills, player_id, rules, rate), key=lambda item: item.start_tick
@@ -300,6 +324,128 @@ def _score_round(
         yield preview
 
 
+def _nearby_kills(indices: Iterable[int], kills: list[Kill], gap: int) -> Iterator[list[int]]:
+    group: list[int] = []
+    for index in indices:
+        if group and kills[index].tick - kills[group[-1]].tick > gap:
+            yield group
+            group = []
+        group.append(index)
+    if group:
+        yield group
+
+
+def _score_extra_round(
+    round_: Round,
+    kills: list[Kill],
+    available: Collection[int],
+    snipers: set[int],
+    content: RecordingContent,
+    rules: Rules,
+    rate: float,
+    victim_pov: bool,
+) -> Iterator[HighlightPreview]:
+    eligible = (index for index in available if content.kills or index in snipers)
+    gap = floor(_tick_distance(rules.merge_gap_s, rate))
+    pre = ceil(_tick_distance(rules.pre_s, rate))
+    post = ceil(_tick_distance(rules.post_s, rate))
+    for group in _nearby_kills(eligible, kills, gap):
+        ticks = [kills[index].tick for index in group]
+        kind = "sniper" if content.snipers and not snipers.isdisjoint(group) else "kill"
+        start = max(round_.start_tick, ticks[0] - pre)
+        end = min(_clip_end(round_), ticks[-1] + post)
+        yield {
+            "round": round_.number,
+            "types": [kind],
+            "tags": [],
+            "start_tick": start,
+            "end_tick": end,
+            "duration_s": (end - start) / rate,
+            "victim_povs": _victim_previews(round_, kills, set(group), rules, rate)
+            if victim_pov
+            else [],
+            "kill_ticks": ticks,
+            "kill_indices": group,
+        }
+
+
+def _score_contents(
+    demo: Demo,
+    player_id: str,
+    highlights: Collection[str],
+    rules: Rules,
+    choices: dict[str, RecordingContent],
+    victim_pov: bool,
+) -> dict[str, list[HighlightPreview]]:
+    rate = demo.tick_rate
+    if not isfinite(rate) or rate <= 0:
+        raise ValueError("demo 的 tick 频率必须大于零")
+
+    want_highlights = bool(highlights) and any(choice.highlights for choice in choices.values())
+    want_extras = {
+        name: choice for name, choice in choices.items() if choice.snipers or choice.kills
+    }
+    high_previews: list[HighlightPreview] = []
+    extras: dict[str, list[HighlightPreview]] = {name: [] for name in choices}
+    if not want_highlights and not want_extras:
+        return extras
+
+    for round_ in sorted(demo.rounds, key=lambda item: (item.start_tick, item.number)):
+        kills = _enemy_kills(round_, player_id)
+        round_highlights = (
+            list(_score_round(round_, kills, player_id, highlights, rules, rate, victim_pov))
+            if want_highlights
+            else []
+        )
+        high_previews.extend(round_highlights)
+        if not want_extras or not kills:
+            continue
+
+        all_indices = range(len(kills))
+        remaining = [
+            index
+            for index, kill in enumerate(kills)
+            if not any(
+                clip["start_tick"] <= kill.tick <= clip["end_tick"] for clip in round_highlights
+            )
+        ]
+        snipers = {
+            index
+            for index, kill in enumerate(kills)
+            if weapon_name(kill.weapon) in rules.sniper_weapons
+        }
+        for name, choice in want_extras.items():
+            extras[name].extend(
+                _score_extra_round(
+                    round_,
+                    kills,
+                    remaining if choice.highlights else all_indices,
+                    snipers,
+                    choice,
+                    rules,
+                    rate,
+                    victim_pov,
+                )
+            )
+
+    for name, choice in choices.items():
+        extras[name].sort(key=lambda clip: (clip["round"], clip["start_tick"]))
+        if choice.highlights:
+            extras[name] = high_previews + extras[name]
+    return extras
+
+
+def recording_choices(
+    demo: Demo,
+    player_id: str,
+    highlights: Collection[str],
+    rules: Rules,
+    *,
+    victim_pov: bool = False,
+) -> dict[str, list[HighlightPreview]]:
+    return _score_contents(demo, player_id, highlights, rules, _RECORDING_CHOICES, victim_pov)
+
+
 def score_demo(
     demo: Demo,
     player_id: str,
@@ -307,16 +453,8 @@ def score_demo(
     rules: Rules,
     *,
     victim_pov: bool = False,
+    content: RecordingContent = RecordingContent(),
 ) -> list[HighlightPreview]:
-    if not isfinite(demo.tick_rate) or demo.tick_rate <= 0:
-        raise ValueError("demo 的 tick 频率必须大于零")
-    if not highlights:
-        return []
-
-    previews: list[HighlightPreview] = []
-    for round_ in sorted(demo.rounds, key=lambda item: (item.start_tick, item.number)):
-        round_previews = _score_round(
-            round_, player_id, highlights, rules, demo.tick_rate, victim_pov
-        )
-        previews.extend(round_previews)
-    return previews
+    return _score_contents(demo, player_id, highlights, rules, {"selected": content}, victim_pov)[
+        "selected"
+    ]

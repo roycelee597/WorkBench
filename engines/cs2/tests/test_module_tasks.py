@@ -109,6 +109,53 @@ def test_native_inspect_outputs_players_and_numbered_highlights(monkeypatch, cap
     assert highlight["types"] == ["knife", "special"]
 
 
+def test_native_inspect_calculates_all_content_choices_from_one_parse(
+    monkeypatch, capsys, synthetic
+):
+    parse = cli._parse_demo
+    calls = []
+
+    def observe(path):
+        calls.append(path)
+        return parse(path)
+
+    monkeypatch.setattr(cli, "_parse_demo", observe)
+    _stdin(
+        monkeypatch,
+        {
+            "input": {"operation": "inspect", "playerId": _PLAYER, "includeRecordingChoices": True},
+            "paths": [str(synthetic.demo)],
+        },
+    )
+    assert cli.main([]) == 0
+    assert calls == [synthetic.demo]
+    result = _messages(capsys)[-1]["inspect"]
+    choices = result["recordingChoices"]
+    assert set(choices) == {"h", "s", "k", "hs", "hk", "sk", "hsk"}
+    assert choices["h"] == choices["hsk"] == result["highlights"]
+    assert not choices["s"]
+    assert choices["k"][0]["types"] == ["kill"]
+
+
+def test_native_preflight_checks_the_selected_content(monkeypatch, capsys, synthetic):
+    def requirements(_output, _work, durations, **options):
+        assert tuple(durations) == (4.5, 4)
+        assert options["split_duration_s"] == 0
+        return []
+
+    monkeypatch.setattr(cli, "recording_space_requirements", requirements)
+    _stdin(
+        monkeypatch,
+        synthetic.request(
+            "preflight",
+            recordingContent={"highlights": False, "kills": True},
+            victimCompilation=True,
+        ),
+    )
+    assert cli.main([]) == 0
+    assert _messages(capsys)[-1]["preflight"]["sufficient"]
+
+
 def test_native_request_cannot_use_paths_in_input(monkeypatch, capsys, synthetic):
     _stdin(
         monkeypatch,
@@ -441,6 +488,10 @@ def test_native_preflight_checks_the_retained_multikill_takes(monkeypatch, capsy
         {"xrayByHighlight": {"01": True}},
         {"xrayByHighlight": {"2": True}},
         {"xrayByHighlight": {"victim": True}},
+        {"recordingContent": {"highlights": False}},
+        {"recordingContent": {"highlights": False, "kills": "true"}},
+        {"recordingContent": {"unknown": True}},
+        {"recordingContent": None},
         {"unexpectedSetting": True},
     ],
 )

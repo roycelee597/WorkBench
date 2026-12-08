@@ -7,6 +7,8 @@ from .models import Demo
 from .record_task import RecordError, Segment, segment_from_preview
 from .scoring import _clip_end, _enemy_kills, _tick_distance
 
+_FILE_KINDS = {"sniper": "狙杀", "kill": "击杀"}
+
 
 @dataclass(frozen=True, slots=True)
 class BatchClip:
@@ -21,14 +23,15 @@ class BatchClip:
 
     @property
     def filename(self) -> str:
-        stem = f"{self.segment.index:03d}-r{self.round_number:02d}-{self.kind}"
+        kind = _FILE_KINDS.get(self.kind, self.kind)
+        stem = f"{self.segment.index:03d}-r{self.round_number:02d}-{kind}"
         if self.kill_index is not None:
             stem += f"-victim-{self.kill_index:02d}"
         return stem + ".mp4"
 
 
 def number_highlights(highlights: Sequence[dict]) -> list[dict]:
-    """沿用 P1 原有顺序，使批量编号与已有单段录制编号一致。"""
+    """高光沿用 P1 编号，评分结果中的补充片段依次追加编号。"""
     return [dict(highlight, id=index) for index, highlight in enumerate(highlights, 1)]
 
 
@@ -109,6 +112,7 @@ def plan_batch(
 
     player_clips = []
     victim_clips = []
+    kills_by_round = {}
     seen: set[tuple[int, int]] = set()
     for highlight in sorted(selected, key=lambda item: (item["start_tick"], item["id"])):
         number, round_number = highlight["id"], highlight["round"]
@@ -139,11 +143,17 @@ def plan_batch(
         )
         if not victim_compilation:
             continue
-        kills = [
-            (index, kill)
-            for index, kill in enumerate(_enemy_kills(round_, player_id))
-            if start <= kill.tick <= end
-        ]
+        if round_.start_tick not in kills_by_round:
+            kills_by_round[round_.start_tick] = _enemy_kills(round_, player_id)
+        round_kills = kills_by_round[round_.start_tick]
+        indices = highlight.get("kill_indices")
+        # 补充片段只录对应的击杀。同一 tick 的其它击杀和窗口边缘的相邻击杀可能不在这一组。
+        if indices is None:
+            kills = (
+                (index, kill) for index, kill in enumerate(round_kills) if start <= kill.tick <= end
+            )
+        else:
+            kills = ((index, round_kills[index]) for index in indices)
         for ordinal, (index, kill) in enumerate(kills, 1):
             key = (round_.start_tick, index)
             if key in seen:

@@ -1,18 +1,21 @@
 """合成事件覆盖高光判定及其时间窗口边界。"""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import pytest
 
+from cs2_engine import scoring
 from cs2_engine.models import AliveState, Demo, Kill, Player, Round, Shot
 from cs2_engine.rules import HIGHLIGHT_TYPES, Rules, parse_rules
-from cs2_engine.scoring import HighlightPreview, score_demo
+from cs2_engine.scoring import HighlightPreview, RecordingContent, recording_choices, score_demo
 
 TARGET = "target"
 TEAMMATE = "teammate"
 ENEMIES = ("enemy-a", "enemy-b", "enemy-c", "enemy-d", "enemy-e")
 TICK_RATE = 10.0
 DEFAULT_RULES = Rules()
+DEFAULT_CONTENT = RecordingContent()
 
 
 def enemy_kill(tick: int, victim: str, weapon: str = "ak47") -> Kill:
@@ -24,9 +27,10 @@ def score(
     types: tuple[str, ...] = HIGHLIGHT_TYPES,
     rules: Rules = DEFAULT_RULES,
     victim_pov: bool = False,
+    content: RecordingContent = DEFAULT_CONTENT,
 ) -> list[HighlightPreview]:
     demo = Demo(TICK_RATE, (Player(TARGET, "合成玩家"),), rounds)
-    return score_demo(demo, TARGET, types, rules, victim_pov=victim_pov)
+    return score_demo(demo, TARGET, types, rules, victim_pov=victim_pov, content=content)
 
 
 def windows(clips: list[HighlightPreview]) -> list[tuple[int, int, int]]:
@@ -344,3 +348,167 @@ def test_task_rules_can_change_thresholds_window_lengths_and_special_labels():
 def test_invalid_rule_values_are_rejected(invalid):
     with pytest.raises(ValueError):
         parse_rules(invalid)
+
+
+def test_default_recording_content_preserves_legacy_output():
+    round_ = Round(
+        1,
+        100,
+        600,
+        2,
+        (enemy_kill(200, ENEMIES[0], "knife"), enemy_kill(300, ENEMIES[1], "awp")),
+    )
+    demo = Demo(TICK_RATE, (Player(TARGET, "合成玩家"),), (round_,))
+
+    assert score_demo(demo, TARGET, HIGHLIGHT_TYPES, DEFAULT_RULES) == [
+        {
+            "round": 1,
+            "start_tick": 170,
+            "end_tick": 215,
+            "duration_s": 4.5,
+            "types": ["knife", "special"],
+            "tags": ["knife"],
+            "victim_povs": [],
+        }
+    ]
+    assert score_demo(demo, TARGET, (), DEFAULT_RULES) == []
+    with pytest.raises(ValueError, match="请至少选择一种录制内容"):
+        RecordingContent(highlights=False)
+
+
+def test_snipers_normalize_weapon_names_and_ignore_auto_snipers_and_non_enemy_kills():
+    first = enemy_kill(200, ENEMIES[0], " Weapon_AWP ")
+    kills = (
+        first,
+        enemy_kill(260, ENEMIES[1], "SSG08"),
+        enemy_kill(320, ENEMIES[2], "scar20"),
+        enemy_kill(380, ENEMIES[3], "g3sg1"),
+        replace(first, tick=440, victim_id=TEAMMATE, victim_team=2),
+        replace(first, tick=500, victim_id=TARGET),
+        replace(first, tick=560, attacker_id=TEAMMATE),
+    )
+    round_ = Round(1, 100, 600, 2, kills)
+
+    clips = score(round_, content=RecordingContent(highlights=False, snipers=True))
+
+    assert [clip["kill_ticks"] for clip in clips] == [[200], [260]]
+    assert [clip["types"] for clip in clips] == [["sniper"], ["sniper"]]
+    all_kills = score(round_, content=RecordingContent(highlights=False, kills=True))
+    assert [clip["kill_ticks"] for clip in all_kills] == [[200], [260], [320], [380]]
+    assert all(clip["types"] == ["kill"] for clip in all_kills)
+    custom = parse_rules({"sniper_weapons": ["weapon_SCAR20"]})
+    assert custom.sniper_weapons == ("scar20",)
+    assert [
+        clip["kill_ticks"]
+        for clip in score(
+            round_, rules=custom, content=RecordingContent(highlights=False, snipers=True)
+        )
+    ] == [[320]]
+
+
+def test_extra_clips_merge_at_exact_gap_keep_sniper_priority_and_stay_in_round():
+    first = Round(
+        1,
+        190,
+        245,
+        2,
+        (
+            enemy_kill(200, ENEMIES[0]),
+            enemy_kill(220, ENEMIES[1], "awp"),
+            enemy_kill(241, ENEMIES[2]),
+        ),
+        clip_end_tick=248,
+    )
+    second = Round(2, 249, 300, 2, (enemy_kill(250, ENEMIES[0], "ssg08"),))
+
+    clips = score(second, first, content=RecordingContent(False, True, True), victim_pov=True)
+
+    assert windows(clips) == [(1, 190, 235), (1, 211, 248), (2, 249, 265)]
+    assert [clip["duration_s"] for clip in clips] == [4.5, 3.7, 1.6]
+    assert [clip["types"] for clip in clips] == [["sniper"], ["kill"], ["sniper"]]
+    assert [clip["kill_ticks"] for clip in clips] == [[200, 220], [241], [250]]
+    assert [pov["death_tick"] for pov in clips[0]["victim_povs"]] == [200, 220]
+    assert all("parts" not in clip for clip in clips)
+
+
+def test_sniper_only_preserves_exact_membership_for_two_kills_at_same_tick():
+    kills = (enemy_kill(200, ENEMIES[0]), enemy_kill(200, ENEMIES[1], "awp"))
+    round_ = Round(1, 100, 600, 2, kills)
+
+    [clip] = score(round_, content=RecordingContent(False, True), victim_pov=True)
+
+    assert clip["kill_indices"] == [1]
+    assert clip["kill_ticks"] == [200]
+    assert [pov["steamid64"] for pov in clip["victim_povs"]] == [ENEMIES[1]]
+
+
+def test_multikill_takes_priority_over_all_its_kills_when_enabled():
+    kills = (
+        enemy_kill(200, ENEMIES[0], "awp"),
+        enemy_kill(400, ENEMIES[1]),
+        enemy_kill(480, ENEMIES[2], "ssg08"),
+    )
+    round_ = Round(1, 100, 600, 2, kills)
+
+    [high] = score(round_, content=RecordingContent(True, True, True))
+    extras = score(round_, content=RecordingContent(False, True, True))
+
+    assert high["types"] == ["multikill"]
+    assert "parts" in high
+    assert [clip["kill_ticks"] for clip in extras] == [[200], [400], [480]]
+
+
+def test_clutch_has_priority_at_both_window_boundaries_and_keeps_extra_after_highlights():
+    kills = (
+        enemy_kill(199, ENEMIES[0], "awp"),
+        enemy_kill(200, ENEMIES[1], "awp"),
+        enemy_kill(340, ENEMIES[2]),
+    )
+    two_opponents = AliveState(200, {2: frozenset({TARGET}), 3: frozenset(ENEMIES[1:3])})
+    round_ = Round(1, 100, 340, 2, kills, alive_states=(two_opponents,))
+
+    clips = score(round_, types=("clutch",), content=RecordingContent(True, True, True))
+    extras = score(round_, types=("clutch",), content=RecordingContent(False, True, True))
+
+    assert clips[0]["start_tick"] == 200
+    assert clips[0]["end_tick"] == 340
+    assert [clip["kill_ticks"] for clip in clips[1:]] == [[199]]
+    assert [clip["kill_ticks"] for clip in extras] == [[199, 200], [340]]
+
+
+def test_knife_window_excludes_other_kills_in_padding_even_without_matching_tags():
+    kills = (
+        enemy_kill(169, ENEMIES[0], "awp"),
+        enemy_kill(170, ENEMIES[1], "awp"),
+        enemy_kill(200, ENEMIES[2], "knife"),
+        enemy_kill(215, ENEMIES[3]),
+        enemy_kill(216, ENEMIES[4]),
+    )
+    round_ = Round(1, 100, 500, 2, kills)
+
+    clips = score(round_, types=("knife",), content=RecordingContent(True, True, True))
+    extras = score(round_, types=("knife",), content=RecordingContent(False, True, True))
+
+    assert windows(clips) == [(1, 170, 215), (1, 139, 184), (1, 186, 231)]
+    assert [clip["kill_ticks"] for clip in clips[1:]] == [[169], [216]]
+    assert [clip["kill_ticks"] for clip in extras] == [[169, 170], [200, 215, 216]]
+
+
+def test_recording_choices_reuse_enemy_kills_and_legacy_preview_scoring():
+    kills = (enemy_kill(200, ENEMIES[0], "knife"), enemy_kill(300, ENEMIES[1], "awp"))
+    first = Round(1, 100, 500, 2, kills)
+    second = Round(2, 501, 800, 2, (enemy_kill(600, ENEMIES[0]),))
+    demo = Demo(TICK_RATE, (Player(TARGET, "合成玩家"),), (first, second))
+    types = ("knife",)
+
+    with (
+        patch.object(scoring, "_enemy_kills", wraps=scoring._enemy_kills) as enemy_kills,
+        patch.object(scoring, "_score_round", wraps=scoring._score_round) as score_round,
+    ):
+        choices = recording_choices(demo, TARGET, types, DEFAULT_RULES)
+
+    assert enemy_kills.call_count == score_round.call_count == 2
+    assert set(choices) == {"h", "s", "k", "hs", "hk", "sk", "hsk"}
+    for key, clips in choices.items():
+        content = RecordingContent("h" in key, "s" in key, "k" in key)
+        assert clips == score_demo(demo, TARGET, types, DEFAULT_RULES, content=content)

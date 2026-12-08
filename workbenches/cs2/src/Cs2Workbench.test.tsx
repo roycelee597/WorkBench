@@ -32,8 +32,45 @@ const highlights = [
     ],
     duration_s: 11.5,
   },
-  { id: 2, round: 6, types: ["clutch"], tags: [], duration_s: 4.8 },
+  {
+    id: 2,
+    round: 6,
+    types: ["clutch"],
+    tags: [],
+    start_tick: 2400,
+    end_tick: 2707,
+    duration_s: 4.8,
+  },
 ];
+const individualKill = {
+  id: 1,
+  round: 2,
+  types: ["kill"],
+  tags: [],
+  start_tick: 210,
+  end_tick: 498,
+  duration_s: 4.5,
+  kill_indices: [0],
+  kill_ticks: [402],
+};
+const sniperKill = {
+  ...individualKill,
+  round: 7,
+  types: ["sniper"],
+  start_tick: 2900,
+  end_tick: 3188,
+  kill_ticks: [3092],
+};
+const sniperAsKill = { ...sniperKill, id: 2, types: ["kill"] };
+const recordingChoices = {
+  h: highlights,
+  s: [sniperKill],
+  k: [individualKill, sniperAsKill],
+  hs: [...highlights, { ...sniperKill, id: 3 }],
+  hk: [...highlights, { ...individualKill, id: 3 }, { ...sniperAsKill, id: 4 }],
+  sk: [individualKill, { ...sniperKill, id: 2 }],
+  hsk: [...highlights, { ...individualKill, id: 3 }, { ...sniperKill, id: 4 }],
+};
 const path = (role: PathRole) => ({
   handle: `fixture-${role}`,
   name: role === "demo" ? "fixture.dem" : role,
@@ -119,7 +156,11 @@ function fixture() {
           status: "succeeded",
           result: {
             type: "result",
-            inspect: { players, highlights: task.playerId ? highlights : [] },
+            inspect: {
+              players,
+              highlights: task.playerId ? highlights : [],
+              ...(task.includeRecordingChoices && { recordingChoices }),
+            },
           },
         });
       } else if (task.operation === "preflight") {
@@ -276,10 +317,26 @@ const editTime = (value: string) => editInput("用于命名的时间", value);
 
 function rowXray(id: number) {
   const input = container.querySelector<HTMLInputElement>(
-    `input[aria-label="显示高光 ${id} 的 X 光轮廓"]`,
+    `input[aria-label^="显示"][aria-label$=" ${id} 的 X 光轮廓"]`,
   );
   if (!input) throw new Error(`未找到高光 ${id} 的 X 光开关`);
   return input;
+}
+
+function rowPick(id: number) {
+  const input = container.querySelector<HTMLInputElement>(
+    `input[aria-label^="选择"][aria-label$=" ${id}"]`,
+  );
+  if (!input) throw new Error(`未找到片段 ${id} 的选择开关`);
+  return input;
+}
+
+function checkBox(label: string) {
+  return field(label).querySelector("input")!;
+}
+
+async function toggleCheckBox(label: string) {
+  await act(async () => checkBox(label).click());
 }
 
 async function demoAndDirectories() {
@@ -340,6 +397,119 @@ it("根据合成结果筛选及勾选高光，只有通过本次空间预检才�
       .click(),
   );
   expect(api.openOutput).toHaveBeenCalledWith("record-task", compilation);
+});
+
+it("默认仅录制高光，保留手动勾选，关闭所有录制内容后阻止预检和录制", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  expect(api.start).toHaveBeenCalledWith(
+    { operation: "inspect", playerId: players[0]!.steamid64, includeRecordingChoices: true },
+    ["fixture-demo"],
+    undefined,
+  );
+  expect(["录制高光", "全部狙杀", "全部击杀"].map((label) => checkBox(label).checked)).toEqual([
+    true,
+    false,
+    false,
+  ]);
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+  expect([rowPick(1).checked, rowPick(2).checked]).toEqual([false, false]);
+  expect(container.textContent).toContain("已选 0 个高光");
+  await click("全选");
+  await click("检查磁盘空间");
+  expect(button("开始录制").disabled).toBe(false);
+  await toggleCheckBox("录制高光");
+  expect(container.textContent).toContain("请至少选择一种录制内容");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
+  expect(button("开始录制").disabled).toBe(true);
+  expect(button("检查磁盘空间").disabled).toBe(true);
+  await toggleCheckBox("录制高光");
+  expect([rowPick(1).checked, rowPick(2).checked]).toEqual([false, false]);
+});
+
+it("切换录制内容不会重新解析，新增片段自动勾选，勾选和 X 光按片段身份保留", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  const taskStarts = api.start.mock.calls.length;
+  await act(async () => rowPick(1).click());
+  await act(async () => rowXray(1).click());
+  await toggleCheckBox("全部狙杀");
+  expect([rowPick(1).checked, rowPick(2).checked, rowPick(3).checked]).toEqual([true, false, true]);
+  expect(container.textContent).toContain("已选 2 个片段");
+  await select("筛选类型", "sniper");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  expect(container.querySelector("tbody tr")?.textContent).toContain("狙杀");
+  await act(async () => rowPick(3).click());
+  await act(async () => rowXray(3).click());
+  await toggleCheckBox("全部击杀");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  expect([rowPick(4).checked, rowXray(4).checked]).toEqual([false, true]);
+  expect(field("筛选类型").textContent).toContain("击杀");
+  await select("筛选类型", "kill");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  expect([rowPick(3).checked, rowXray(3).checked]).toEqual([true, false]);
+  await select("筛选类型", "");
+  expect([rowPick(1).checked, rowXray(1).checked]).toEqual([true, true]);
+  await toggleCheckBox("录制高光");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+  expect([rowPick(1).checked, rowXray(1).checked]).toEqual([true, false]);
+  expect([rowPick(2).checked, rowXray(2).checked]).toEqual([false, true]);
+  expect(api.start.mock.calls).toHaveLength(taskStarts);
+  await click("检查磁盘空间");
+  await click("开始录制");
+  const configuration = {
+    recordingContent: { highlights: false, snipers: true, kills: true },
+    selectedIds: [1],
+    xrayByHighlight: { 1: false },
+  };
+  expect(api.start.mock.calls.at(-2)?.[0]).toMatchObject({
+    operation: "preflight",
+    ...configuration,
+  });
+  expect(api.start.mock.calls.at(-1)?.[0]).toMatchObject({ operation: "record", ...configuration });
+});
+
+it("关闭狙杀时移除无效的筛选和勾选，重新显示片段时恢复默认勾选", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await toggleCheckBox("全部狙杀");
+  await select("筛选类型", "sniper");
+  await act(async () => rowPick(3).click());
+  expect(rowPick(3).checked).toBe(false);
+  await toggleCheckBox("全部狙杀");
+  expect(field("筛选类型").querySelector("select")!.value).toBe("");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+  await toggleCheckBox("全部狙杀");
+  expect(rowPick(3).checked).toBe(true);
+});
+
+it("单独开启狙杀或击杀时，只显示对应片段并自动勾选", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await toggleCheckBox("录制高光");
+  await toggleCheckBox("全部狙杀");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  expect(rowPick(1).getAttribute("aria-label")).toBe("选择狙杀 1");
+  expect(rowPick(1).checked).toBe(true);
+  await toggleCheckBox("全部击杀");
+  await act(async () => rowPick(2).click());
+  await act(async () => rowXray(2).click());
+  expect([rowPick(2).checked, rowXray(2).checked]).toEqual([false, true]);
+  await toggleCheckBox("全部狙杀");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+  expect([1, 2].map((id) => rowPick(id).getAttribute("aria-label"))).toEqual([
+    "选择击杀 1",
+    "选择击杀 2",
+  ]);
+  expect([rowPick(1).checked, rowPick(2).checked]).toEqual([true, true]);
+  expect(rowXray(2).checked).toBe(false);
+  await toggleCheckBox("录制高光");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(4);
+  expect([1, 2, 3, 4].map((id) => rowPick(id).checked)).toEqual([false, false, true, true]);
 });
 
 it("逐段 X 光保留手动修改，未修改的段跟随总开关，并随录制选项提交", async () => {
