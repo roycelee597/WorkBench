@@ -80,6 +80,7 @@ export interface Highlight {
   duration_s: number;
   start_tick: number;
   end_tick: number;
+  highlight_ticks?: [number, number];
   kill_indices?: number[];
   kill_ticks?: number[];
 }

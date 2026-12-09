@@ -10,6 +10,8 @@ from cs2_engine.batch_plan import (
 )
 from cs2_engine.models import Demo, Kill, Player, Round
 from cs2_engine.record_task import RecordError
+from cs2_engine.rules import Rules
+from cs2_engine.scoring import RecordingContent, score_demo
 
 
 def _highlight(round_number: int, start: int, end: int, *types: str) -> dict:
@@ -213,6 +215,72 @@ def test_extra_clips_keep_numbering_and_chronology_and_use_only_their_own_kills(
         "003-r04-击杀-victim-01.mp4",
     ]
     assert all(clip.xray is None for clip in victims)
+
+
+def test_combined_clips_plan_absorbed_victim_once_and_exclude_other_deaths_at_same_tick():
+    demo = Demo(
+        64,
+        (),
+        (
+            Round(
+                4,
+                1000,
+                3000,
+                2,
+                kills=(
+                    Kill(1500, "target", "earlier-sniper", 2, 3, "awp"),
+                    Kill(2000, "target", "first-highlight", 2, 3, "deagle", penetrated=1),
+                    _kill(2096, "highlight-end"),
+                    _kill(2110, "other-weapon-at-same-tick"),
+                    Kill(2110, "target", "absorbed-sniper", 2, 3, "awp"),
+                    _kill(2120, "other-death-in-padding"),
+                    _kill(2138, "next-highlight-start"),
+                    Kill(2330, "target", "second-highlight", 2, 3, "deagle", penetrated=1),
+                ),
+            ),
+        ),
+    )
+    rules = Rules(merge_gap_s=0)
+    original = number_highlights(score_demo(demo, "target", ("special",), rules))
+    combined = number_highlights(
+        score_demo(demo, "target", ("special",), rules, content=RecordingContent(snipers=True))
+    )
+    assert [(clip["id"], clip["start_tick"], clip["end_tick"]) for clip in original] == [
+        (1, 1808, 2096),
+        (2, 2138, 2426),
+    ]
+    assert [(clip["id"], clip["start_tick"], clip["end_tick"]) for clip in combined] == [
+        (1, 1808, 2138),
+        (2, 2138, 2426),
+        (3, 1308, 1596),
+    ]
+
+    def plan(highlights):
+        return plan_batch(demo, "target", highlights, victim_before=3, victim_after=1)
+
+    original_clips = plan(original)
+    combined_clips = plan(combined)
+    players = [clip for clip in combined_clips if clip.perspective == "player"]
+    assert [clip.filename for clip in players] == [
+        "003-r04-狙杀.mp4",
+        *[clip.filename for clip in original_clips if clip.perspective == "player"],
+    ]
+    assert players[1].segment.duration_s == (2138 - 1808) / 64
+    assert [clip.target_id for clip in original_clips if clip.perspective == "victim"] == [
+        "first-highlight",
+        "highlight-end",
+        "next-highlight-start",
+        "second-highlight",
+    ]
+    victims = [clip for clip in combined_clips if clip.perspective == "victim"]
+    assert [(clip.segment.index, clip.target_id) for clip in victims] == [
+        (3, "earlier-sniper"),
+        (1, "first-highlight"),
+        (1, "highlight-end"),
+        (1, "absorbed-sniper"),
+        (2, "next-highlight-start"),
+        (2, "second-highlight"),
+    ]
 
 
 @pytest.mark.parametrize("before, after", [(-1, 1), (0, 1), (float("nan"), 1), (1, float("inf"))])

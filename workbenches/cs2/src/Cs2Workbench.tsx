@@ -68,15 +68,12 @@ function rowTitle(row: Highlight) {
 }
 
 function rowKey(row: Highlight) {
-  // 录制内容变化可能让同一片段换编号，使用回合内的拍摄区间和击杀身份关联勾选项。
-  return JSON.stringify([
-    row.round,
-    row.start_tick,
-    row.end_tick,
-    row.types,
-    row.kill_indices,
-    row.kill_ticks,
-  ]);
+  // 类型、编号和录制窗口可以随录制内容变化，附加片段用回合内的击杀事件识别。
+  if (row.kill_indices?.length && row.kill_ticks?.length) {
+    return JSON.stringify([row.round, row.kill_indices, row.kill_ticks]);
+  }
+  const [start, end] = row.highlight_ticks ?? [row.start_tick, row.end_tick];
+  return JSON.stringify([row.round, start, end]);
 }
 
 type ToolCheck = { ok: boolean; label: string };

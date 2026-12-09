@@ -1,6 +1,8 @@
 """合成事件覆盖高光判定及其时间窗口边界。"""
 
 from dataclasses import replace
+from itertools import pairwise
+from random import Random
 from unittest.mock import patch
 
 import pytest
@@ -28,8 +30,9 @@ def score(
     rules: Rules = DEFAULT_RULES,
     victim_pov: bool = False,
     content: RecordingContent = DEFAULT_CONTENT,
+    tick_rate: float = TICK_RATE,
 ) -> list[HighlightPreview]:
-    demo = Demo(TICK_RATE, (Player(TARGET, "合成玩家"),), rounds)
+    demo = Demo(tick_rate, (Player(TARGET, "合成玩家"),), rounds)
     return score_demo(demo, TARGET, types, rules, victim_pov=victim_pov, content=content)
 
 
@@ -380,21 +383,21 @@ def test_snipers_normalize_weapon_names_and_ignore_auto_snipers_and_non_enemy_ki
     first = enemy_kill(200, ENEMIES[0], " Weapon_AWP ")
     kills = (
         first,
-        enemy_kill(260, ENEMIES[1], "SSG08"),
-        enemy_kill(320, ENEMIES[2], "scar20"),
-        enemy_kill(380, ENEMIES[3], "g3sg1"),
-        replace(first, tick=440, victim_id=TEAMMATE, victim_team=2),
-        replace(first, tick=500, victim_id=TARGET),
-        replace(first, tick=560, attacker_id=TEAMMATE),
+        enemy_kill(270, ENEMIES[1], "SSG08"),
+        enemy_kill(340, ENEMIES[2], "scar20"),
+        enemy_kill(410, ENEMIES[3], "g3sg1"),
+        replace(first, tick=480, victim_id=TEAMMATE, victim_team=2),
+        replace(first, tick=550, victim_id=TARGET),
+        replace(first, tick=620, attacker_id=TEAMMATE),
     )
-    round_ = Round(1, 100, 600, 2, kills)
+    round_ = Round(1, 100, 700, 2, kills)
 
     clips = score(round_, content=RecordingContent(highlights=False, snipers=True))
 
-    assert [clip["kill_ticks"] for clip in clips] == [[200], [260]]
+    assert [clip["kill_ticks"] for clip in clips] == [[200], [270]]
     assert [clip["types"] for clip in clips] == [["sniper"], ["sniper"]]
     all_kills = score(round_, content=RecordingContent(highlights=False, kills=True))
-    assert [clip["kill_ticks"] for clip in all_kills] == [[200], [260], [320], [380]]
+    assert [clip["kill_ticks"] for clip in all_kills] == [[200], [270], [340], [410]]
     assert all(clip["types"] == ["kill"] for clip in all_kills)
     custom = parse_rules({"sniper_weapons": ["weapon_SCAR20"]})
     assert custom.sniper_weapons == ("scar20",)
@@ -403,10 +406,10 @@ def test_snipers_normalize_weapon_names_and_ignore_auto_snipers_and_non_enemy_ki
         for clip in score(
             round_, rules=custom, content=RecordingContent(highlights=False, snipers=True)
         )
-    ] == [[320]]
+    ] == [[340]]
 
 
-def test_extra_clips_merge_at_exact_gap_keep_sniper_priority_and_stay_in_round():
+def test_extra_clips_merge_overlapping_windows_keep_sniper_priority_and_stay_in_round():
     first = Round(
         1,
         190,
@@ -423,12 +426,49 @@ def test_extra_clips_merge_at_exact_gap_keep_sniper_priority_and_stay_in_round()
 
     clips = score(second, first, content=RecordingContent(False, True, True), victim_pov=True)
 
-    assert windows(clips) == [(1, 190, 235), (1, 211, 248), (2, 249, 265)]
-    assert [clip["duration_s"] for clip in clips] == [4.5, 3.7, 1.6]
-    assert [clip["types"] for clip in clips] == [["sniper"], ["kill"], ["sniper"]]
-    assert [clip["kill_ticks"] for clip in clips] == [[200, 220], [241], [250]]
-    assert [pov["death_tick"] for pov in clips[0]["victim_povs"]] == [200, 220]
+    assert windows(clips) == [(1, 190, 248), (2, 249, 265)]
+    assert [clip["duration_s"] for clip in clips] == [5.8, 1.6]
+    assert [clip["types"] for clip in clips] == [["sniper"], ["sniper"]]
+    assert [clip["kill_ticks"] for clip in clips] == [[200, 220, 241], [250]]
+    assert [pov["death_tick"] for pov in clips[0]["victim_povs"]] == [200, 220, 241]
     assert all("parts" not in clip for clip in clips)
+
+
+@pytest.mark.parametrize(
+    ("second_tick", "expected"),
+    [
+        (221, [(1, 170, 236)]),
+        (244, [(1, 170, 259)]),
+        (245, [(1, 170, 260)]),
+        (246, [(1, 170, 261)]),
+        (264, [(1, 170, 279)]),
+        (265, [(1, 170, 215), (1, 235, 280)]),
+    ],
+)
+def test_extra_window_gap_uses_same_merge_boundary_as_legacy_highlights(second_tick, expected):
+    kills = (enemy_kill(200, ENEMIES[0]), enemy_kill(second_tick, ENEMIES[1], "awp"))
+    round_ = Round(1, 100, 600, 2, kills)
+
+    assert windows(score(round_, content=RecordingContent(False, True, True))) == expected
+
+
+@pytest.mark.parametrize(
+    ("second_tick", "expected"),
+    [(207, [(1, 197, 209)]), (208, [(1, 197, 202), (1, 205, 210)])],
+)
+def test_extra_window_rounds_padding_and_merge_gap_up_with_fractional_tick_rate(
+    second_tick, expected
+):
+    kills = (enemy_kill(200, ENEMIES[0]), enemy_kill(second_tick, ENEMIES[1]))
+    round_ = Round(1, 100, 600, 2, kills)
+    rules = parse_rules({"pre_s": 0.22, "post_s": 0.13, "merge_gap_s": 0.22})
+
+    clips = score(round_, rules=rules, content=RecordingContent(False, False, True), tick_rate=9.5)
+
+    assert windows(clips) == expected
+    assert [clip["duration_s"] for clip in clips] == [
+        (end - start) / 9.5 for _, start, end in expected
+    ]
 
 
 def test_sniper_only_preserves_exact_membership_for_two_kills_at_same_tick():
@@ -489,9 +529,112 @@ def test_knife_window_excludes_other_kills_in_padding_even_without_matching_tags
     clips = score(round_, types=("knife",), content=RecordingContent(True, True, True))
     extras = score(round_, types=("knife",), content=RecordingContent(False, True, True))
 
-    assert windows(clips) == [(1, 170, 215), (1, 139, 184), (1, 186, 231)]
+    assert windows(clips) == [(1, 170, 215), (1, 139, 170), (1, 215, 231)]
     assert [clip["kill_ticks"] for clip in clips[1:]] == [[169], [216]]
-    assert [clip["kill_ticks"] for clip in extras] == [[169, 170], [200, 215, 216]]
+    assert [clip["kill_ticks"] for clip in extras] == [[169, 170, 200, 215, 216]]
+
+
+def test_extra_window_is_clipped_to_both_highlight_edges_and_keeps_its_kill():
+    kills = (
+        enemy_kill(200, ENEMIES[0], "knife"),
+        enemy_kill(237, ENEMIES[1], "awp"),
+        enemy_kill(280, ENEMIES[2], "knife"),
+    )
+    round_ = Round(1, 100, 600, 2, kills)
+    kwargs = {"types": ("knife",), "victim_pov": True}
+
+    clips = score(round_, **kwargs, content=RecordingContent(True, True))
+
+    assert clips[:2] == score(round_, **kwargs)
+    assert windows(clips) == [(1, 170, 215), (1, 250, 295), (1, 215, 250)]
+    extra = clips[2]
+    assert extra["duration_s"] == 3.5
+    assert extra["kill_ticks"] == [237]
+    assert [pov["death_tick"] for pov in extra["victim_povs"]] == [237]
+
+
+@pytest.mark.parametrize(
+    ("middle_tick", "next_knife", "expected", "recipient"),
+    [
+        (216, 253, [(1, 170, 223), (1, 223, 268)], 0),
+        (219, 253, [(1, 170, 223), (1, 223, 268)], 0),
+        (222, 253, [(1, 170, 215), (1, 215, 268)], 1),
+        (221, 255, [(1, 170, 215), (1, 225, 270), (1, 215, 225)], 2),
+    ],
+)
+def test_clipped_extra_under_one_second_is_absorbed_by_the_nearest_highlight(
+    middle_tick, next_knife, expected, recipient
+):
+    kills = (
+        enemy_kill(200, ENEMIES[0], "knife"),
+        enemy_kill(middle_tick, ENEMIES[1], "awp"),
+        enemy_kill(next_knife, ENEMIES[2], "knife"),
+    )
+    round_ = Round(1, 100, 600, 2, kills)
+    rules = replace(DEFAULT_RULES, merge_gap_s=0)
+    legacy = score(round_, types=("knife",), rules=rules, victim_pov=True)
+
+    clips = score(
+        round_, types=("knife",), rules=rules, victim_pov=True, content=RecordingContent(True, True)
+    )
+
+    assert windows(clips) == expected
+    assert [
+        index
+        for index, clip in enumerate(clips)
+        if any(pov["death_tick"] == middle_tick for pov in clip["victim_povs"])
+    ] == [recipient]
+    if recipient < 2:
+        assert clips[1 - recipient] == legacy[1 - recipient]
+        assert clips[recipient]["types"] == legacy[recipient]["types"]
+        assert clips[recipient]["tags"] == legacy[recipient]["tags"]
+        assert clips[recipient]["absorbed_kill_indices"] == [1]
+        assert clips[recipient]["highlight_ticks"] == (
+            legacy[recipient]["start_tick"],
+            legacy[recipient]["end_tick"],
+        )
+        expected_victims = sorted([middle_tick, [200, next_knife][recipient]])
+        assert [pov["death_tick"] for pov in clips[recipient]["victim_povs"]] == expected_victims
+    else:
+        assert clips[:2] == legacy
+        assert clips[2]["duration_s"] == 1.0
+        assert clips[2]["kill_ticks"] == [middle_tick]
+
+
+def test_short_extra_touching_only_round_edge_is_retained():
+    round_ = Round(1, 200, 205, 2, (enemy_kill(203, ENEMIES[0]),))
+
+    [clip] = score(round_, content=RecordingContent(True, False, True))
+
+    assert windows([clip]) == [(1, 200, 205)]
+    assert clip["kill_ticks"] == [203]
+
+
+def test_absorbing_short_extra_extends_last_capture_part_without_filling_internal_skip():
+    kills = (
+        enemy_kill(200, ENEMIES[0], "knife"),
+        enemy_kill(500, ENEMIES[1], "knife"),
+        enemy_kill(518, ENEMIES[2], "awp"),
+    )
+    round_ = Round(1, 100, 520, 2, kills)
+    rules = replace(DEFAULT_RULES, merge_gap_s=30)
+
+    [legacy] = score(round_, types=("knife",), rules=rules, victim_pov=True)
+    [clip] = score(
+        round_, types=("knife",), rules=rules, victim_pov=True, content=RecordingContent(True, True)
+    )
+
+    assert legacy["parts"] == [
+        {"start_tick": 170, "end_tick": 215},
+        {"start_tick": 470, "end_tick": 515},
+    ]
+    assert windows([clip]) == [(1, 170, 520)]
+    assert clip["parts"] == [
+        {"start_tick": 170, "end_tick": 215},
+        {"start_tick": 470, "end_tick": 520},
+    ]
+    assert clip["duration_s"] == 9.5
+    assert [pov["death_tick"] for pov in clip["victim_povs"]] == [200, 500, 518]
 
 
 def test_recording_choices_reuse_enemy_kills_and_legacy_preview_scoring():
@@ -512,3 +655,59 @@ def test_recording_choices_reuse_enemy_kills_and_legacy_preview_scoring():
     for key, clips in choices.items():
         content = RecordingContent("h" in key, "s" in key, "k" in key)
         assert clips == score_demo(demo, TARGET, types, DEFAULT_RULES, content=content)
+
+
+def test_all_six_nondefault_combinations_have_nonoverlapping_windows_in_each_round():
+    rng = Random(365271)
+    for fixture in range(360):
+        rounds = []
+        for number in (1, 2, 3):
+            start = number * 1000
+            end = start + rng.randint(16, 250)
+            ticks = sorted(rng.choices(range(start, end + 1), k=rng.randrange(len(ENEMIES) + 1)))
+            kills = tuple(
+                enemy_kill(tick, enemy, rng.choice(("awp", "ssg08", "ak47", "knife", "taser")))
+                for tick, enemy in zip(ticks, ENEMIES, strict=False)
+            )
+            alive_states = ()
+            if rng.randrange(4) == 0:
+                lone_tick = rng.randint(start, end)
+                alive_states = (
+                    AliveState(lone_tick, {2: frozenset({TARGET}), 3: frozenset(ENEMIES)}),
+                )
+            rounds.append(
+                Round(
+                    number, start, end, 2, kills, alive_states=alive_states, clip_end_tick=end + 5
+                )
+            )
+        rules = replace(
+            DEFAULT_RULES,
+            pre_s=rng.choice((0, 0.22, 1.5, 3)),
+            post_s=rng.choice((0, 0.13, 1.5, 3)),
+            merge_gap_s=rng.choice((0, 0.22, 0.5, 2, 5)),
+        )
+        types = tuple(kind for kind in HIGHLIGHT_TYPES if rng.choice((True, False)))
+        demo = Demo(rng.choice((9.5, 10, 64)), (), tuple(rounds))
+
+        choices = recording_choices(demo, TARGET, types, rules, victim_pov=True)
+
+        assert choices["h"] == score_demo(demo, TARGET, types, rules, victim_pov=True)
+        for key in ("s", "k", "hs", "hk", "sk", "hsk"):
+            for round_ in rounds:
+                clips = sorted(
+                    (clip for clip in choices[key] if clip["round"] == round_.number),
+                    key=lambda clip: (clip["start_tick"], clip["end_tick"]),
+                )
+                assert all(
+                    previous["end_tick"] <= following["start_tick"]
+                    for previous, following in pairwise(clips)
+                ), (fixture, key, windows(clips))
+                assigned: set[int] = set()
+                for clip in clips:
+                    indices = clip.get("kill_indices", clip.get("absorbed_kill_indices", []))
+                    assert assigned.isdisjoint(indices), (fixture, key, clip)
+                    assigned.update(indices)
+                    assert all(
+                        clip["start_tick"] <= round_.kills[index].tick <= clip["end_tick"]
+                        for index in indices
+                    ), (fixture, key, clip)

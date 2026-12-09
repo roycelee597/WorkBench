@@ -147,12 +147,17 @@ def plan_batch(
             kills_by_round[round_.start_tick] = _enemy_kills(round_, player_id)
         round_kills = kills_by_round[round_.start_tick]
         indices = highlight.get("kill_indices")
-        # 补充片段只录对应的击杀。同一 tick 的其它击杀和窗口边缘的相邻击杀可能不在这一组。
         if indices is None:
+            # 扩展后的高光只添加合并的受害者，补入的画面可能还有其他击杀。
+            original_start, original_end = highlight.get("highlight_ticks", (start, end))
+            absorbed = set(highlight.get("absorbed_kill_indices", ()))
             kills = (
-                (index, kill) for index, kill in enumerate(round_kills) if start <= kill.tick <= end
+                (index, kill)
+                for index, kill in enumerate(round_kills)
+                if original_start <= kill.tick <= original_end or index in absorbed
             )
         else:
+            # 同一 tick 的击杀也可能不在同一补充片段内。
             kills = ((index, round_kills[index]) for index in indices)
         for ordinal, (index, kill) in enumerate(kills, 1):
             key = (round_.start_tick, index)
