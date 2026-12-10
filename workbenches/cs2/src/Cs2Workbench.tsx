@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@workbench/ui";
-import { WorkbenchError, type Cs2DemoHandle, type JsonValue } from "@workbench/sdk";
+import {
+  WorkbenchError,
+  type Cs2DemoHandle,
+  type EngineWarning,
+  type JsonValue,
+} from "@workbench/sdk";
 import {
   cs2Api,
   defaultRecordingContent,
@@ -111,6 +116,19 @@ const stageLabel: Record<string, string> = {
   compose: "编码与校验",
 };
 
+const warningLabel: Record<EngineWarning["reason"], string> = {
+  seek_timeout: "等待跳转落点超时",
+  seek_past_start: "跳转落点已越过片段起点",
+  armed_observer: "开录窗口已过，第一人称视角未就绪",
+  armed_crosshair: "开录窗口已过，准星未就绪",
+  armed_observer_and_crosshair: "开录窗口已过，第一人称视角和准星均未就绪",
+  armed_past_start: "第一人称视角和准星已就绪，但错过开录窗口",
+  view_lost: "录制中丢失目标视角",
+  rewind_round_end: "开录起点已过去，回跳会跨过已播放的回合结束",
+  encode_failed: "录制帧编码或校验失败",
+  session_failed: "整批录制会话未能处理该片段",
+};
+
 function pause(signal: AbortSignal) {
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
@@ -164,6 +182,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [space, setSpace] = useState<{ key: string; value: SpaceCheck } | null>(null);
   const [action, setAction] = useState<Action | null>("setup");
   const [progress, setProgress] = useState<TaskState["progress"]>();
+  const [warnings, setWarnings] = useState<EngineWarning[]>([]);
   const [recordId, setRecordId] = useState<string | null>(null);
   const [extractId, setExtractId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -209,12 +228,13 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       });
   }
 
-  async function track(id: string, signal: AbortSignal): Promise<TaskState> {
+  async function track(id: string, signal: AbortSignal, recording = false): Promise<TaskState> {
     for (;;) {
       signal.throwIfAborted();
       const state = await api.progress(id);
       signal.throwIfAborted();
       setProgress(state.progress);
+      if (recording) setWarnings(state.warnings ?? []);
       if (state.status !== "running") return state;
       await pause(signal);
     }
@@ -324,7 +344,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
 
   async function finishRecording(bookmark: RecordingBookmark, signal: AbortSignal) {
     setRecordId(bookmark.taskId);
-    const state = await track(bookmark.taskId, signal);
+    const state = await track(bookmark.taskId, signal, true);
     setRecordId(null);
     setCancelling(false);
     const result = payload<BatchResult>(state, "batch") ?? null;
@@ -590,6 +610,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     const request = plan;
     launch("record", async (signal) => {
       setOutput(null);
+      setWarnings([]);
       setSpace(null);
       const { taskId } = await api.start(
         { operation: "record", ...request.input, ...(myCrosshairCode && { myCrosshairCode }) },
@@ -928,6 +949,20 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
           onRecord={record}
         />
       </div>
+
+      {warnings.length > 0 && (
+        <section className="cs2-panel" aria-labelledby="recording-warnings">
+          <h2 id="recording-warnings">整批录制警告</h2>
+          <ul>
+            {warnings.map(({ highlightId, perspective, take, reason }, index) => (
+              <li key={index}>
+                片段 {highlightId} · {perspective === "victim" ? "受害者视角" : "主视角"} · 会话第{" "}
+                {take} 段 · {warningLabel[reason]}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {archiveChoice && (
         <DemoArchiveDialog

@@ -311,12 +311,13 @@ def test_batch_cli_victim_defaults_xray_and_work_directory(
     monkeypatch.setattr(cli, "score_demo", lambda *_args, **_kwargs: [_highlight(1, 250, 350)])
     work = tmp_path / ("work" if explicit_work else ".cs2-work")
 
-    def record_batch(template, clips, *_args, round_end_ticks):
+    def record_batch(template, clips, *_args, round_end_ticks, on_take_warning):
         assert template.xray is xray
         assert template.work_dir == work
         assert template.output_dir == tmp_path
         assert template.keep_raw is keep_raw
         assert tuple(round_end_ticks) == (500,)
+        assert callable(on_take_warning)
         player_clip, victim_clip = clips
         assert player_clip.perspective == "player"
         assert victim_clip.perspective == "victim"

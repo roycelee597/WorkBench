@@ -520,6 +520,7 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
         on_cancel,
         naming,
         round_end_ticks,
+        on_take_warning,
     ):
         assert template.xray and template.hide_all_ui and template.keep_raw
         assert template.aspect == "4:3-stretched"
@@ -530,6 +531,9 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
         assert victim_compilation is victims and callable(on_cancel)
         assert naming.folder == "完美_2026-12-01_2130"
         assert tuple(round_end_ticks) == (600,)
+        on_take_warning(
+            code="CS2_BATCH_TAKE", highlightId=1, perspective="player", take=1, reason="view_lost"
+        )
         assert [clip.perspective for clip in clips] == (
             ["player", "victim"] if victims else ["player"]
         )
@@ -562,6 +566,14 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
     assert cli.main([]) == 0
     messages = _messages(capsys)
     assert synthetic_token not in json.dumps(messages)
+    assert messages[-2] == {
+        "type": "warning",
+        "code": "CS2_BATCH_TAKE",
+        "highlightId": 1,
+        "perspective": "player",
+        "take": 1,
+        "reason": "view_lost",
+    }
     result = messages[-1]["batch"]
     assert Path(result["summary"]).name == "batch-results.json"
 

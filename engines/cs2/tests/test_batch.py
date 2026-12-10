@@ -168,7 +168,7 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(
         queries.append(targets)
         return {(_PLAYER, 100): "fixture-player", (_VICTIM, 140): "fixture-victim"}
 
-    def record_multiple(items, *_args, crosshairs, completed, raw_root, round_end_ticks):
+    def record_multiple(items, *_args, crosshairs, completed, raw_root, round_end_ticks, on_take):
         assert not completed and not round_end_ticks
         assert all(choice.personal is not None for choice in crosshairs)
         assert all(item.hide_all_ui for item, _ in items)
@@ -177,6 +177,8 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(
             assert [take.death_tick for take, _ in items] == [168, 188]
             assert [take.xray for take, _ in items] == [global_xray, global_xray]
             assert [choice.demo is not None for choice in crosshairs] == [False, True]
+            on_take(0, batch.TakeResult("armed_observer", 123, 4, 10))
+            on_take(1, batch.TakeResult("seek_timeout", 201, 184))
             return completed
         assert len(items) == 1 and item.xray is not global_xray
         assert crosshairs[0].demo is not None
@@ -195,6 +197,7 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(
             source_size=item.capture_size,
             crosshair_source="demo",
         )
+        on_take(0, batch.TakeResult("recorded", 164, 0, 5))
         return completed
 
     def record_segment(item, *_args, crosshairs):
@@ -238,8 +241,14 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(
     monkeypatch.setattr(batch, "probe_video", lambda *_args, **_kwargs: _Probe())
     monkeypatch.setattr(batch, "compile_videos", compile_videos)
 
+    take_warnings = []
     summary = batch.record_batch(
-        task, clips, ["synthetic"], lambda *args: progress.append(args[-1]), warnings.append
+        task,
+        clips,
+        ["synthetic"],
+        lambda *args: progress.append(args[-1]),
+        warnings.append,
+        on_take_warning=lambda **fields: take_warnings.append(fields),
     )
     saved = Path(summary["output_dir"]) / "batch-results.json"
 
@@ -260,6 +269,14 @@ def test_batch_retries_missing_segments_and_skips_a_failed_victim(
     assert summary["single_session_segments"] == 1
     assert summary["single_session_elapsed_s"] == 2
     assert summary["individual_attempts"] == 2
+    assert [(row["take"], row["reason"]) for row in summary["batch_takes"]] == [
+        (1, "recorded"),
+        (1, "armed_observer"),
+        (2, "seek_timeout"),
+    ]
+    assert summary["batch_takes"][2]["observed_tick"] == 201
+    assert [row["code"] for row in take_warnings] == ["CS2_BATCH_TAKE"] * 2
+    assert [row["reason"] for row in take_warnings] == ["armed_observer", "seek_timeout"]
     assert [(row["id"], row["kill_index"]) for row in summary["segments"]] == [(1, None), (1, 2)]
     assert [row["tail_padding_frames"] for row in summary["segments"]] == [0, 2]
     assert [row["crosshair_source"] for row in summary["segments"]] == ["demo", "personal"]

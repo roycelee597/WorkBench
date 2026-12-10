@@ -39,6 +39,7 @@ def session(tmp_path, monkeypatch):
         completed={},
         captures=[],
         processed=[],
+        diagnostics=[],
         failure=None,
     )
 
@@ -87,13 +88,13 @@ def session(tmp_path, monkeypatch):
         for past in range(index):
             assert not state.captures[past].exists()
             assert (markers / f"{past}.continue").is_file()
-        # 无法锁定第三段视角时，游戏只留下 skip 标记。
+        # 无法锁定第三段视角时，游戏只留下失败原因。
         if index == 2:
-            return None
+            return batch_capture.TakeResult("armed_observer", 131, 0, 96)
         assert capture == state.captures[index]
         capture.mkdir()
         (capture / f"frame-{index}.tga").touch()
-        return "demo" if index == 0 else "default"
+        return batch_capture.TakeResult("recorded", 192, 0, 96, "demo" if index == 0 else "default")
 
     def capture_sequence(files, _frames, size, *, pad_tail):
         index = int(files[0].stem.split("-")[1])
@@ -148,6 +149,7 @@ def _record(session, *, round_end_ticks=()):
         completed=session.completed,
         raw_root=session.task.work_dir / "batch-raw-test",
         round_end_ticks=round_end_ticks,
+        on_take=lambda index, result: session.diagnostics.append((index, result)),
     )
 
 
@@ -163,15 +165,13 @@ def test_batch_session_does_not_launch_hlae_when_steam_is_closed(session, monkey
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-def test_batch_reports_backward_seek_diagnostics_even_when_take_is_cancelled(
-    session, monkeypatch, cancel
-):
+def test_batch_reports_avoided_rewind_even_when_take_is_cancelled(session, monkeypatch, cancel):
     original_wait = batch_capture._wait_for_clip
 
     def wait_for_clip(job, launch, markers, capture, index, output, timeout):
         if index == 1:
-            (markers / "1.rewind.bad.120.190").touch()
-            (markers / "1.rewind.195.120.190").touch()
+            (markers / "1.rewind-avoided.bad.120.190").touch()
+            (markers / "1.rewind-avoided.195.120.190").touch()
             if cancel:
                 raise KeyboardInterrupt
         return original_wait(job, launch, markers, capture, index, output, timeout)
@@ -184,8 +184,8 @@ def test_batch_reports_backward_seek_diagnostics_even_when_take_is_cancelled(
     else:
         assert list(_record(session, round_end_ticks=(190,))) == [0, 3]
     assert [msg for msg in session.warnings if "回跳" in msg] == [
-        "本轮第 1 段（高光 1）到第 2 段（高光 1）从 tick 195 回跳到 tick 120，"
-        "跨过已播放的回合结束 tick 190。"
+        "本轮第 1 段（高光 1）到第 2 段（高光 1）已跳过从 tick 195 到 tick 120 的回跳，"
+        "避免跨过已播放的回合结束 tick 190。"
     ]
 
 
@@ -199,6 +199,12 @@ def test_batch_encodes_and_cleans_each_clip_before_releasing_game(session, keep_
     assert completed[0].tail_padding_frames == 1
     assert completed[0].probe["frame_count"] == 60
     assert session.processed == list(range(4))
+    assert [result.reason for _, result in session.diagnostics] == [
+        "recorded",
+        "encode_failed",
+        "armed_observer",
+        "recorded",
+    ]
     assert [path.exists() for path in session.outputs] == [True, False, False, True]
     assert session.lifecycle.count("game_started") == 1
     assert session.lifecycle.count("encoder_job_closed") == 3
@@ -302,6 +308,15 @@ def test_hlae_marker_write_error_aborts_even_when_storage_probe_would_pass(tmp_p
         batch_capture._wait_for_clip(None, None, markers, tmp_path / "capture", 0, tmp_path, 1)
 
     assert error.value.code == "OUTPUT_WRITE_FAILED"
+
+
+def test_batch_marker_reads_only_known_reasons_and_numeric_ticks(tmp_path):
+    (tmp_path / "1.skip-seek_timeout.410.384.-1").write_bytes(b"<campath />")
+    (tmp_path / "1.skip-synthetic.410.384.386").write_bytes(b"<campath />")
+    (tmp_path / "1.ready-demo.410.384.386").touch()
+    result = batch_capture._read_clip_marker(tmp_path, 1)
+    assert result == batch_capture.TakeResult("seek_timeout", 410, 384)
+    assert batch_capture._read_clip_marker(tmp_path, 0) is None
 
 
 def test_raw_capture_directory_must_stay_inside_session(tmp_path, monkeypatch):

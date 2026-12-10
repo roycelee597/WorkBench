@@ -383,6 +383,7 @@ def _module_batch(task: ModuleBatch) -> int:
         on_cancel=_module_batch_result,
         naming=task.naming,
         round_end_ticks=_round_end_ticks(demo),
+        on_take_warning=lambda **fields: emit("warning", **fields),
     )
     _module_batch_result(result)
     if error := result.get("error"):
@@ -511,6 +512,7 @@ def run_batch_command(args: argparse.Namespace) -> int:
         report,
         _warning,
         round_end_ticks=_round_end_ticks(demo),
+        on_take_warning=lambda **fields: emit("warning", **fields),
     )
     summary = results.pop("summary", str(Path(results["output_dir"]) / BATCH_SUMMARY))
     if error := results.get("error"):

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{BufRead, BufReader, Write},
+    num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -34,6 +35,7 @@ const MAX_TASKS: usize = 16;
 const MAX_HANDLES: usize = 32;
 const PATH_TTL: Duration = Duration::from_secs(300);
 const MAX_MESSAGE: usize = 400;
+const MAX_WARNINGS: usize = 128;
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct EngineError {
@@ -190,6 +192,41 @@ struct TaskStatus {
     result: Option<Value>,
     error: Option<EngineError>,
     logs: VecDeque<&'static str>,
+    warnings: VecDeque<EngineWarning>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "code")]
+enum EngineWarning {
+    #[serde(rename = "CS2_BATCH_TAKE", rename_all = "camelCase")]
+    Cs2BatchTake {
+        highlight_id: NonZeroU32,
+        perspective: Cs2Perspective,
+        take: NonZeroU32,
+        reason: Cs2TakeFailure,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Cs2Perspective {
+    Player,
+    Victim,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Cs2TakeFailure {
+    SeekTimeout,
+    SeekPastStart,
+    ArmedObserver,
+    ArmedCrosshair,
+    ArmedObserverAndCrosshair,
+    ArmedPastStart,
+    ViewLost,
+    RewindRoundEnd,
+    EncodeFailed,
+    SessionFailed,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -240,6 +277,9 @@ impl TaskStatus {
         if let Some(error) = &self.error {
             value["error"] = json!(error);
         }
+        if !self.warnings.is_empty() {
+            value["warnings"] = json!(self.warnings);
+        }
         value
     }
 
@@ -250,7 +290,7 @@ impl TaskStatus {
         self.logs.push_back(message);
     }
 
-    fn event(&mut self, value: Value) {
+    fn event(&mut self, value: Value, is_cs2: bool) {
         if self.state != State::Running {
             return;
         }
@@ -258,7 +298,16 @@ impl TaskStatus {
         match value.get("type").and_then(Value::as_str) {
             Some("hello") => self.log("引擎已连接"),
             Some("stage") => self.log("进入下一阶段"),
-            Some("warning") => self.log("引擎报告警告"),
+            Some("warning") => {
+                self.log("引擎报告警告");
+                // 仅传递 CS2 已知警告的有限字段，忽略引擎提供的文本和额外数据。
+                if is_cs2 && let Ok(warning) = EngineWarning::deserialize(&value) {
+                    if self.warnings.len() >= MAX_WARNINGS {
+                        self.warnings.pop_front();
+                    }
+                    self.warnings.push_back(warning);
+                }
+            }
             Some("progress") => {
                 let current = match &value["current"] {
                     Value::String(current) if current.len() <= MAX_MESSAGE => json!(current),
@@ -649,7 +698,7 @@ fn capture(
                     if let Some(finance) = finance {
                         finance.forward(&app, &value);
                     }
-                    shared.state.lock().map_err(|_| ())?.event(value);
+                    shared.state.lock().map_err(|_| ())?.event(value, is_cs2);
                 }
                 Ok(())
             })();
@@ -1429,22 +1478,80 @@ fn main() {
     fn logs_keep_only_host_labels_and_cap_entries() {
         let mut status = TaskStatus::default();
         for _ in 0..150 {
-            status.event(json!({ "type": "warning", "message": "synthetic-secret" }));
+            status.event(
+                json!({ "type": "warning", "message": "synthetic-secret" }),
+                false,
+            );
         }
-        status.event(json!({ "type": "error", "message": "synthetic-secret" }));
+        status.event(
+            json!({ "type": "error", "message": "synthetic-secret" }),
+            false,
+        );
         assert_eq!(status.logs.len(), 128);
         assert!(!format!("{:?}", status.logs).contains("synthetic-secret"));
         assert_eq!(status.error.unwrap().message, "引擎报告错误");
     }
 
     #[test]
+    fn cs2_progress_keeps_only_bounded_structured_warnings() {
+        let mut status = TaskStatus::default();
+        let warning = |take: u32| {
+            json!({
+                "type": "warning",
+                "code": "CS2_BATCH_TAKE",
+                "highlightId": 4,
+                "perspective": "victim",
+                "take": take,
+                "reason": "armed_crosshair",
+                "message": "synthetic-secret",
+                "unexpected": "ignored",
+            })
+        };
+        status.event(warning(1), false);
+        status.event(warning(0), true);
+        let mut invalid = warning(1);
+        invalid["reason"] = json!("synthetic-secret");
+        status.event(invalid, true);
+        status.event(
+            json!({"type": "warning", "code": "RECORD_NOTICE", "message": "synthetic-secret"}),
+            true,
+        );
+        assert!(status.snapshot().get("warnings").is_none());
+
+        for take in 1..=(MAX_WARNINGS + 1) as u32 {
+            status.event(warning(take), true);
+        }
+        status.state = State::Cancelled;
+        let snapshot = status.snapshot();
+        let warnings = snapshot["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), MAX_WARNINGS);
+        assert_eq!(
+            warnings[0],
+            json!({
+                "code": "CS2_BATCH_TAKE",
+                "highlightId": 4,
+                "perspective": "victim",
+                "take": 2,
+                "reason": "armed_crosshair",
+            })
+        );
+        assert_eq!(warnings[MAX_WARNINGS - 1]["take"], json!(MAX_WARNINGS + 1));
+        assert!(!snapshot.to_string().contains("synthetic-secret"));
+        assert!(status.logs.iter().all(|log| *log == "引擎报告警告"));
+    }
+
+    #[test]
     fn progress_keeps_current_and_valid_error_survives_failed_done() {
         let mut status = TaskStatus::default();
-        status.event(json!({ "type":"progress", "done":1, "total":3, "current":"20261120" }));
+        status.event(
+            json!({ "type":"progress", "done":1, "total":3, "current":"20261120" }),
+            false,
+        );
         status.event(
             json!({ "type":"error", "code":"TOKEN_INVALID", "message":"Tushare token 无效" }),
+            false,
         );
-        status.event(json!({ "type":"done", "status":"failed" }));
+        status.event(json!({ "type":"done", "status":"failed" }), false);
         let actual = status.snapshot();
         assert_eq!(
             actual["progress"],

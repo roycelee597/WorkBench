@@ -275,11 +275,13 @@ function firstPerson(target, index, selectedAt) {
     lock(lockUserId);
 
     return {
-        ready(tick) {
+        ready(tick, release = true) {
             if (lostView) return false;
             if (lastView && sampleAngles()) {
-                if (lockUserId) mirv.exec("mirv_script_spec_lock 0");
-                lockUserId = 0;
+                if (release && lockUserId) {
+                    mirv.exec("mirv_script_spec_lock 0");
+                    lockUserId = 0;
+                }
                 return true;
             }
             if (lockUserId === index + 1 && tick >= selectedAt + 8) {

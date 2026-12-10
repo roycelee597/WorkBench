@@ -115,6 +115,25 @@ export interface EngineStartInput {
 export interface EngineTask {
   taskId: string;
 }
+
+export interface EngineWarning {
+  code: "CS2_BATCH_TAKE";
+  highlightId: number;
+  perspective: "player" | "victim";
+  take: number;
+  reason:
+    | "seek_timeout"
+    | "seek_past_start"
+    | "armed_observer"
+    | "armed_crosshair"
+    | "armed_observer_and_crosshair"
+    | "armed_past_start"
+    | "view_lost"
+    | "rewind_round_end"
+    | "encode_failed"
+    | "session_failed";
+}
+
 export interface EngineProgress {
   status: "running" | "succeeded" | "failed" | "cancelled";
   progress?: {
@@ -126,6 +145,7 @@ export interface EngineProgress {
   };
   result?: JsonValue;
   error?: { code: string; message: string };
+  warnings?: EngineWarning[];
 }
 export interface EngineProbe {
   available: boolean;

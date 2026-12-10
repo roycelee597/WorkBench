@@ -109,6 +109,7 @@ function fixture() {
   const controls = {
     enough: true,
     recording: false,
+    warnings: [] as NonNullable<TaskState["warnings"]>,
     metadata: { ...metadata },
     extracting: false,
     archiveEntries: [{ id: 0, name: "nested/fixture.DEM", sizeBytes: 4096 }] as DemoArchiveEntry[],
@@ -231,11 +232,12 @@ function fixture() {
         return {
           status: "running",
           progress: { done: 1, total: 3, current: "正在录制", stage: "record" },
+          warnings: controls.warnings,
         };
       }
       const response = responses.get(id);
       if (!response) throw new Error("没有合成响应");
-      return response;
+      return id === "record-task" ? { ...response, warnings: controls.warnings } : response;
     }),
     cancel: vi.fn<Cs2Api["cancel"]>(async (id) => {
       if (id === "extract-task") {
@@ -1012,6 +1014,42 @@ it("录制中锁定解析，取消后展示正当发布的单段和未完成明�
   expect(container.textContent).toContain("001.mp4");
   expect(container.textContent).toContain("未完成的片段");
   expect(button("解析 Demo").disabled).toBe(false);
+});
+
+it("录制中和结束后都展示警告原因，只使用宿主提供的结构化字段", async () => {
+  vi.useFakeTimers();
+  const { api, controls } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  await click("检查磁盘空间");
+  const warning = {
+    code: "CS2_BATCH_TAKE",
+    highlightId: 2,
+    perspective: "player",
+    take: 1,
+    reason: "armed_observer",
+    message: "模拟原始消息不可展示",
+  } as const;
+  controls.warnings = [warning];
+  controls.recording = true;
+  await click("开始录制");
+  const visibleWarnings = () => container.querySelector('[aria-labelledby="recording-warnings"]');
+  expect(visibleWarnings()?.textContent).toContain(
+    "片段 2 · 主视角 · 会话第 1 段 · 开录窗口已过，第一人称视角未就绪",
+  );
+  expect(visibleWarnings()?.textContent).not.toContain(warning.message);
+  await click("取消录制");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(660);
+  });
+  expect(container.textContent).toContain("已取消录制");
+  expect(visibleWarnings()?.textContent).toContain("第一人称视角未就绪");
+
+  controls.warnings = [];
+  await click("检查磁盘空间");
+  await click("开始录制");
+  expect(visibleWarnings()).toBeNull();
 });
 
 it("HLAE 版本过低时提示升级，保持空间预检关闭", async () => {

@@ -7,7 +7,7 @@ from stat import S_ISREG
 from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp
 from time import monotonic
 
-from .batch_capture import _retain_raw, record_multiple
+from .batch_capture import TakeResult, _retain_raw, record_multiple
 from .batch_plan import BatchClip
 from .compilation import compile_videos, join_recorded_takes, probe_video
 from .crosshair import crosshair_candidate
@@ -35,6 +35,19 @@ from .recording import (
 from .recording_commands import CaptureCrosshairs
 
 type Notify = Callable[[str, int, int, str], None]
+
+_TAKE_WARNINGS = {
+    "seek_timeout": "等待 Demo 跳转超时",
+    "seek_past_start": "回放已超过开录窗口",
+    "armed_past_start": "视角与准星已确认，回调已超过开录窗口",
+    "armed_observer": "开录窗口内未确认第一人称视角",
+    "armed_crosshair": "开录窗口内未完成准星确认",
+    "armed_observer_and_crosshair": "开录窗口内未完成视角和准星确认",
+    "view_lost": "录制中失去目标第一人称视角",
+    "rewind_round_end": "开录起点已过去，回跳会跨过已播放的回合结束",
+    "encode_failed": "批量录制原始画面或成品未通过校验",
+    "session_failed": "批量回放未能处理该段",
+}
 
 
 def _clip_fields(clip: BatchClip) -> dict:
@@ -241,6 +254,7 @@ def record_batch(
     on_cancel: Callable[[dict], None] | None = None,
     naming: BatchNaming | None = None,
     round_end_ticks: Sequence[int] = (),
+    on_take_warning: Callable[..., None] | None = None,
 ) -> dict:
     """完成能录制的片段，并拼接选用的视角。"""
     check_cancelled()
@@ -300,6 +314,7 @@ def record_batch(
     takes_workspace = None
     attempted_bulk = False
     bulk_elapsed = []
+    batch_takes: dict[int, dict] = {}
     pending_parts: dict[BatchClip, list[tuple[RecordedClip, bool]]] = {}
     failed_splits: set[BatchClip] = set()
     recordings = []
@@ -316,6 +331,7 @@ def record_batch(
             "single_session_attempted": attempted_bulk,
             "single_session_segments": len(bulk),
             "single_session_elapsed_s": round(sum(bulk_elapsed), 3) if bulk_elapsed else None,
+            "batch_takes": [batch_takes[index] for index in sorted(batch_takes)],
             "individual_attempts": retries,
             "elapsed_s": round(monotonic() - started, 3),
         }
@@ -327,6 +343,37 @@ def record_batch(
         def report_session(stage: str, current: int, message: str) -> None:
             notify(stage, start + current, len(work), prefix + message)
 
+        def report_take(index: int, result: TakeResult) -> None:
+            clip, task, _ = work[start + index]
+            batch_takes[start + index] = {
+                "highlight_id": clip.segment.index,
+                "perspective": clip.perspective,
+                "take": index + 1,
+                "kill_index": clip.kill_index,
+                "start_tick": task.segment.start_tick,
+                "end_tick": task.segment.end_tick,
+                "reason": result.reason,
+                "observed_tick": result.observed_tick,
+                "seek_from_tick": result.seek_from_tick,
+                "armed_tick": result.armed_tick,
+            }
+            if result.reason != "recorded":
+                message = (
+                    f"{prefix}第 {index + 1} 段（高光 {clip.segment.index}）："
+                    f"{_TAKE_WARNINGS[result.reason]}。"
+                )
+                if on_take_warning is None:
+                    warning(message)
+                else:
+                    on_take_warning(
+                        code="CS2_BATCH_TAKE",
+                        highlightId=clip.segment.index,
+                        perspective=clip.perspective,
+                        take=index + 1,
+                        reason=result.reason,
+                        message=message,
+                    )
+
         try:
             record_multiple(
                 [(task, path) for _, task, path in work[start:end]],
@@ -337,6 +384,7 @@ def record_batch(
                 completed=captured,
                 raw_root=raw_root,
                 round_end_ticks=round_end_ticks,
+                on_take=report_take,
             )
         except RecordError as error:
             if isinstance(error, SteamPrecheckFailed) or error.code == "OUTPUT_WRITE_FAILED":
@@ -348,6 +396,9 @@ def record_batch(
             if captured:
                 bulk_elapsed.append(max(clip.capture_elapsed_s for clip in captured.values()))
         if len(captured) < end - start:
+            for index in range(end - start):
+                if index not in captured and start + index not in batch_takes:
+                    report_take(index, TakeResult("session_failed"))
             warning(f"{prefix}未完成的片段将各自重新启动 CS2 录制。")
 
     try:

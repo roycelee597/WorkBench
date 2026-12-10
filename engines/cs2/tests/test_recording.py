@@ -336,7 +336,9 @@ def test_batch_config_applies_hud_crosshair_and_each_clip_xray(tmp_path, xray, h
     begin = script.index('mirv.exec("mirv_streams record start")')
     assert (
         script.index("applyCrosshair(clip.demoCrosshair, clip.personalCrosshair)")
-        < script.index("if (!ready || !crosshair.done || !crosshair.source) return;")
+        < script.index("const crosshairReady = crosshair.done && Boolean(crosshair.source);")
+        < script.index("observer.ready(tick, inWindow && crosshairReady)")
+        < script.index("if (!ready || !crosshairReady) return;")
         < script.rindex("mirv.exec(options.hud)")
         < script.rindex("mirv.exec(clip.xray)")
         < begin
