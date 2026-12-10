@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@workbench/ui";
-import { WorkbenchError, type Cs2DemoHandle, type JsonValue } from "@workbench/sdk";
+import {
+  WorkbenchError,
+  type Cs2DemoHandle,
+  type EngineWarning,
+  type JsonValue,
+} from "@workbench/sdk";
 import {
   cs2Api,
+  defaultRecordingContent,
   defaults,
   displayError,
   payload,
+  recordingRows,
   recordingSettings,
   requireArchiveEntries,
   requirePayload,
@@ -22,6 +29,7 @@ import {
   type PathSource,
   type Player,
   type RecordingBookmark,
+  type RecordingContent,
   type SelectedPath,
   type SelectedPaths,
   type Settings,
@@ -48,10 +56,30 @@ const typeNames: Record<string, string> = {
   blind: "致盲击杀",
   through_smoke: "穿烟击杀",
   ace: "团灭",
+  sniper: "狙杀",
+  kill: "击杀",
 };
 
 const typeName = (value: string) => typeNames[value] ?? value;
 const isTool = (role: PathRole): role is Tool => tools.some((tool) => tool === role);
+
+function isAdditionalClip(row: Highlight) {
+  return row.types.includes("sniper") || row.types.includes("kill");
+}
+
+function rowTitle(row: Highlight) {
+  const kind = row.types.includes("sniper") ? "狙杀" : row.types.includes("kill") ? "击杀" : "高光";
+  return `${kind} ${row.id}`;
+}
+
+function rowKey(row: Highlight) {
+  // 类型、编号和录制窗口可以随录制内容变化，附加片段用回合内的击杀事件识别。
+  if (row.kill_indices?.length && row.kill_ticks?.length) {
+    return JSON.stringify([row.round, row.kill_indices, row.kill_ticks]);
+  }
+  const [start, end] = row.highlight_ticks ?? [row.start_tick, row.end_tick];
+  return JSON.stringify([row.round, start, end]);
+}
 
 type ToolCheck = { ok: boolean; label: string };
 type Action =
@@ -86,6 +114,19 @@ const stageLabel: Record<string, string> = {
   "batch-record": "录制与编码",
   "batch-compose": "拼接合集",
   compose: "编码与校验",
+};
+
+const warningLabel: Record<EngineWarning["reason"], string> = {
+  seek_timeout: "等待跳转落点超时",
+  seek_past_start: "跳转落点已越过片段起点",
+  armed_observer: "开录窗口已过，第一人称视角未就绪",
+  armed_crosshair: "开录窗口已过，准星未就绪",
+  armed_observer_and_crosshair: "开录窗口已过，第一人称视角和准星均未就绪",
+  armed_past_start: "第一人称视角和准星已就绪，但错过开录窗口",
+  view_lost: "录制中丢失目标视角",
+  rewind_round_end: "开录起点已过去，回跳会跨过已播放的回合结束",
+  encode_failed: "录制帧编码或校验失败",
+  session_failed: "整批录制会话未能处理该片段",
 };
 
 function pause(signal: AbortSignal) {
@@ -133,13 +174,15 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [myCrosshairCode, setMyCrosshairCode] = useState<string | null>(null);
   const [players, setPlayers] = useState<Player[] | null>(null);
   const [playerId, setPlayerId] = useState("");
-  const [highlights, setHighlights] = useState<Highlight[] | null>(null);
+  const [inspection, setInspection] = useState<Inspection | null>(null);
+  const [content, setContent] = useState(defaultRecordingContent);
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [xrayOverrides, setXrayOverrides] = useState<Map<number, boolean>>(() => new Map());
   const [space, setSpace] = useState<{ key: string; value: SpaceCheck } | null>(null);
   const [action, setAction] = useState<Action | null>("setup");
   const [progress, setProgress] = useState<TaskState["progress"]>();
+  const [warnings, setWarnings] = useState<EngineWarning[]>([]);
   const [recordId, setRecordId] = useState<string | null>(null);
   const [extractId, setExtractId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -185,12 +228,13 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       });
   }
 
-  async function track(id: string, signal: AbortSignal): Promise<TaskState> {
+  async function track(id: string, signal: AbortSignal, recording = false): Promise<TaskState> {
     for (;;) {
       signal.throwIfAborted();
       const state = await api.progress(id);
       signal.throwIfAborted();
       setProgress(state.progress);
+      if (recording) setWarnings(state.warnings ?? []);
       if (state.status !== "running") return state;
       await pause(signal);
     }
@@ -219,7 +263,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     );
     setPlayers(null);
     setPlayerId("");
-    setHighlights(null);
+    setInspection(null);
     setSelected(new Set());
     setXrayOverrides(new Map());
     setFilter("");
@@ -300,7 +344,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
 
   async function finishRecording(bookmark: RecordingBookmark, signal: AbortSignal) {
     setRecordId(bookmark.taskId);
-    const state = await track(bookmark.taskId, signal);
+    const state = await track(bookmark.taskId, signal, true);
     setRecordId(null);
     setCancelling(false);
     const result = payload<BatchResult>(state, "batch") ?? null;
@@ -456,37 +500,65 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     launch(target ? "highlights" : "inspect", async (signal) => {
       if (!target) setPlayers(null);
       setPlayerId(target ?? "");
-      setHighlights(null);
+      setInspection(null);
       setFilter("");
       setSelected(new Set());
       setXrayOverrides(new Map());
       const input: Record<string, JsonValue> = { operation: "inspect" };
-      if (target) input.playerId = target;
+      if (target) {
+        input.playerId = target;
+        input.includeRecordingChoices = true;
+      }
       const state = await start(input, [demo.handle], signal);
       const parsed = requirePayload<Inspection>(state, "inspect");
       setPlayers(parsed.players);
-      if (target) setHighlights(parsed.highlights);
+      if (target) {
+        setInspection(parsed);
+        const addedRows = recordingRows(parsed, content).filter(isAdditionalClip);
+        setSelected(new Set(addedRows.map((row) => row.id)));
+      }
     });
+  }
+
+  function updateRecordingContent(next: RecordingContent) {
+    const previousRows = new Map(highlights.map((row) => [rowKey(row), row]));
+    const nextRows = recordingRows(inspection, next);
+    const nextSelected = new Set<number>();
+    const nextXray = new Map<number, boolean>();
+    for (const row of nextRows) {
+      const previous = previousRows.get(rowKey(row));
+      if (previous ? selected.has(previous.id) : isAdditionalClip(row)) nextSelected.add(row.id);
+      const xray = previous && xrayOverrides.get(previous.id);
+      if (xray !== undefined) nextXray.set(row.id, xray);
+    }
+    setContent(next);
+    setSelected(nextSelected);
+    setXrayOverrides(nextXray);
+    setSpace(null);
+    if (!nextRows.some((row) => row.types.includes(filter))) setFilter("");
   }
 
   const busy = action !== null || archiveChoice !== null;
   const demoName = pendingDemoName ?? paths.demo?.name;
   const toolCount = tools.filter((tool) => paths[tool] && verified[tool]?.ok).length;
-  const types = [...new Set((highlights ?? []).flatMap((highlight) => highlight.types))];
-  const visible = (highlights ?? []).filter(
-    (highlight) => !filter || highlight.types.includes(filter),
-  );
+  const highlights = recordingRows(inspection, content);
+  const hasContent = content.highlights || content.snipers || content.kills;
+  const highlightsOnly = content.highlights && !content.snipers && !content.kills;
+  const types = [...new Set(highlights.flatMap((highlight) => highlight.types))];
+  const visible = highlights.filter((highlight) => !filter || highlight.types.includes(filter));
   const highlightXray = (id: number) => xrayOverrides.get(id) ?? settings.xray;
   const counts = new Map<string, number>();
   for (const player of players ?? []) counts.set(player.name, (counts.get(player.name) ?? 0) + 1);
   const naming = demoNaming?.handle === paths.demo?.handle ? demoNaming : null;
 
-  const blocked = !available
+  const environmentBlocked = !available
     ? "请先确认引擎可用。"
     : toolCount !== tools.length
       ? "请先确认 CS2、HLAE 和 FFmpeg 路径。"
       : !selected.size
-        ? "请选择至少一个高光。"
+        ? highlightsOnly
+          ? "请选择至少一个高光。"
+          : "请选择至少一个片段。"
         : !paths.output || !paths.work
           ? "请确认成品目录和工作目录。"
           : !naming || !validMatchTime(naming.matchTime)
@@ -494,6 +566,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
             : settings.victimCompilation && !validSeconds(settings.victimAfter)
               ? "受害者死亡后的时长须为非负秒数。"
               : null;
+  const blocked = hasContent ? environmentBlocked : "请至少选择一种录制内容";
 
   let plan: Plan | null = null;
   if (!blocked && paths.demo && paths.output && paths.work && playerId && naming) {
@@ -511,6 +584,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       platform: naming.platform,
       matchTime: naming.matchTime,
       ...configuration,
+      ...(!highlightsOnly && { recordingContent: { ...content } }),
     };
     plan = { paths: read, execPaths: execute, input, key: JSON.stringify([read, execute, input]) };
   }
@@ -536,6 +610,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     const request = plan;
     launch("record", async (signal) => {
       setOutput(null);
+      setWarnings([]);
       setSpace(null);
       const { taskId } = await api.start(
         { operation: "record", ...request.input, ...(myCrosshairCode && { myCrosshairCode }) },
@@ -743,7 +818,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
               </select>
             </label>
           )}
-          {highlights?.length ? (
+          {highlights.length ? (
             <>
               <div className="cs2-highlight-controls">
                 <label className="cs2-field">
@@ -798,11 +873,11 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
                   </thead>
                   <tbody>
                     {visible.map((highlight) => (
-                      <tr key={highlight.id} data-checked={selected.has(highlight.id)}>
+                      <tr key={rowKey(highlight)} data-checked={selected.has(highlight.id)}>
                         <td>
                           <input
                             type="checkbox"
-                            aria-label={`选择高光 ${highlight.id}`}
+                            aria-label={`选择${rowTitle(highlight)}`}
                             checked={selected.has(highlight.id)}
                             disabled={busy}
                             onChange={(event) => toggle(highlight.id, event.currentTarget.checked)}
@@ -812,7 +887,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
                         <td>
                           <input
                             type="checkbox"
-                            aria-label={`显示高光 ${highlight.id} 的 X 光轮廓`}
+                            aria-label={`显示${rowTitle(highlight)} 的 X 光轮廓`}
                             checked={highlightXray(highlight.id)}
                             disabled={busy}
                             onChange={(event) => {
@@ -839,8 +914,14 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
                 </table>
               </div>
             </>
-          ) : highlights ? (
-            <p className="cs2-empty">该玩家没有符合默认规则的高光。</p>
+          ) : inspection ? (
+            hasContent && (
+              <p className="cs2-empty">
+                {highlightsOnly
+                  ? "该玩家没有符合默认规则的高光。"
+                  : "该玩家没有符合所选录制内容的片段。"}
+              </p>
+            )
           ) : (
             !busy && <p className="cs2-empty">解析 Demo 并选择玩家后，即可查看高光。</p>
           )}
@@ -849,6 +930,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         <RecordingOptions
           paths={paths}
           settings={settings}
+          content={content}
           naming={naming}
           busy={busy}
           pickedCount={selected.size}
@@ -857,6 +939,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
           crosshairSaved={myCrosshairCode !== null}
           onPick={pick}
           onChange={(patch) => setSettings((previous) => ({ ...previous, ...patch }))}
+          onContentChange={updateRecordingContent}
           onCrosshairSave={updateCrosshairCode}
           onNamingChange={(patch) => {
             setDemoNaming((previous) => (previous ? { ...previous, ...patch } : null));
@@ -866,6 +949,20 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
           onRecord={record}
         />
       </div>
+
+      {warnings.length > 0 && (
+        <section className="cs2-panel" aria-labelledby="recording-warnings">
+          <h2 id="recording-warnings">整批录制警告</h2>
+          <ul>
+            {warnings.map(({ highlightId, perspective, take, reason }, index) => (
+              <li key={index}>
+                片段 {highlightId} · {perspective === "victim" ? "受害者视角" : "主视角"} · 会话第{" "}
+                {take} 段 · {warningLabel[reason]}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {archiveChoice && (
         <DemoArchiveDialog

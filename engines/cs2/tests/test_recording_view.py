@@ -267,11 +267,14 @@ console.log(JSON.stringify({ trace, markers, first, next, later }));
         assert "later" not in data
 
     marker = (
-        ("0.ready-default" if accepted else "0.skip")
+        ("0.ready-default" if accepted else "0.skip-view_lost")
         if method == "batch"
         else f"{CAPTURE_READY_MARKER}.default"
     )
-    assert data["markers"] == ([marker] if accepted or method == "batch" else [])
+    markers = data["markers"]
+    if method == "batch":
+        markers = [item.rsplit(".", 3)[0] for item in markers]
+    assert markers == ([marker] if accepted or method == "batch" else [])
 
 
 @pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
@@ -313,7 +316,7 @@ console.log(JSON.stringify({
 """,
     )
     if method == "batch":
-        markers = ["0.skip" if frozen else "0.ready-default"]
+        markers = ["0.skip-view_lost.328.96.192" if frozen else "0.ready-default.384.96.192"]
     else:
         markers = [] if frozen else [f"{CAPTURE_READY_MARKER}.default"]
     assert data == {
@@ -365,16 +368,16 @@ console.log(JSON.stringify({ beforeLanding, onLanding, victim, crosshairApplicat
 
 @pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
 @pytest.mark.parametrize(
-    ("round_ends", "next_start", "rewind"),
+    ("round_ends", "next_start", "avoid_rewind"),
     [
-        ([352, 384], 360, "1.rewind.385.232.384"),
-        ([180], 300, None),
-        ([232], 360, None),
-        ([384], 900, None),
+        ([352, 384], 360, True),
+        ([180], 300, False),
+        ([232], 360, False),
+        ([384], 900, False),
     ],
 )
-def test_batch_warns_once_only_for_backward_seek_crossing_a_played_round_end(
-    tmp_path, round_ends, next_start, rewind
+def test_batch_never_rewinds_across_a_played_round_end(
+    tmp_path, round_ends, next_start, avoid_rewind
 ):
     _, script = _generate(tmp_path, "batch")
     settings, body = script.read_text(encoding="ascii").split("\n", 1)
@@ -394,12 +397,22 @@ frame(384);
 now = 2000;
 frame(385);
 frame(385);
+now = 4000;
+frame(385);
 console.log(JSON.stringify({ commands: trace.filter(cmd => cmd.startsWith("demo_gototick ")),
     markers }));
 """,
     )
-    assert data["commands"] == ["demo_gototick 192", f"demo_gototick {next_start - 128}"]
-    assert data["markers"] == ["0.ready-default", *([rewind] if rewind else [])]
+    if avoid_rewind:
+        assert data["commands"] == ["demo_gototick 192"]
+        assert data["markers"] == [
+            "0.ready-default.384.96.192",
+            "1.rewind-avoided.385.232.384",
+            "1.skip-rewind_round_end.385.385.-1",
+        ]
+    else:
+        assert data["commands"] == ["demo_gototick 192", f"demo_gototick {next_start - 128}"]
+        assert data["markers"] == ["0.ready-default.384.96.192"]
 
 
 @pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")
@@ -439,7 +452,7 @@ console.log(JSON.stringify({ trace, markers, crosshairApplications }));
         assert data["trace"].index("mirv_script_spec_lock 0") < start
         assert data["trace"][-1] == "quit"
         assert data["crosshairApplications"] == 1
-        assert data["markers"] == ["0.ready-default"]
+        assert data["markers"] == [f"0.ready-default.{clip['end']}.96.{seek}"]
 
 
 @pytest.mark.skipif(_NODE is None, reason="此环境没有 Node.js")

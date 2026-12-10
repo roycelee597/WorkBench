@@ -78,11 +78,39 @@ export interface Highlight {
   types: string[];
   tags: string[];
   duration_s: number;
+  start_tick: number;
+  end_tick: number;
+  highlight_ticks?: [number, number];
+  kill_indices?: number[];
+  kill_ticks?: number[];
 }
+
+export interface RecordingContent {
+  highlights: boolean;
+  snipers: boolean;
+  kills: boolean;
+}
+
+type RecordingChoice = "h" | "s" | "k" | "hs" | "hk" | "sk" | "hsk";
 
 export interface Inspection {
   players: Player[];
   highlights: Highlight[];
+  recordingChoices?: Record<RecordingChoice, Highlight[]>;
+}
+
+export const defaultRecordingContent: RecordingContent = {
+  highlights: true,
+  snipers: false,
+  kills: false,
+};
+
+export function recordingRows(inspection: Inspection | null, content: RecordingContent) {
+  if (!inspection) return [];
+  const choice = `${content.highlights ? "h" : ""}${content.snipers ? "s" : ""}${content.kills ? "k" : ""}`;
+  if (choice === "h") return inspection.highlights;
+  if (choice === "") return [];
+  return inspection.recordingChoices?.[choice as RecordingChoice] ?? [];
 }
 
 export interface SpaceCheck {

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from cs2_engine import __main__ as cli
+from cs2_engine import batch
 from cs2_engine.models import AliveState, Demo, Kill, Player, Round
 from cs2_engine.parser import DemoParseError
 
@@ -106,6 +107,56 @@ def test_selected_player_and_overrides_write_preview(tmp_path, capsys, synthetic
     )
 
 
+def _cli_args(directory: Path, command: str, *content_flags: str) -> list[str]:
+    args = [command, "--demo", str(directory / "回放.dem"), "--player", "目标玩家", *content_flags]
+    if command == "record-batch":
+        for flag, filename in (
+            ("--output-dir", "output"),
+            ("--cs2-path", "cs2.exe"),
+            ("--hlae-path", "hlae.exe"),
+            ("--ffmpeg-path", "ffmpeg.exe"),
+        ):
+            args.extend((flag, str(directory / filename)))
+    return args
+
+
+@pytest.mark.parametrize("batch_selection", [("--all",), ("--select", "1")])
+def test_inspect_list_and_record_agree_on_content_selection(
+    monkeypatch, tmp_path, capsys, synthetic_demo, batch_selection
+):
+    flags = ("--no-highlights", "--all-snipers", "--all-kills")
+    assert cli.main(_cli_args(tmp_path, "inspect", *flags)) == 0
+    (clip,) = messages(capsys)[-1]["inspect"]["highlights"]
+    assert (clip["id"], clip["types"]) == (1, ["kill"])
+    assert cli.main(_cli_args(tmp_path, "list-highlights", *flags)) == 0
+    assert "1\t1\tkill" in capsys.readouterr().out
+
+    def record(_task, clips, *_args, **_options):
+        player, victim = clips
+        assert (player.segment.index, player.kind, player.filename) == (
+            1,
+            "kill",
+            "001-r01-击杀.mp4",
+        )
+        assert victim.segment.index == 1 and victim.perspective == "victim"
+        return {"output_dir": str(tmp_path / "output"), "compilations": {"player": {}}}
+
+    monkeypatch.setattr(batch, "record_batch", record)
+    assert cli.main([*_cli_args(tmp_path, "record-batch", *flags), *batch_selection]) == 0
+    assert messages(capsys)[-1]["type"] == "done"
+
+
+@pytest.mark.parametrize("command", ["inspect", "list-highlights", "record-batch"])
+def test_cli_rejects_no_recording_content_before_parsing(tmp_path, capsys, command):
+    args = _cli_args(tmp_path, command, "--no-highlights")
+    if command == "record-batch":
+        args.append("--all")
+    assert cli.main(args) == 1
+    (failure,) = messages(capsys)
+    assert failure["code"] == "INVALID_TASK"
+    assert "请至少选择一种录制内容" in failure["message"]
+
+
 @pytest.mark.parametrize(
     "fields",
     [
@@ -116,6 +167,8 @@ def test_selected_player_and_overrides_write_preview(tmp_path, capsys, synthetic
         {"highlights": [[]]},
         {"victim_pov": "false"},
         {"rules": {"pre_s": -1}},
+        {"recording_content": {"highlights": False}},
+        {"recording_content": {"kills": 1}},
     ],
 )
 def test_rejects_invalid_tasks_without_creating_preview(tmp_path, capsys, fields):

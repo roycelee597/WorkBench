@@ -320,7 +320,7 @@ wheels = [
 
 [[package]]
 name = "workbench-cs2-engine"
-version = "0.1.0"
+version = "0.1.9"
 source = { editable = "." }
 dependencies = [
     { name = "demoparser2" },

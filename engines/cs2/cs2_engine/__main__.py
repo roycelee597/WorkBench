@@ -29,6 +29,7 @@ from .module_tasks import (
     ModuleMetadata,
     ModuleTask,
     ModuleTool,
+    parse_recording_content,
     read_batch_file,
     read_module_task,
     validate_tool,
@@ -44,7 +45,7 @@ from .record_task import (
 )
 from .recording import _demo_size, _staging_root, record_segment, recover_recording
 from .rules import HIGHLIGHT_TYPES, Rules, parse_rules
-from .scoring import score_demo
+from .scoring import RecordingContent, recording_choices, score_demo
 
 
 class InspectError(ValueError):
@@ -61,6 +62,7 @@ class InspectTask:
     highlights: tuple[str, ...]
     rules: Rules
     victim_pov: bool
+    content: RecordingContent = RecordingContent()
 
 
 def task_path_field(task: dict, key: str, directory: Path) -> Path:
@@ -123,12 +125,15 @@ def read_task(path: Path) -> InspectTask | RecordTask | ModuleBatch:
         if not isinstance(victim_pov, bool):
             raise ValueError("victim_pov 必须是布尔值。")
         rules = parse_rules(task.get("rules", {}))
+        content = parse_recording_content(task.get("recording_content", {}))
     except ValueError as error:
         raise InspectError("INVALID_TASK", str(error)) from None
     except (OSError, RuntimeError):
         raise InspectError("INVALID_TASK", "无法解析任务中的路径。") from None
 
-    return InspectTask(demo_path, work_dir, player_id, tuple(highlights), rules, victim_pov)
+    return InspectTask(
+        demo_path, work_dir, player_id, tuple(highlights), rules, victim_pov, content
+    )
 
 
 def json_default(value: object) -> list[str]:
@@ -181,6 +186,8 @@ def inspect_demo(
     *,
     persist: bool = True,
     report: Callable[[str, int, str], None] = progress,
+    include_recording_choices: bool = False,
+    accept_player_name: bool = False,
 ) -> None:
     report("parse", 0, "正在解析 demo。")
     demo = _parse_demo(task.demo_path)
@@ -188,16 +195,35 @@ def inspect_demo(
 
     players = [asdict(player) for player in demo.players]
     highlights = []
-    if task.player_id is not None:
-        if not any(player.steamid64 == task.player_id for player in demo.players):
+    choices = None
+    if (player_id := task.player_id) is not None:
+        if accept_player_name:
+            player_id = _batch_player(demo, player_id)
+        elif not any(player.steamid64 == player_id for player in demo.players):
             raise InspectError("PLAYER_NOT_FOUND", "demo 里没有找到所选玩家。")
         report("score", 0, "正在计算高光。")
-        highlights = number_highlights(
-            score_demo(
-                demo, task.player_id, task.highlights, task.rules, victim_pov=task.victim_pov
+        if include_recording_choices:
+            choices = {
+                kind: number_highlights(clips)
+                for kind, clips in recording_choices(
+                    demo, player_id, task.highlights, task.rules, victim_pov=task.victim_pov
+                ).items()
+            }
+            highlights = choices["h"]
+        else:
+            highlights = number_highlights(
+                score_demo(
+                    demo,
+                    player_id,
+                    task.highlights,
+                    task.rules,
+                    victim_pov=task.victim_pov,
+                    content=task.content,
+                )
             )
-        )
     result = {"players": players, "highlights": highlights}
+    if choices is not None:
+        result["recordingChoices"] = choices
     if persist:
         write_result(task.work_dir / "parsed.json", asdict(demo))
         write_result(task.work_dir / "highlights.json", result)
@@ -289,7 +315,7 @@ def _module_batch(task: ModuleBatch) -> int:
     if not any(player.steamid64 == task.player_id for player in demo.players):
         raise InspectError("PLAYER_NOT_FOUND", "demo 里没有找到所选玩家。")
     highlights = number_highlights(
-        score_demo(demo, task.player_id, HIGHLIGHT_TYPES, Rules(), victim_pov=False)
+        score_demo(demo, task.player_id, HIGHLIGHT_TYPES, Rules(), content=task.content)
     )
     clips = plan_batch(
         demo,
@@ -357,6 +383,7 @@ def _module_batch(task: ModuleBatch) -> int:
         on_cancel=_module_batch_result,
         naming=task.naming,
         round_end_ticks=_round_end_ticks(demo),
+        on_take_warning=lambda **fields: emit("warning", **fields),
     )
     _module_batch_result(result)
     if error := result.get("error"):
@@ -418,20 +445,33 @@ def run_module_task(task: ModuleTask) -> int:
             ),
             persist=False,
             report=lambda stage, done, message: _module_progress(stage, done, 1, message),
+            include_recording_choices=task.include_recording_choices,
         )
     return 0
 
 
-def run_batch_command(args: argparse.Namespace) -> int:
-    path = validate_record_path(args.demo)
+def _cli_demo_path(demo: Path) -> Path:
+    path = validate_record_path(demo)
     if path.suffix.lower() != ".dem":
         raise RecordError("INVALID_TASK", "--demo 必须指向解压后的 .dem 文件。")
+    return path
+
+
+def _cli_recording_content(args: argparse.Namespace) -> RecordingContent:
+    return parse_recording_content(
+        {"highlights": not args.no_highlights, "snipers": args.all_snipers, "kills": args.all_kills}
+    )
+
+
+def run_batch_command(args: argparse.Namespace) -> int:
+    content = _cli_recording_content(args)
+    path = _cli_demo_path(args.demo)
     if args.command == "record-batch":
         progress("parse", 0, "正在解析 demo 并计算高光。")
     demo = _parse_demo(path)
     player = _batch_player(demo, args.player)
     highlights = number_highlights(
-        score_demo(demo, player, HIGHLIGHT_TYPES, Rules(), victim_pov=False)
+        score_demo(demo, player, HIGHLIGHT_TYPES, Rules(), content=content)
     )
     if args.command == "list-highlights":
         print(format_highlights(highlights))
@@ -472,6 +512,7 @@ def run_batch_command(args: argparse.Namespace) -> int:
         report,
         _warning,
         round_end_ticks=_round_end_ticks(demo),
+        on_take_warning=lambda **fields: emit("warning", **fields),
     )
     summary = results.pop("summary", str(Path(results["output_dir"]) / BATCH_SUMMARY))
     if error := results.get("error"):
@@ -499,10 +540,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="读取任务 JSON。")
     run.add_argument("--task", required=True, type=Path, help="任务 JSON 文件路径")
+    inspect = commands.add_parser("inspect", help="解析 Demo 并以 JSON Lines 输出录制条目。")
+    inspect.add_argument("--work-dir", type=Path, help="可选，保存 parsed.json 和 highlights.json")
     listing = commands.add_parser(
         "list-highlights",
         help="列出高光编号与时长。",
-        description="列出高光编号与时长。编号只与使用默认类型和规则的 inspect 结果一致。",
+        description="列出所选录制内容的编号与时长。使用相同选项与规则时，编号与 inspect 一致。",
     )
     batch = commands.add_parser("record-batch", help="批量录制并生成两个视角的合集。")
     for command in (run, batch):
@@ -512,12 +555,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             default=None if command is run else False,
             help="开启或关闭录制中的观战 X 光，默认关闭。",
         )
-    for command in (listing, batch):
+    for command in (inspect, listing, batch):
         command.add_argument("--demo", required=True, type=Path, help="CS2 .dem 文件")
         command.add_argument("--player", required=True, help="SteamID64 或完整玩家名")
+        command.add_argument("--no-highlights", action="store_true", help="不生成高光条目")
+        command.add_argument("--all-snipers", action="store_true", help="加入全部狙杀条目")
+        command.add_argument("--all-kills", action="store_true", help="加入全部击杀条目")
     selection = batch.add_mutually_exclusive_group(required=True)
     selection.add_argument("--select", help="用逗号分隔的高光编号，例如 1,3,5")
-    selection.add_argument("--all", action="store_true", help="录制所选玩家的全部高光")
+    selection.add_argument("--all", action="store_true", help="录制所选组合下的全部条目")
     batch.add_argument("--output-dir", "--out", required=True, type=Path, help="批量成品目录")
     run.add_argument("--output-dir", "--out", type=Path, help="覆盖单段录制成品目录")
     for command in (run, batch):
@@ -572,6 +618,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "recover-gameinfo":
             handled = recover_recording(args.cs2_path, accept_current=args.accept_current)
             emit("result", recovery={"restored": handled})
+        elif args.command == "inspect":
+            content = _cli_recording_content(args)
+            work_dir = validate_record_path(args.work_dir) if args.work_dir else Path.cwd()
+            inspect_demo(
+                InspectTask(
+                    _cli_demo_path(args.demo),
+                    work_dir,
+                    args.player,
+                    HIGHLIGHT_TYPES,
+                    Rules(),
+                    False,
+                    content,
+                ),
+                persist=args.work_dir is not None,
+                accept_player_name=True,
+            )
         elif args.command in ("list-highlights", "record-batch"):
             return run_batch_command(args)
         else:

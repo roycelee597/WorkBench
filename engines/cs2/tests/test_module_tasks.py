@@ -109,6 +109,53 @@ def test_native_inspect_outputs_players_and_numbered_highlights(monkeypatch, cap
     assert highlight["types"] == ["knife", "special"]
 
 
+def test_native_inspect_calculates_all_content_choices_from_one_parse(
+    monkeypatch, capsys, synthetic
+):
+    parse = cli._parse_demo
+    calls = []
+
+    def observe(path):
+        calls.append(path)
+        return parse(path)
+
+    monkeypatch.setattr(cli, "_parse_demo", observe)
+    _stdin(
+        monkeypatch,
+        {
+            "input": {"operation": "inspect", "playerId": _PLAYER, "includeRecordingChoices": True},
+            "paths": [str(synthetic.demo)],
+        },
+    )
+    assert cli.main([]) == 0
+    assert calls == [synthetic.demo]
+    result = _messages(capsys)[-1]["inspect"]
+    choices = result["recordingChoices"]
+    assert set(choices) == {"h", "s", "k", "hs", "hk", "sk", "hsk"}
+    assert choices["h"] == choices["hsk"] == result["highlights"]
+    assert not choices["s"]
+    assert choices["k"][0]["types"] == ["kill"]
+
+
+def test_native_preflight_checks_the_selected_content(monkeypatch, capsys, synthetic):
+    def requirements(_output, _work, durations, **options):
+        assert tuple(durations) == (4.5, 4)
+        assert options["split_duration_s"] == 0
+        return []
+
+    monkeypatch.setattr(cli, "recording_space_requirements", requirements)
+    _stdin(
+        monkeypatch,
+        synthetic.request(
+            "preflight",
+            recordingContent={"highlights": False, "kills": True},
+            victimCompilation=True,
+        ),
+    )
+    assert cli.main([]) == 0
+    assert _messages(capsys)[-1]["preflight"]["sufficient"]
+
+
 def test_native_request_cannot_use_paths_in_input(monkeypatch, capsys, synthetic):
     _stdin(
         monkeypatch,
@@ -441,6 +488,10 @@ def test_native_preflight_checks_the_retained_multikill_takes(monkeypatch, capsy
         {"xrayByHighlight": {"01": True}},
         {"xrayByHighlight": {"2": True}},
         {"xrayByHighlight": {"victim": True}},
+        {"recordingContent": {"highlights": False}},
+        {"recordingContent": {"highlights": False, "kills": "true"}},
+        {"recordingContent": {"unknown": True}},
+        {"recordingContent": None},
         {"unexpectedSetting": True},
     ],
 )
@@ -469,6 +520,7 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
         on_cancel,
         naming,
         round_end_ticks,
+        on_take_warning,
     ):
         assert template.xray and template.hide_all_ui and template.keep_raw
         assert template.aspect == "4:3-stretched"
@@ -479,6 +531,9 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
         assert victim_compilation is victims and callable(on_cancel)
         assert naming.folder == "完美_2026-12-01_2130"
         assert tuple(round_end_ticks) == (600,)
+        on_take_warning(
+            code="CS2_BATCH_TAKE", highlightId=1, perspective="player", take=1, reason="view_lost"
+        )
         assert [clip.perspective for clip in clips] == (
             ["player", "victim"] if victims else ["player"]
         )
@@ -511,6 +566,14 @@ def test_native_record_uses_selected_settings(monkeypatch, capsys, synthetic, vi
     assert cli.main([]) == 0
     messages = _messages(capsys)
     assert synthetic_token not in json.dumps(messages)
+    assert messages[-2] == {
+        "type": "warning",
+        "code": "CS2_BATCH_TAKE",
+        "highlightId": 1,
+        "perspective": "player",
+        "take": 1,
+        "reason": "view_lost",
+    }
     result = messages[-1]["batch"]
     assert Path(result["summary"]).name == "batch-results.json"
 

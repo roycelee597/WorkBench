@@ -7,8 +7,9 @@ import tempfile
 import time
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 from .compilation import _read_video_info
 from .disk_space import raw_bytes, require_free_space
@@ -45,10 +46,63 @@ from .windows_job import WindowsJob, WindowsProcess
 
 _WRITE_RESERVE = 64 * 1024**2
 _MARKER_WRITE_FAILED = "marker-write-failed.xml"
-_CLIP_MARKERS = (
-    *((f"ready-{source}", source) for source in CROSSHAIR_SOURCES),
-    ("skip", None),
+type TakeReason = Literal[
+    "recorded",
+    "seek_timeout",
+    "seek_past_start",
+    "armed_past_start",
+    "armed_observer",
+    "armed_crosshair",
+    "armed_observer_and_crosshair",
+    "view_lost",
+    "rewind_round_end",
+    "encode_failed",
+    "session_failed",
+]
+_SKIP_MARKERS: tuple[TakeReason, ...] = (
+    "seek_timeout",
+    "seek_past_start",
+    "armed_past_start",
+    "armed_observer",
+    "armed_crosshair",
+    "armed_observer_and_crosshair",
+    "view_lost",
+    "rewind_round_end",
 )
+_CLIP_MARKERS = {
+    **{f"ready-{source}": ("recorded", source) for source in CROSSHAIR_SOURCES},
+    **{f"skip-{reason}": (reason, None) for reason in _SKIP_MARKERS},
+}
+_MARKER_PATTERN = re.compile(
+    r"[0-9]+\.([a-z_-]+)\.(-1|[0-9]{1,10})\.(-1|[0-9]{1,10})\.(-1|[0-9]{1,10})"
+)
+
+
+@dataclass(frozen=True)
+class TakeResult:
+    reason: TakeReason
+    observed_tick: int | None = None
+    seek_from_tick: int | None = None
+    armed_tick: int | None = None
+    crosshair: CrosshairSource | None = None
+
+
+def _read_clip_marker(markers: Path, index: int) -> TakeResult | None:
+    for path in markers.glob(f"{index}.*"):
+        match = _MARKER_PATTERN.fullmatch(path.name)
+        if match is None or match[1] not in _CLIP_MARKERS:
+            continue
+        try:
+            if path.stat().st_size == 0:
+                continue
+        except FileNotFoundError:
+            continue
+        reason, source = _CLIP_MARKERS[match[1]]
+        observed, seek_from, armed = (
+            None if value == "-1" else int(value) for value in match.groups()[1:]
+        )
+        return TakeResult(reason, observed, seek_from, armed, source)
+    return None
 
 
 def _write_batch_config(
@@ -101,23 +155,23 @@ def _write_batch_config(
     )
 
 
-def _report_backward_seek(
+def _report_avoided_rewind(
     markers: Path,
     index: int,
     previous_id: int,
     next_id: int,
     warning: Callable[[str], None],
 ) -> None:
-    for path in markers.glob(f"{index}.rewind.*"):
-        match = re.fullmatch(rf"{index}\.rewind\.([0-9]+)\.([0-9]+)\.([0-9]+)", path.name)
+    for path in markers.glob(f"{index}.rewind-avoided.*"):
+        match = re.fullmatch(rf"{index}\.rewind-avoided\.([0-9]+)\.([0-9]+)\.([0-9]+)", path.name)
         if match is None:
             continue
         source, target, round_end = map(int, match.groups())
         if target < round_end <= source:
             warning(
                 f"本轮第 {index} 段（高光 {previous_id}）到第 {index + 1} 段（高光 {next_id}）"
-                f"从 tick {source} 回跳到 tick {target}，"
-                f"跨过已播放的回合结束 tick {round_end}。"
+                f"已跳过从 tick {source} 到 tick {target} 的回跳，"
+                f"避免跨过已播放的回合结束 tick {round_end}。"
             )
             return
 
@@ -154,7 +208,7 @@ def _wait_for_clip(
     index: int,
     output_dir: Path,
     timeout: float,
-) -> CrosshairSource | None:
+) -> TakeResult:
     deadline = time.monotonic() + timeout
     next_space_check = 0.0
     while True:
@@ -166,13 +220,8 @@ def _wait_for_clip(
             require_free_space(markers, _WRITE_RESERVE)
             require_free_space(output_dir, _WRITE_RESERVE)
             next_space_check = now + 0.25
-        for suffix, source in _CLIP_MARKERS:
-            path = markers / f"{index}.{suffix}"
-            try:
-                if path.stat().st_size > 0:
-                    return source
-            except FileNotFoundError:
-                pass
+        if result := _read_clip_marker(markers, index):
+            return result
         exited = launch.poll() not in (None, 0) or not job.active_processes()
         if exited or now >= deadline:
             _verify_writable(markers)
@@ -241,6 +290,7 @@ def record_multiple(
     completed: dict[int, RecordedClip],
     raw_root: Path,
     round_end_ticks: Sequence[int] = (),
+    on_take: Callable[[int, TakeResult], None] = lambda *_: None,
 ) -> dict[int, RecordedClip]:
     """一次离线游戏会话，逐段录制、编码并发布。"""
     if not items:
@@ -297,7 +347,7 @@ def record_multiple(
                     for index, (task, output) in enumerate(items):
                         capture = captures[index]
                         try:
-                            crosshair_source = _wait_for_clip(
+                            result = _wait_for_clip(
                                 job,
                                 launch,
                                 markers,
@@ -307,7 +357,10 @@ def record_multiple(
                                 max(90, task.segment.duration_s * 8 + 30),
                             )
                         except RecordError as error:
-                            if error.code == "OUTPUT_WRITE_FAILED" or not completed:
+                            if error.code == "OUTPUT_WRITE_FAILED":
+                                raise
+                            on_take(index, TakeResult("session_failed"))
+                            if not completed:
                                 raise
                             warning(f"批量回放未完整退出。{error}")
                             break
@@ -315,27 +368,29 @@ def record_multiple(
                             if index and round_end_ticks:
                                 # 只转发诊断信息，不更改本段的成功、失败或取消状态。
                                 with suppress(OSError):
-                                    _report_backward_seek(
+                                    _report_avoided_rewind(
                                         markers,
                                         index,
                                         items[index - 1][0].segment.index,
                                         task.segment.index,
                                         warning,
                                     )
-                        if crosshair_source is not None:
+                        if result.crosshair is not None:
                             _verify_capture_path(capture)
                             try:
                                 completed[index] = replace(
                                     _encode_clip(
                                         tools, task, capture, output, time.monotonic() - started
                                     ),
-                                    crosshair_source=crosshair_source,
+                                    crosshair_source=result.crosshair,
                                 )
                             except RecordError as error:
                                 if error.code == "OUTPUT_WRITE_FAILED":
                                     raise
                                 _verify_raw_writable(capture)
+                                result = replace(result, reason="encode_failed")
                                 warning(f"批量回放第 {index + 1} 段未通过校验。{error}")
+                        on_take(index, result)
                         _verify_capture_path(capture)
                         if task.keep_raw and index in completed:
                             raw_output = _retain_raw(capture, raw_root, output)
@@ -375,12 +430,15 @@ def record_multiple(
 
 # 每次跳转保留两秒预滚。停录后进入暂停，等引擎编码、验证和处理原始文件。
 # 快进跨过的 tick 不计为连续回放。落地后的正常推进会重新开始统计。
+# 回跳跨过已播完的回合可能保留胜利横幅。起点在前面时改用当前 tick 预滚。
+# 跳转后旧观战目标可能短暂仍然有效。视角和准星均确认并到达开录窗口后再解锁。
 _BATCH_SCRIPT = """
 let position = -1;
 let clip = null;
 let phase = "load";
 let seek = 0;
 let seekFrom;
+let seekIssuedAt = -1;
 let armedAt = -1;
 let deadline = 0;
 let observer;
@@ -421,29 +479,35 @@ function startNext(tick) {
     observer = undefined;
     crosshair = undefined;
     seek = Math.max(0, clip.start - 128);
+    seekIssuedAt = Number.isInteger(tick) && tick >= 0 ? tick : -1;
+    armedAt = -1;
+    let roundEnd;
+    if (position > 0 && tick > seek) {
+        for (const end of options.roundEndTicks) {
+            if (seek < end && end <= tick && playedRoundEnds.has(end)) roundEnd = end;
+        }
+    }
+    if (roundEnd !== undefined) {
+        markerWriter.save(marker(`rewind-avoided.${tick}.${seek}.${roundEnd}`));
+        if (tick >= clip.start) { finishClip(false, "rewind_round_end", tick); return; }
+        seek = tick;
+    }
     seekFrom = position > 0 && tick > seek ? tick : undefined;
     phase = "seek";
     deadline = Date.now() + 25000;
     mirv.exec("mirv_script_spec_lock 0; demo_resume");
     if (seekFrom !== undefined || tick + 1 < seek) {
-        if (seekFrom !== undefined) {
-            let roundEnd;
-            for (const end of options.roundEndTicks) {
-                if (seek < end && end <= tick && playedRoundEnds.has(end)) roundEnd = end;
-            }
-            if (roundEnd !== undefined) {
-                markerWriter.save(marker(`rewind.${tick}.${seek}.${roundEnd}`));
-            }
-        }
         playbackTick = undefined;
         mirv.exec(`demo_gototick ${seek}`);
     }
 }
 
-function finishClip(recording, valid = recording) {
+function finishClip(recording, reason, tick) {
     phase = "flush";
     deadline = Date.now() + 1000;
-    pendingMarker = valid ? `ready-${crosshair.source}` : "skip";
+    const suffix = reason === "recorded" ? `ready-${crosshair.source}` : `skip-${reason}`;
+    const observed = Number.isInteger(tick) && tick >= 0 ? tick : -1;
+    pendingMarker = `${suffix}.${observed}.${seekIssuedAt}.${armedAt}`;
     if (recording) mirv.exec("mirv_streams record end");
     mirv.exec("mirv_script_spec_lock 0; demo_pause");
 }
@@ -473,8 +537,10 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         return;
     }
     if (!mirv.isPlayingDemo()) {
-        if (phase === "record") finishClip(true, !observer.lostView());
-        if (phase === "seek" && Date.now() >= deadline) finishClip(false);
+        if (phase === "record") {
+            finishClip(true, observer.lostView() ? "view_lost" : "recorded", tick);
+        }
+        if (phase === "seek" && Date.now() >= deadline) finishClip(false, "seek_timeout", tick);
         return;
     }
     if (typeof tick !== "number" || tick < 0) return;
@@ -487,11 +553,11 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         return;
     }
     if (phase === "seek") {
-        if (Date.now() >= deadline) { finishClip(false); return; }
+        if (Date.now() >= deadline) { finishClip(false, "seek_timeout", tick); return; }
         if (tick < seek || (seekFrom !== undefined && tick >= seekFrom)) return;
         seekFrom = undefined;
         observePlayback(tick);
-        if (tick >= clip.start) { finishClip(false); return; }
+        if (tick >= clip.start) { finishClip(false, "seek_past_start", tick); return; }
         const index = targetIndex(clip.target);
         if (!index) return;
         observer = firstPerson(clip.target, index, tick);
@@ -505,13 +571,18 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         return;
     }
     if (phase === "armed" && tick > armedAt) {
-        const ready = observer.ready(tick);
+        const inWindow = tick >= clip.start && tick <= clip.start + 2 && tick < clip.end;
+        const crosshairReady = crosshair.done && Boolean(crosshair.source);
+        const ready = observer.ready(tick, inWindow && crosshairReady);
         if (tick < clip.start) return;
-        if (tick > clip.start + 2 || tick >= clip.end) {
-            finishClip(false);
+        if (!inWindow) {
+            const reason = ready
+                ? (crosshairReady ? "armed_past_start" : "armed_crosshair")
+                : (crosshairReady ? "armed_observer" : "armed_observer_and_crosshair");
+            finishClip(false, reason, tick);
             return;
         }
-        if (!ready || !crosshair.done || !crosshair.source) return;
+        if (!ready || !crosshairReady) return;
         phase = "record";
         mirv.exec(options.hud);
         mirv.exec(clip.xray);
@@ -519,7 +590,7 @@ mirv.events.clientFrameStageNotify.on("workbench-p3", (event) => {
         mirv.exec("mirv_streams record start");
     }
     if (phase === "record" && (tick >= clip.end || observer.lostView())) {
-        finishClip(true, !observer.lostView());
+        finishClip(true, observer.lostView() ? "view_lost" : "recorded", tick);
     }
 });
 """

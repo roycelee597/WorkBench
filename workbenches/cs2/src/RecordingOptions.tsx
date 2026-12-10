@@ -5,6 +5,7 @@ import {
   normalizeCrosshairCode,
   type DemoNaming,
   type PathRole,
+  type RecordingContent,
   type SelectedPaths,
   type Settings,
   type SpaceCheck,
@@ -17,6 +18,7 @@ function size(bytes: number) {
 interface RecordingOptionsProps {
   paths: SelectedPaths;
   settings: Settings;
+  content: RecordingContent;
   naming: DemoNaming | null;
   busy: boolean;
   pickedCount: number;
@@ -25,15 +27,23 @@ interface RecordingOptionsProps {
   crosshairSaved: boolean;
   onPick: (role: PathRole, source?: "default") => void;
   onChange: (values: Partial<Settings>) => void;
+  onContentChange: (value: RecordingContent) => void;
   onCrosshairSave: (code: string | null) => Promise<void>;
   onNamingChange: (values: Partial<DemoNaming>) => void;
   onCheck: () => void;
   onRecord: () => void;
 }
 
+const recordingOptions = [
+  { key: "highlights", label: "录制高光" },
+  { key: "snipers", label: "全部狙杀" },
+  { key: "kills", label: "全部击杀" },
+] as const;
+
 export function RecordingOptions({
   paths,
   settings,
+  content,
   naming,
   busy,
   pickedCount,
@@ -42,6 +52,7 @@ export function RecordingOptions({
   crosshairSaved,
   onPick,
   onChange,
+  onContentChange,
   onCrosshairSave,
   onNamingChange,
   onCheck,
@@ -52,6 +63,7 @@ export function RecordingOptions({
   const [crosshairSaveFailed, setCrosshairSaveFailed] = useState(false);
   const validCrosshair = normalizeCrosshairCode(crosshairDraft);
   const invalidCrosshair = crosshairDraft.trim() !== "" && validCrosshair === null;
+  const pickedNoun = content.highlights && !content.snipers && !content.kills ? "高光" : "片段";
 
   async function saveCrosshair(code: string | null) {
     setSavingCrosshair(true);
@@ -74,6 +86,20 @@ export function RecordingOptions({
       </div>
       <fieldset disabled={busy} className="cs2-fields">
         <legend className="sr-only">画面与输出设置</legend>
+        <div className="cs2-field" role="group" aria-label="录制内容">
+          {recordingOptions.map(({ key, label }) => (
+            <label className="cs2-check-row" key={key}>
+              <input
+                type="checkbox"
+                checked={content[key]}
+                onChange={(event) =>
+                  onContentChange({ ...content, [key]: event.currentTarget.checked })
+                }
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
         <label className="cs2-field">
           <span>画面比例</span>
           <select
@@ -270,7 +296,9 @@ export function RecordingOptions({
       </fieldset>
       <div className="cs2-record-controls">
         <div className="cs2-action-row">
-          <span className="cs2-quiet">已选 {pickedCount} 个高光</span>
+          <span className="cs2-quiet">
+            已选 {pickedCount} 个{pickedNoun}
+          </span>
           <Button variant="outline" size="sm" disabled={busy || !!blocked} onClick={onCheck}>
             检查磁盘空间
           </Button>

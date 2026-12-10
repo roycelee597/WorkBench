@@ -34,6 +34,32 @@ class HighlightPreview(CapturePart):
     duration_s: float
     victim_povs: list[VictimPreview]
     parts: NotRequired[list[CapturePart]]
+    kill_ticks: NotRequired[list[int]]
+    kill_indices: NotRequired[list[int]]
+    highlight_ticks: NotRequired[tuple[int, int]]
+    absorbed_kill_indices: NotRequired[list[int]]
+
+
+@dataclass(frozen=True, slots=True)
+class RecordingContent:
+    highlights: bool = True
+    snipers: bool = False
+    kills: bool = False
+
+    def __post_init__(self) -> None:
+        if not (self.highlights or self.snipers or self.kills):
+            raise ValueError("请至少选择一种录制内容。")
+
+
+_RECORDING_CHOICES = {
+    "h": RecordingContent(),
+    "s": RecordingContent(highlights=False, snipers=True),
+    "k": RecordingContent(highlights=False, kills=True),
+    "hs": RecordingContent(snipers=True),
+    "hk": RecordingContent(kills=True),
+    "sk": RecordingContent(highlights=False, snipers=True, kills=True),
+    "hsk": RecordingContent(snipers=True, kills=True),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,13 +275,13 @@ def _multikill_parts(
 
 def _score_round(
     round_: Round,
+    kills: list[Kill],
     player_id: str,
     highlights: Collection[str],
     rules: Rules,
     rate: float,
     victim_pov: bool,
 ) -> Iterator[HighlightPreview]:
-    kills = _enemy_kills(round_, player_id)
     kill_ticks = [kill.tick for kill in kills]
     candidates = sorted(
         _candidates(round_, kills, player_id, rules, rate), key=lambda item: item.start_tick
@@ -300,6 +326,169 @@ def _score_round(
         yield preview
 
 
+def _extend_highlight(
+    highlight: HighlightPreview,
+    round_: Round,
+    kills: list[Kill],
+    indices: list[int],
+    start: int,
+    end: int,
+    rules: Rules,
+    rate: float,
+    victim_pov: bool,
+) -> HighlightPreview:
+    extended = highlight.copy()
+    original = highlight.get("highlight_ticks", (highlight["start_tick"], highlight["end_tick"]))
+    extended["highlight_ticks"] = original
+    extended["absorbed_kill_indices"] = sorted(highlight.get("absorbed_kill_indices", []) + indices)
+    extended["start_tick"] = min(start, highlight["start_tick"])
+    extended["end_tick"] = max(end, highlight["end_tick"])
+    if parts := highlight.get("parts"):
+        # 扩展首尾录制窗口，保留原有的内部剪辑点。
+        expanded = [part.copy() for part in parts]
+        expanded[0]["start_tick"] = extended["start_tick"]
+        expanded[-1]["end_tick"] = extended["end_tick"]
+        extended["parts"] = expanded
+        ticks = sum(part["end_tick"] - part["start_tick"] for part in expanded)
+    else:
+        ticks = extended["end_tick"] - extended["start_tick"]
+    extended["duration_s"] = ticks / rate
+    if victim_pov:
+        extended["victim_povs"] = sorted(
+            highlight["victim_povs"] + _victim_previews(round_, kills, set(indices), rules, rate),
+            key=lambda pov: pov["death_tick"],
+        )
+    return extended
+
+
+def _score_extra_round(
+    round_: Round,
+    kills: list[Kill],
+    snipers: set[int],
+    content: RecordingContent,
+    highlights: list[HighlightPreview],
+    rules: Rules,
+    rate: float,
+    victim_pov: bool,
+) -> tuple[list[HighlightPreview], list[HighlightPreview]]:
+    merge_gap = ceil(_tick_distance(rules.merge_gap_s, rate))
+    pre = ceil(_tick_distance(rules.pre_s, rate))
+    post = ceil(_tick_distance(rules.post_s, rate))
+    round_end = _clip_end(round_)
+    starts = [highlight["start_tick"] for highlight in highlights]
+    candidates: dict[int, list[_Candidate]] = defaultdict(list)
+    for index, kill in enumerate(kills):
+        if not content.kills and index not in snipers:
+            continue
+        gap = bisect_right(starts, kill.tick)
+        left = highlights[gap - 1]["end_tick"] if gap else round_.start_tick
+        right = starts[gap] if gap < len(starts) else round_end
+        if gap and kill.tick <= left:
+            continue
+        kind = "sniper" if content.snipers and index in snipers else "kill"
+        # 在合并前裁到相邻高光之间，避免合并跨过任何高光。
+        candidates[gap].append(
+            _Candidate(
+                kind,
+                (),
+                max(left, kill.tick - pre),
+                min(right, kill.tick + post),
+                range(index, index + 1),
+            )
+        )
+
+    adjusted = highlights.copy()
+    extras: list[HighlightPreview] = []
+    for gap, in_gap in candidates.items():
+        for clip in _merge_candidates(in_gap, merge_gap):
+            start, end = clip[0].start_tick, max(item.end_tick for item in clip)
+            indices = [index for item in clip for index in item.kill_indices]
+            ticks = [kills[index].tick for index in indices]
+            cut_left = gap > 0 and start > max(round_.start_tick, ticks[0] - pre)
+            cut_right = gap < len(starts) and end < min(round_end, ticks[-1] + post)
+            if end - start < ceil(rate) and (cut_left or cut_right):
+                # 两侧都裁剪时归入离击杀更近的高光，相同距离优先前一段。
+                previous = cut_left and (not cut_right or ticks[0] - start <= end - ticks[-1])
+                owner = gap - 1 if previous else gap
+                adjusted[owner] = _extend_highlight(
+                    adjusted[owner], round_, kills, indices, start, end, rules, rate, victim_pov
+                )
+                continue
+            extras.append(
+                {
+                    "round": round_.number,
+                    "types": ["sniper" if any(item.kind == "sniper" for item in clip) else "kill"],
+                    "tags": [],
+                    "start_tick": start,
+                    "end_tick": end,
+                    "duration_s": (end - start) / rate,
+                    "victim_povs": _victim_previews(round_, kills, set(indices), rules, rate)
+                    if victim_pov
+                    else [],
+                    "kill_ticks": ticks,
+                    "kill_indices": indices,
+                }
+            )
+    return adjusted, extras
+
+
+def _score_contents(
+    demo: Demo,
+    player_id: str,
+    highlights: Collection[str],
+    rules: Rules,
+    choices: dict[str, RecordingContent],
+    victim_pov: bool,
+) -> dict[str, list[HighlightPreview]]:
+    rate = demo.tick_rate
+    if not isfinite(rate) or rate <= 0:
+        raise ValueError("demo 的 tick 频率必须大于零")
+
+    want_highlights = bool(highlights) and any(choice.highlights for choice in choices.values())
+    want_extras = any(choice.snipers or choice.kills for choice in choices.values())
+    high_previews: dict[str, list[HighlightPreview]] = {name: [] for name in choices}
+    extras: dict[str, list[HighlightPreview]] = {name: [] for name in choices}
+    if not want_highlights and not want_extras:
+        return extras
+
+    for round_ in sorted(demo.rounds, key=lambda item: (item.start_tick, item.number)):
+        kills = _enemy_kills(round_, player_id)
+        round_highlights = (
+            list(_score_round(round_, kills, player_id, highlights, rules, rate, victim_pov))
+            if want_highlights
+            else []
+        )
+        snipers = {
+            index
+            for index, kill in enumerate(kills if want_extras else ())
+            if weapon_name(kill.weapon) in rules.sniper_weapons
+        }
+        for name, choice in choices.items():
+            selected_highlights = round_highlights if choice.highlights else []
+            if kills and (choice.snipers or choice.kills):
+                selected_highlights, additional = _score_extra_round(
+                    round_, kills, snipers, choice, selected_highlights, rules, rate, victim_pov
+                )
+                extras[name].extend(additional)
+            high_previews[name].extend(selected_highlights)
+
+    for name in choices:
+        extras[name].sort(key=lambda clip: (clip["round"], clip["start_tick"]))
+        extras[name] = high_previews[name] + extras[name]
+    return extras
+
+
+def recording_choices(
+    demo: Demo,
+    player_id: str,
+    highlights: Collection[str],
+    rules: Rules,
+    *,
+    victim_pov: bool = False,
+) -> dict[str, list[HighlightPreview]]:
+    return _score_contents(demo, player_id, highlights, rules, _RECORDING_CHOICES, victim_pov)
+
+
 def score_demo(
     demo: Demo,
     player_id: str,
@@ -307,16 +496,8 @@ def score_demo(
     rules: Rules,
     *,
     victim_pov: bool = False,
+    content: RecordingContent = RecordingContent(),
 ) -> list[HighlightPreview]:
-    if not isfinite(demo.tick_rate) or demo.tick_rate <= 0:
-        raise ValueError("demo 的 tick 频率必须大于零")
-    if not highlights:
-        return []
-
-    previews: list[HighlightPreview] = []
-    for round_ in sorted(demo.rounds, key=lambda item: (item.start_tick, item.number)):
-        round_previews = _score_round(
-            round_, player_id, highlights, rules, demo.tick_rate, victim_pov
-        )
-        previews.extend(round_previews)
-    return previews
+    return _score_contents(demo, player_id, highlights, rules, {"selected": content}, victim_pov)[
+        "selected"
+    ]
