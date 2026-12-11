@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri::{
-    AppHandle, Manager, State, UriSchemeContext, WebviewWindow, Wry, async_runtime,
+    AppHandle, Emitter, Manager, State, UriSchemeContext, WebviewWindow, Wry, async_runtime,
     http::{Method, Request, Response, StatusCode, Uri},
 };
 use tauri_plugin_dialog::DialogExt;
@@ -363,6 +363,15 @@ fn content_type(path: &str) -> Option<&'static str> {
 
 const MAX_ASSET: u64 = 16 * 1024 * 1024;
 
+fn entry_load_id(uri: &Uri) -> Option<uuid::Uuid> {
+    let (_, _, relative) = resource(uri)?;
+    if content_type(relative) != Some("text/html; charset=utf-8") {
+        return None;
+    }
+    let id = uri.query()?.strip_prefix("wb-load=")?;
+    uuid::Uuid::parse_str(id).ok().filter(|_| id.len() == 36)
+}
+
 fn read_asset(state: &ModuleState, uri: &Uri) -> Option<(Vec<u8>, &'static str, String)> {
     let (id, token, relative) = resource(uri)?;
     let mime = content_type(relative)?;
@@ -394,11 +403,21 @@ pub fn protocol(
     request: Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let state = context.app_handle().state::<ModuleState>();
-    let response = if context.webview_label() == "main" && request.method() == Method::GET {
-        read_asset(&state, request.uri())
-    } else {
-        None
-    };
+    let is_main_get = context.webview_label() == "main" && request.method() == Method::GET;
+    let response = is_main_get
+        .then(|| read_asset(&state, request.uri()))
+        .flatten();
+    // 不透明 iframe 的 load 也可能表示错误页。只通知主窗口此次入口读取失败。
+    if is_main_get
+        && response.is_none()
+        && let Some(load_id) = entry_load_id(request.uri())
+    {
+        let _ = context.app_handle().emit_to(
+            "main",
+            "module-entry-failed",
+            serde_json::json!({ "loadId": load_id.to_string() }),
+        );
+    }
     let builder = Response::builder()
         .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff")
@@ -425,6 +444,34 @@ pub fn protocol(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_valid_document_load_attempts_can_report_failure() {
+        let route = if cfg!(any(windows, target_os = "android")) {
+            "wbpkg://localhost/com.example.test/"
+        } else {
+            "wbpkg://com.example.test/"
+        };
+        let id = "00000000-0000-4000-8000-000000000001";
+        let request = |suffix: &str| {
+            format!("{route}0123456789abcdef0123456789abcdef/{suffix}")
+                .parse::<Uri>()
+                .unwrap()
+        };
+        assert_eq!(
+            entry_load_id(&request(&format!("index.html?wb-load={id}"))),
+            Some(uuid::Uuid::parse_str(id).unwrap())
+        );
+        for suffix in [
+            "index.html",
+            "index.html?wb-load=invalid",
+            &format!("asset.js?wb-load={id}"),
+            &format!("../index.html?wb-load={id}"),
+            &format!("index.html?wb-load={id}&extra=true"),
+        ] {
+            assert!(entry_load_id(&request(suffix)).is_none(), "{suffix}");
+        }
+    }
 
     #[test]
     fn protocol_never_accepts_nonportable_or_nested_state_paths() {

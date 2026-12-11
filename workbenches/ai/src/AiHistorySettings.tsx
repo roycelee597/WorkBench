@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button } from "@workbench/ui";
+import { Button, Switch } from "@workbench/ui";
 import type { AiApi } from "./api";
 import { useAiStore, type AiStore } from "./ai-store";
 import { ClearHistoryDialog } from "./components/ClearHistoryDialog";
@@ -45,15 +45,17 @@ export function AiHistorySettings({ api, store = useAiStore }: { api: AiApi; sto
 
   return (
     <div className="space-y-2 border-t border-border pt-3">
-      <label className="event-all-day">
-        <input
-          type="checkbox"
+      <div className="flex items-center justify-between gap-3">
+        <label className="font-medium" htmlFor="ai-history-toggle">
+          保存对话记录
+        </label>
+        <Switch
+          id="ai-history-toggle"
           checked={enabled === true}
           disabled={loading || enabled === null}
-          onChange={(event) => void save(event.target.checked)}
+          onCheckedChange={(checked) => void save(checked)}
         />
-        保存对话记录
-      </label>
+      </div>
       <p className="text-muted-foreground">
         对话只保存在本机，显示最近 200 条，30
         天前的内容会自动清空。关闭后停止保存，已有记录可手动清空。

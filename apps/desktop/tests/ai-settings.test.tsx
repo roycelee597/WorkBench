@@ -22,9 +22,25 @@ let saved: Map<string, JsonValue>;
 let call: ReturnType<typeof vi.fn<AiInvoker>>;
 let configured: boolean;
 let keyReadFailure: boolean;
+const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+  HTMLElement.prototype,
+  "scrollIntoView",
+);
 beforeEach(() => {
   publishReadPolicy(true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    value: vi.fn(),
+    configurable: true,
+  });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -55,6 +71,9 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+  if (originalScrollIntoView)
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
+  else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });
 function api() {
   return createAiApi(
@@ -85,17 +104,32 @@ async function saveKey() {
   return input;
 }
 
+async function selectProModel() {
+  const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+  await act(async () =>
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+  );
+  const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+    (item) => item.textContent === "deepseek-v4-pro",
+  );
+  expect(option).toBeDefined();
+  await act(async () => option?.click());
+  return trigger;
+}
+
 describe("AI 设置及唯一数据入口", () => {
   it("默认启用读取和六步限制，调用限额独立通过 Rust 设置", async () => {
     const value = await render();
-    const checkbox = (title: string) =>
-      Array.from(container.querySelectorAll("label"))
-        .find((label) => label.textContent?.trim() === title)
-        ?.querySelector<HTMLInputElement>("input");
-    expect(checkbox("允许 AI 读取日程和提醒")?.checked).toBe(true);
-    expect(checkbox("限制每条消息的 AI 步数")?.checked).toBe(true);
-    expect(checkbox("启用调用限额")?.checked).toBe(false);
-    await act(async () => checkbox("启用调用限额")?.click());
+    const toggle = (title: string) => {
+      const label = Array.from(container.querySelectorAll("label")).find(
+        (item) => item.textContent?.trim() === title,
+      );
+      return container.querySelector<HTMLButtonElement>(`#${label?.htmlFor}[role="switch"]`);
+    };
+    expect(toggle("允许 AI 读取日程和提醒")?.getAttribute("aria-checked")).toBe("true");
+    expect(toggle("限制每条消息的 AI 步数")?.getAttribute("aria-checked")).toBe("true");
+    expect(toggle("启用调用限额")?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle("启用调用限额")?.click());
     expect(call).toHaveBeenCalledWith("ai_set_call_limits", {
       limits: { enabled: true, daily: 300, per_minute: 20 },
     });
@@ -146,11 +180,7 @@ describe("AI 设置及唯一数据入口", () => {
   });
   it("模型经仓库保存并重载，用量来自 Rust，不创建 ai.usage 设置", async () => {
     await render();
-    const select = container.querySelector("select")!;
-    await act(async () => {
-      select.value = "deepseek-v4-pro";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await selectProModel();
     expect(saved.get("ai.model")).toBe("deepseek-v4-pro");
     expect(await api().loadModel()).toBe("deepseek-v4-pro");
     expect(saved.has("ai.usage")).toBe(false);
@@ -182,12 +212,8 @@ describe("AI 设置及唯一数据入口", () => {
     await expect(value.testKey()).rejects.toMatchObject({ code: "BAD_RESPONSE" });
     const broken = { ...value, saveModel: vi.fn().mockRejectedValue({ code: "STORAGE_ERROR" }) };
     await act(async () => root.render(<AiSettings api={broken} />));
-    const select = container.querySelector("select")!;
-    await act(async () => {
-      select.value = "deepseek-v4-pro";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(select.value).toBe("deepseek-flash");
+    const select = await selectProModel();
+    expect(select.textContent).toContain("deepseek-flash");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("无法保存");
   });
 });

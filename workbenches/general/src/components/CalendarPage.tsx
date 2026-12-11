@@ -284,8 +284,8 @@ export function CalendarPage({
       ? dateInZone(occurrence.end_at, occurrence.event.timezone)
       : new Date(occurrence.end_at),
     allDay: occurrence.event.all_day,
-    backgroundColor: occurrence.event.color ?? "#547c69",
-    borderColor: occurrence.event.color ?? "#547c69",
+    backgroundColor: `color-mix(in srgb, var(--card) 88%, ${occurrence.event.color ?? "var(--primary)"})`,
+    borderColor: occurrence.event.color ?? "var(--primary)",
     classNames: occurrence.is_exception ? ["calendar-exception"] : [],
     extendedProps: {
       repeating: Boolean(data.events.find((event) => event.id === occurrence.series_id)?.rrule),

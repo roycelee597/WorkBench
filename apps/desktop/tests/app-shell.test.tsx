@@ -28,6 +28,7 @@ const mock = vi.hoisted(() => ({
   financeOpen: vi.fn(),
   financeRuntime: vi.fn(),
   financeInstalled: true,
+  settingsData: new Map<string, unknown>(),
   scheduler: vi.fn(),
   schedulerStop: vi.fn(),
   quickStart: vi.fn(),
@@ -53,6 +54,14 @@ vi.mock("@tauri-apps/plugin-autostart", () => ({
 }));
 vi.mock("../src/core/scheduler/runtime", () => ({ initializeReminderRuntime: mock.scheduler }));
 vi.mock("../src/shell/quick-bridge", () => ({ initializeQuickHost: vi.fn(async () => undefined) }));
+vi.mock("../src/core/repositories/initialize", () => ({
+  initializeDataLayer: async () => ({
+    settings: {
+      getValue: async (key: string) => mock.settingsData.get(key),
+      setValue: async (key: string, value: unknown) => void mock.settingsData.set(key, value),
+    },
+  }),
+}));
 vi.mock("../src/shell/shortcut-runtime", () => ({
   shortcutController: { start: mock.quickStart, configure: vi.fn(), getStatus: vi.fn() },
   aiShortcutController: { start: mock.aiStart, configure: vi.fn(), getStatus: () => mock.aiStatus },
@@ -93,14 +102,16 @@ vi.mock("@workbench/general", async () => {
   return {
     workspace: { useWorkspace, flush: mock.flush },
     GeneralWorkbench: ({
-      settingsExtra,
+      settingsSections,
       active,
     }: {
-      settingsExtra: React.ReactNode;
+      settingsSections: { ai?: React.ReactNode; modules?: React.ReactNode };
       active: boolean;
     }) => (
       <section data-testid="general" data-active={active}>
-        综合内容{settingsExtra}
+        综合内容
+        <div id="settings-ai">{settingsSections.ai}</div>
+        {settingsSections.modules}
       </section>
     ),
     generalApi: {
@@ -158,7 +169,8 @@ vi.mock("../src/shell/ReminderNotices", () => ({
     return null;
   },
 }));
-vi.mock("@workbench/ui", () => ({
+vi.mock("@workbench/ui", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@workbench/ui")>()),
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(" "),
   Button: ({
     size,
@@ -173,12 +185,14 @@ vi.mock("@workbench/ui", () => ({
     return <button {...props} />;
   },
   Dialog: ({ open, children }: PropsWithChildren<{ open: boolean }>) => (open ? children : null),
+  Tooltip: ({ children }: PropsWithChildren) => children,
 }));
 
 let root: Root;
 let container: HTMLDivElement;
 beforeEach(async () => {
   vi.clearAllMocks();
+  mock.settingsData.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     callback(0);
@@ -312,11 +326,9 @@ async function tray(requests: string[]) {
 
 describe("核心工作台与已安装模块的 Shell", () => {
   it("侧栏顺序稳定，AI 和金融按需显示，综合内容一直保留挂载", async () => {
-    expect([...container.querySelectorAll("nav button")].map((item) => item.textContent)).toEqual([
-      "综合工作台",
-      "AI 助手",
-      "金融指标",
-    ]);
+    expect(
+      [...container.querySelectorAll(".sidebar-workspaces button")].map((item) => item.textContent),
+    ).toEqual(["综合工作台", "AI 助手", "金融指标"]);
     const general = container.querySelector('[data-testid="general"]');
     await click("AI 助手");
     expect(selected()).toBe("AI 助手");
@@ -329,6 +341,26 @@ describe("核心工作台与已安装模块的 Shell", () => {
     expect(container.querySelector('[data-testid="general"]')).toBe(general);
     expect(container.querySelector('[data-testid="ai"]')).toBeNull();
     expect(mock.configureAi).toHaveBeenCalledOnce();
+  });
+  it("收起偏好通过现有 settings 保存，重新挂载后保持并能展开", async () => {
+    const toggle = (label: string) =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    const sidebar = () => container.querySelector(".app-sidebar")!;
+    expect(sidebar().getAttribute("data-collapsed")).toBe("false");
+    await act(async () => toggle("收起侧栏").click());
+    expect(mock.settingsData.get("core.sidebar.collapsed")).toBe(true);
+    expect(sidebar().getAttribute("data-collapsed")).toBe("true");
+    const general = toggle("综合工作台");
+    expect(general.textContent).toBe("");
+    expect(general.getAttribute("aria-current")).toBe("page");
+    expect(sidebar().textContent).not.toContain("专注当下");
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<AppShell />));
+    expect(sidebar().getAttribute("data-collapsed")).toBe("true");
+    await act(async () => toggle("展开侧栏").click());
+    expect(mock.settingsData.get("core.sidebar.collapsed")).toBe(false);
+    expect(sidebar().getAttribute("data-collapsed")).toBe("false");
   });
   it("金融未安装时不启动金融运行时，AI 入口和失效提醒处理正常", async () => {
     await act(async () => root.unmount());

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@workbench/ui";
+import { Button, PageHeader } from "@workbench/ui";
 import { useAiStore, type AiStore } from "./ai-store";
 import { aiApi } from "./api";
 import { aiError } from "../../../apps/desktop/src/core/ai/llm-client";
@@ -44,28 +44,28 @@ export function AiWorkbench({
   }
   return (
     <section className="ai-workbench" aria-label="AI 助手工作台">
-      <header className="workspace-header ai-workbench-header">
-        <div>
-          <span className="workspace-eyebrow">
-            我的工作空间 <span>/</span> AI 助手
-          </span>
-          <h1>AI 助手</h1>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            variant="ghost"
-            disabled={
-              state.pending || state.proposalBusy || state.clearingHistory || !state.messages.length
-            }
-            onClick={() => setConfirmClear(true)}
-          >
-            清空对话
-          </Button>
-          <Button variant="outline" onClick={openSettings}>
-            设置
-          </Button>
-        </div>
-      </header>
+      <PageHeader
+        title="AI 助手"
+        actions={
+          <>
+            <Button
+              variant="ghost"
+              disabled={
+                state.pending ||
+                state.proposalBusy ||
+                state.clearingHistory ||
+                !state.messages.length
+              }
+              onClick={() => setConfirmClear(true)}
+            >
+              清空对话
+            </Button>
+            <Button variant="outline" onClick={openSettings}>
+              设置
+            </Button>
+          </>
+        }
+      />
       <div className="ai-chat-surface">
         {state.historyError && (
           <p role="alert" className="text-destructive">

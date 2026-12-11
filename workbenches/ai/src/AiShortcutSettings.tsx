@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button } from "@workbench/ui";
+import { Button, Input } from "@workbench/ui";
 import type { ShortcutStatus } from "../../../apps/desktop/src/core/shortcut-controller";
 import { DEFAULT_AI_SHORTCUT } from "../../../apps/desktop/src/core/shortcut-controller";
 import type { AiApi } from "./api";
@@ -58,9 +58,9 @@ export function AiShortcutSettings({ api }: { api: AiApi }) {
           窗口藏在托盘时也能呼出并聚焦输入框；Space 需同时配合 Ctrl+Alt 或 Ctrl+Shift。
         </p>
       </div>
-      <label className="event-field">
+      <label className="grid max-w-md gap-2 font-medium">
         快捷键
-        <input
+        <Input
           aria-label="AI 助手快捷键"
           value={value}
           disabled={busy}
@@ -68,8 +68,10 @@ export function AiShortcutSettings({ api }: { api: AiApi }) {
           placeholder={DEFAULT_AI_SHORTCUT}
         />
       </label>
-      <div className="shortcut-actions">
-        <span>{status?.active ? `当前生效：${status.active}` : "尚未注册成功"}</span>
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-compact text-muted-foreground">
+          {status?.active ? `当前生效：${status.active}` : "尚未注册成功"}
+        </span>
         <Button type="submit" disabled={busy}>
           {busy ? "正在注册…" : "保存 / 重试 AI 快捷键"}
         </Button>

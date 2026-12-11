@@ -123,7 +123,7 @@ export function TodayPage() {
                 >
                   <span
                     className="today-event-color"
-                    style={{ background: item.event.color ?? "#547c69" }}
+                    style={{ background: item.event.color ?? "var(--primary)" }}
                   />
                   <span className="today-event-time">
                     {item.event.all_day ? "全天" : time(item.start_at)}

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Button } from "@workbench/ui";
+import { Button, Input, Section, Select } from "@workbench/ui";
 import { aiApi, type AiApi } from "./api";
 import { AiShortcutSettings } from "./AiShortcutSettings";
 import { AiLimitsSettings } from "./AiLimitsSettings";
@@ -61,11 +61,11 @@ export function AiSettings({ api = aiApi }: { api?: AiApi } = {}) {
     }
   }
   return (
-    <section className="settings-section space-y-4" aria-labelledby="ai-settings-heading">
-      <div>
-        <h2 id="ai-settings-heading">AI 助手</h2>
-        <p>DeepSeek API key 仅保存在本机 Windows 凭据管理器中，保存后只显示末 4 位。</p>
-      </div>
+    <Section
+      id="ai-settings"
+      title="AI 助手"
+      description="DeepSeek API key 仅保存在本机 Windows 凭据管理器中，保存后只显示末 4 位。"
+    >
       <form
         className="space-y-3"
         onSubmit={(event) => {
@@ -78,9 +78,9 @@ export function AiSettings({ api = aiApi }: { api?: AiApi } = {}) {
           }, "已保存 API key");
         }}
       >
-        <label className="event-field">
+        <label className="grid max-w-md gap-2 font-medium">
           DeepSeek API key
-          <input
+          <Input
             ref={input}
             type="password"
             autoComplete="off"
@@ -131,34 +131,39 @@ export function AiSettings({ api = aiApi }: { api?: AiApi } = {}) {
       </form>
       <p className="text-muted-foreground">
         在{" "}
-        <button
-          type="button"
-          className="underline"
+        <Button
+          size="sm"
+          variant="ghost"
+          className="px-2 text-primary underline"
           disabled={busy}
           onClick={() => void act(api.openPlatform)}
         >
           DeepSeek 开放平台
-        </button>{" "}
+        </Button>{" "}
         申请 API key，链接会在系统浏览器打开。
       </p>
-      <label className="event-field">
-        模型
-        <select
+      <div className="grid max-w-md gap-2">
+        <label htmlFor="ai-settings-model" className="font-medium">
+          模型
+        </label>
+        <Select
+          id="ai-settings-model"
           value={model}
           disabled={busy || loading}
-          onChange={(event) => {
-            const next = aiModelSchema.safeParse(event.target.value);
+          options={[
+            { value: "deepseek-flash", label: "deepseek-flash（默认，快速）" },
+            { value: "deepseek-v4-pro", label: "deepseek-v4-pro" },
+          ]}
+          onValueChange={(value) => {
+            const next = aiModelSchema.safeParse(value);
             if (next.success)
               void act(async () => {
                 await api.saveModel(next.data);
                 setModel(next.data);
               }, "已保存模型设置");
           }}
-        >
-          <option value="deepseek-flash">deepseek-flash（默认，快速）</option>
-          <option value="deepseek-v4-pro">deepseek-v4-pro</option>
-        </select>
-      </label>
+        />
+      </div>
       <div className="space-y-2 border-t border-border pt-3">
         <h3 className="font-medium">今日用量（北京时间）</h3>
         <p>
@@ -194,6 +199,6 @@ export function AiSettings({ api = aiApi }: { api?: AiApi } = {}) {
       <Suspense fallback={null}>
         <AiHistorySettings api={api} />
       </Suspense>
-    </section>
+    </Section>
   );
 }
