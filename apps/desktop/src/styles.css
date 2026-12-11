@@ -1675,11 +1675,6 @@ button:disabled {
   font-size: var(--type-12);
 }
 @media (max-width: 1050px) {
-  .app-sidebar {
-    width: 176px;
-    flex-basis: 176px;
-    padding-inline: 10px;
-  }
   .memo-list-pane {
     width: 250px;
     flex-basis: 250px;
@@ -1695,12 +1690,6 @@ button:disabled {
   }
   .utility-page {
     padding: 32px 28px;
-  }
-  .theme-choices {
-    gap: 10px;
-  }
-  .settings-section {
-    padding: 24px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
