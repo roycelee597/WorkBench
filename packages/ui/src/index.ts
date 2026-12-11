@@ -1,3 +1,5 @@
+export { AppIcon } from "./AppIcon";
+export { appIconAccents } from "./app-icon-options";
 export { Badge } from "./Badge";
 export { Button } from "./Button";
 export { Card, Section } from "./Card";

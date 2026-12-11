@@ -46,8 +46,14 @@ const AiWorkbench = lazy(() =>
 );
 if (!aiRegistry.get("reminders_create")) aiRegistry.register(generalAiActions);
 const builtinWorkbenches = [
-  { id: "general", name: "综合工作台", icon: "workspace", component: GeneralWorkbench },
-  { id: "ai", name: "AI 助手", icon: "ai", component: AiWorkbench },
+  {
+    id: "general",
+    name: "综合工作台",
+    icon: "layout-dashboard",
+    accent: "blue",
+    component: GeneralWorkbench,
+  },
+  { id: "ai", name: "AI 助手", icon: "sparkles", accent: "violet", component: AiWorkbench },
 ] as const;
 type BuiltinWorkbench = (typeof builtinWorkbenches)[number]["id"];
 type WorkbenchSelection = BuiltinWorkbench | `module:${string}`;
@@ -319,10 +325,11 @@ export function AppShell() {
   const workspaces: SidebarItem[] = [
     ...builtinWorkbenches
       .filter(({ id }) => id !== "general" || !generalHidden)
-      .map(({ id, name, icon }) => ({
+      .map(({ id, name, icon, accent }) => ({
         id,
         label: name,
         icon,
+        accent,
         selected: activeWorkbench === id && (id !== "general" || !generalUtility),
         disabled,
         onClick: () => void openWorkbench(id).catch(reportNavigation),
@@ -330,7 +337,8 @@ export function AppShell() {
     ...catalog.modules.map(({ manifest }) => ({
       id: manifest.id,
       label: manifest.name,
-      icon: "workspace" as const,
+      icon: manifest.icon,
+      accent: manifest.accent,
       selected: activeWorkbench === `module:${manifest.id}`,
       disabled,
       count: moduleBadges[manifest.id] ?? 0,
@@ -342,6 +350,7 @@ export function AppShell() {
       id: "settings",
       label: "设置",
       icon: "settings",
+      accent: "slate",
       selected: activeWorkbench === "general" && state.page === "settings",
       disabled,
       onClick: () => navigateGeneral("settings"),
@@ -349,7 +358,8 @@ export function AppShell() {
     {
       id: "trash",
       label: "回收站",
-      icon: "trash",
+      icon: "trash-2",
+      accent: "slate",
       selected: activeWorkbench === "general" && state.page === "trash",
       disabled,
       count: state.deleted.length + state.deletedEvents.length + state.deletedReminders.length,

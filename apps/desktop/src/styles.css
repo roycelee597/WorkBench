@@ -68,6 +68,8 @@
   --corner-md: 10px;
   --corner-lg: 14px;
   --corner-full: 9999px;
+  --app-icon-size: 28px;
+  --app-icon-radius: 8px;
   --type-12: 0.75rem;
   --type-13: 0.8125rem;
   --type-14: 0.875rem;
@@ -91,6 +93,24 @@
   --card: #ffffff;
   --muted: #edf1f7;
   --sidebar: #f0f3f8;
+  --app-icon-blue-foreground: #214ec3;
+  --app-icon-blue-subtle: #e4edff;
+  --app-icon-violet-foreground: #6d36bb;
+  --app-icon-violet-subtle: #f0e9fb;
+  --app-icon-green-foreground: #186843;
+  --app-icon-green-subtle: #e2f5ea;
+  --app-icon-orange-foreground: #9a4018;
+  --app-icon-orange-subtle: #faeadd;
+  --app-icon-red-foreground: #af2a3e;
+  --app-icon-red-subtle: #fbe8ec;
+  --app-icon-teal-foreground: #17645f;
+  --app-icon-teal-subtle: #def2ed;
+  --app-icon-amber-foreground: #795000;
+  --app-icon-amber-subtle: #faefd1;
+  --app-icon-pink-foreground: #a12a67;
+  --app-icon-pink-subtle: #f9e8f3;
+  --app-icon-slate-foreground: #4b5b71;
+  --app-icon-slate-subtle: #e8edf4;
   --border: #d3dbe7;
   --divider: #e1e7f0;
   --input: #7b899d;
@@ -123,6 +143,24 @@
   --card: #182234;
   --muted: #263249;
   --sidebar: #131d2d;
+  --app-icon-blue-foreground: #93b8ff;
+  --app-icon-blue-subtle: #23385c;
+  --app-icon-violet-foreground: #c7a3ff;
+  --app-icon-violet-subtle: #372850;
+  --app-icon-green-foreground: #90dfa9;
+  --app-icon-green-subtle: #1c392d;
+  --app-icon-orange-foreground: #ffb286;
+  --app-icon-orange-subtle: #452b24;
+  --app-icon-red-foreground: #ff9da9;
+  --app-icon-red-subtle: #492932;
+  --app-icon-teal-foreground: #7fdbcf;
+  --app-icon-teal-subtle: #1a373b;
+  --app-icon-amber-foreground: #f9ce75;
+  --app-icon-amber-subtle: #443522;
+  --app-icon-pink-foreground: #f4a7d1;
+  --app-icon-pink-subtle: #42293c;
+  --app-icon-slate-foreground: #b7c7de;
+  --app-icon-slate-subtle: #2a374a;
   --border: #3a485f;
   --divider: #303e54;
   --input: #7687a1;
@@ -150,6 +188,14 @@
 }
 * {
   box-sizing: border-box;
+}
+.app-icon {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: var(--app-icon-size);
+  block-size: var(--app-icon-size);
+  border-radius: var(--app-icon-radius);
 }
 body {
   margin: 0;

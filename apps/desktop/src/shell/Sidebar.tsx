@@ -1,23 +1,12 @@
 import type { ReactNode } from "react";
-import { Badge, IconButton, Tooltip, cn } from "@workbench/ui";
+import { AppIcon, Badge, IconButton, Tooltip, cn } from "@workbench/ui";
 
-const icons = {
-  workspace: <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />,
-  ai: <path d="M12 2.5 14.6 9.4 21.5 12 14.6 14.6 12 21.5 9.4 14.6 2.5 12 9.4 9.4z" />,
-  settings: (
-    <>
-      <path d="m9.5 3-.7 2.2-2 .9-2.1-.5-2 3.5 1.5 1.7v2.4l-1.5 1.7 2 3.5 2.1-.5 2 .9.7 2.2h4.1l.7-2.2 2-.9 2.1.5 2-3.5-1.5-1.7v-2.4l1.5-1.7-2-3.5-2.1.5-2-.9-.7-2.2z" />
-      <circle cx="11.5" cy="12" r="3" />
-    </>
-  ),
-  trash: <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />,
+const toggleIcons = {
   collapse: <path d="M9 4H4v16h16V4H9Zm0 0v16m7-11-3 3 3 3" />,
   expand: <path d="M9 4H4v16h16V4H9Zm0 0v16m4-11 3 3-3 3" />,
 };
 
-export type NavIconName = keyof typeof icons;
-
-function NavIcon({ name }: { name: NavIconName }) {
+function SidebarToggleIcon({ collapsed }: { collapsed: boolean }) {
   return (
     <svg
       width="18"
@@ -30,7 +19,7 @@ function NavIcon({ name }: { name: NavIconName }) {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      {icons[name]}
+      {collapsed ? toggleIcons.expand : toggleIcons.collapse}
     </svg>
   );
 }
@@ -38,7 +27,8 @@ function NavIcon({ name }: { name: NavIconName }) {
 export interface SidebarItem {
   id: string;
   label: string;
-  icon: NavIconName;
+  icon?: string | undefined;
+  accent?: string | undefined;
   selected: boolean;
   disabled: boolean;
   onClick: () => void;
@@ -55,7 +45,7 @@ function SidebarLink({ item, collapsed }: { item: SidebarItem; collapsed: boolea
       disabled={item.disabled}
       onClick={item.onClick}
     >
-      <NavIcon name={item.icon} />
+      <AppIcon icon={item.icon} accent={item.accent} />
       {!collapsed && <span className="sidebar-label">{item.label}</span>}
       {!collapsed && Boolean(item.count) && (
         <Badge variant="muted" aria-hidden="true">
@@ -112,7 +102,7 @@ export function Sidebar({
               aria-expanded={!collapsed}
               onClick={onToggle}
             >
-              <NavIcon name={collapsed ? "expand" : "collapse"} />
+              <SidebarToggleIcon collapsed={collapsed} />
             </IconButton>
           </Tooltip>
         </div>

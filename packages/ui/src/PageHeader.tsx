@@ -3,6 +3,7 @@ import { cn } from "./utils";
 
 export function PageHeader({
   title,
+  titleIcon,
   breadcrumb,
   subtitle,
   actions,
@@ -10,6 +11,7 @@ export function PageHeader({
   ...props
 }: Omit<ComponentProps<"header">, "title"> & {
   title: ReactNode;
+  titleIcon?: ReactNode;
   breadcrumb?: ReactNode;
   subtitle?: ReactNode;
   actions?: ReactNode;
@@ -23,12 +25,15 @@ export function PageHeader({
       )}
       {...props}
     >
-      <div className="min-w-0 space-y-1">
-        {breadcrumb && <div className="text-xs text-muted-foreground">{breadcrumb}</div>}
-        <h1 className="wrap-anywhere text-lg leading-tight font-semibold text-foreground">
-          {title}
-        </h1>
-        {subtitle && <div className="text-compact text-muted-foreground">{subtitle}</div>}
+      <div className="flex min-w-0 items-center gap-3">
+        {titleIcon}
+        <div className="min-w-0 space-y-1">
+          {breadcrumb && <div className="text-xs text-muted-foreground">{breadcrumb}</div>}
+          <h1 className="wrap-anywhere text-lg leading-tight font-semibold text-foreground">
+            {title}
+          </h1>
+          {subtitle && <div className="text-compact text-muted-foreground">{subtitle}</div>}
+        </div>
       </div>
       {actions && <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
     </header>
