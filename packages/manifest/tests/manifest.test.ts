@@ -33,6 +33,34 @@ describe("模块 manifest", () => {
   });
 
   it.each([
+    { icon: "crosshair", accent: "orange" },
+    { icon: "future-icon", accent: "future-color" },
+    { icon: "a", accent: "x".repeat(32) },
+    { icon: "line-chart" },
+    { accent: "blue" },
+  ])("原样保留合法外观名称 %j", (appearance) => {
+    expect(validateManifest({ ...basic, ...appearance })).toEqual({ ...basic, ...appearance });
+  });
+
+  describe.each(["icon", "accent"] as const)("%s", (field) => {
+    it.each([
+      "",
+      "Blue",
+      "x".repeat(33),
+      "blue\n",
+      "blue_green",
+      "images/icon.svg",
+      "https://example.invalid/icon.svg",
+      "#2563eb",
+      "<svg/>",
+      1,
+      null,
+    ])("拒绝非法外观名称 %j", (value) => {
+      expect(() => validateManifest({ ...basic, [field]: value })).toThrow();
+    });
+  });
+
+  it.each([
     { id: "com.example" },
     { id: "com.-example.plugin" },
     { id: "com.example.plugin-" },

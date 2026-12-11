@@ -61,6 +61,9 @@ const printableName = (length: number) =>
     .max(length)
     .refine((name) => name.trim().length > 0, "名称不能为空");
 const webUrl = z.url({ protocol: /^https?$/ }).max(2048);
+const appearanceName = z
+  .string()
+  .regex(/^[a-z0-9-]{1,32}$/u, "只允许 1–32 个小写字母、数字或连字符");
 const resourceName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/u);
 const tableName = z
   .string()
@@ -84,7 +87,8 @@ export const manifestSchema = z
       .refine((values) => unique(values, (value) => value), "权限不能重复声明"),
     description: printableName(1000).optional(),
     author: z.strictObject({ name: printableName(120), url: webUrl.optional() }).optional(),
-    icon: modulePathSchema.optional(),
+    icon: appearanceName.optional(),
+    accent: appearanceName.optional(),
     license: printableName(80).optional(),
     homepage: webUrl.optional(),
     engine: z

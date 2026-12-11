@@ -1,7 +1,9 @@
 {
   "id": "com.royce.workbench.finance",
   "name": "金融指标",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "icon": "line-chart",
+  "accent": "green",
   "entry": "index.html",
   "minHostVersion": "0.1.0",
   "permissions": ["engine", "finance"],

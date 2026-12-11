@@ -262,9 +262,6 @@ fn stage(
         _ => {}
     }
     module_file(&files, &manifest.entry)?;
-    if let Some(icon) = &manifest.icon {
-        module_file(&files, icon)?;
-    }
     if let Some(engine) = &manifest.engine {
         verify_engine(&files, engine)?;
     }
@@ -403,5 +400,65 @@ mod tests {
             fs::read(staged.dir.path().join("1.0.0/index.html")).unwrap(),
             b"<p>fixture</p>"
         );
+    }
+
+    #[test]
+    fn stages_appearance_names_without_icon_files() {
+        use serde_json::{Value, json};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("appearance.wbpkg");
+        let mut manifest = json!({
+            "id": "com.example.appearance",
+            "name": "合成外观模块",
+            "version": "1.0.0",
+            "minHostVersion": "0.1.0",
+            "entry": "index.html",
+            "permissions": []
+        });
+        let stage = |manifest: &Value| {
+            fs::write(
+                &source,
+                zip(&[
+                    ("manifest.json", &serde_json::to_vec(manifest).unwrap()),
+                    ("index.html", b"<p>fixture</p>"),
+                ]),
+            )
+            .unwrap();
+            stage_package(&source, tmp.path(), "0.1.0").map(|staged| staged.manifest)
+        };
+        let omitted = serde_json::to_value(stage(&manifest).unwrap()).unwrap();
+        assert!(omitted.get("icon").is_none() && omitted.get("accent").is_none());
+
+        for (icon, accent) in [
+            ("crosshair", "orange"),
+            ("future-icon", "future-color"),
+            ("a", "x".repeat(32).as_str()),
+        ] {
+            manifest["icon"] = json!(icon);
+            manifest["accent"] = json!(accent);
+            let decoded = stage(&manifest).unwrap();
+            assert_eq!(decoded.icon.as_deref(), Some(icon));
+            assert_eq!(decoded.accent.as_deref(), Some(accent));
+        }
+        for field in ["icon", "accent"] {
+            for invalid in [
+                json!(""),
+                json!("Blue"),
+                json!("x".repeat(33)),
+                json!("blue\n"),
+                json!("blue_green"),
+                json!("images/icon.svg"),
+                json!("https://example.invalid/icon.svg"),
+                json!("#2563eb"),
+                json!("<svg/>"),
+                json!(1),
+                Value::Null,
+            ] {
+                let mut changed = manifest.clone();
+                changed[field] = invalid;
+                assert!(stage(&changed).is_err(), "字段 {field} 的非法值被接受");
+            }
+        }
     }
 }

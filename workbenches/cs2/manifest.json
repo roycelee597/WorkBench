@@ -1,7 +1,9 @@
 {
   "id": "com.royce.workbench.cs2",
   "name": "CS2 高光",
-  "version": "0.1.9",
+  "version": "0.1.10",
+  "icon": "crosshair",
+  "accent": "orange",
   "entry": "ui/index.html",
   "minHostVersion": "0.1.0",
   "permissions": ["storage", "dialog.open", "engine", "engine.exec_paths"],
