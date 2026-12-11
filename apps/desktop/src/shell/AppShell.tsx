@@ -29,7 +29,7 @@ import {
   openAiTarget,
 } from "@workbench/general";
 import { aiRegistry } from "../core/ai/registry";
-import { cn, Button, Dialog } from "@workbench/ui";
+import { Button, Dialog, PageHeader, Spinner } from "@workbench/ui";
 import { FINANCE_WORKBENCH } from "../core/finance/finance-target";
 import { financeHost } from "../core/finance/finance-host";
 import { AiSettings, configureAiHostServices } from "@workbench/ai";
@@ -38,6 +38,8 @@ import { ModuleManager } from "../runtime/ModuleManager";
 import { moduleApi } from "../runtime/module-api";
 import { useModules } from "../runtime/use-modules";
 import { FinanceStartupPrompt } from "./FinanceStartupPrompt";
+import { Sidebar, type SidebarItem } from "./Sidebar";
+import { useSidebarPreference } from "./sidebar-preference";
 
 const AiWorkbench = lazy(() =>
   import("@workbench/ai/page").then((module) => ({ default: module.AiWorkbench })),
@@ -45,7 +47,7 @@ const AiWorkbench = lazy(() =>
 if (!aiRegistry.get("reminders_create")) aiRegistry.register(generalAiActions);
 const builtinWorkbenches = [
   { id: "general", name: "综合工作台", icon: "workspace", component: GeneralWorkbench },
-  { id: "ai", name: "AI 助手", icon: "workspace", component: AiWorkbench },
+  { id: "ai", name: "AI 助手", icon: "ai", component: AiWorkbench },
 ] as const;
 type BuiltinWorkbench = (typeof builtinWorkbenches)[number]["id"];
 type WorkbenchSelection = BuiltinWorkbench | `module:${string}`;
@@ -88,41 +90,13 @@ async function handleNotification(
   });
 }
 
-function NavIcon({ type }: { type: "workspace" | "settings" | "trash" }) {
-  return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {type === "workspace" ? (
-        <>
-          <rect x="3" y="3" width="7" height="7" rx="1.5" />
-          <rect x="14" y="3" width="7" height="7" rx="1.5" />
-          <rect x="3" y="14" width="7" height="7" rx="1.5" />
-          <rect x="14" y="14" width="7" height="7" rx="1.5" />
-        </>
-      ) : type === "trash" ? (
-        <>
-          <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
-        </>
-      ) : (
-        <>
-          <path d="m9.5 3-.7 2.2-2 .9-2.1-.5-2 3.5 1.5 1.7v2.4l-1.5 1.7 2 3.5 2.1-.5 2 .9.7 2.2h4.1l.7-2.2 2-.9 2.1.5 2-3.5-1.5-1.7v-2.4l1.5-1.7-2-3.5-2.1.5-2-.9-.7-2.2z" />
-          <circle cx="11.5" cy="12" r="3" />
-        </>
-      )}
-    </svg>
-  );
+function reportSidebarError() {
+  workspace.useWorkspace.setState({ desktopError: "未能读取或保存侧栏偏好，请稍后重试。" });
 }
+
 export function AppShell() {
   const state = workspace.useWorkspace();
+  const sidebar = useSidebarPreference(reportSidebarError);
   const [activeWorkbench, setActiveWorkbench] = useState<WorkbenchSelection>("general");
   const [generalHidden, setGeneralHidden] = useState(false);
   const [moduleBadges, setModuleBadges] = useState<Record<string, number>>({});
@@ -312,7 +286,7 @@ export function AppShell() {
     void openGeneral("settings")
       .then(() => {
         requestAnimationFrame(() => {
-          document.getElementById("ai-settings-heading")?.scrollIntoView({ block: "start" });
+          document.getElementById("settings-ai")?.scrollIntoView({ block: "start" });
         });
       })
       .catch(reportNavigation);
@@ -340,96 +314,57 @@ export function AppShell() {
       })
       .catch(reportNavigation);
   }
+  const disabled = !state.ready || state.busy;
+  const generalUtility = state.page === "settings" || state.page === "trash";
+  const workspaces: SidebarItem[] = [
+    ...builtinWorkbenches
+      .filter(({ id }) => id !== "general" || !generalHidden)
+      .map(({ id, name, icon }) => ({
+        id,
+        label: name,
+        icon,
+        selected: activeWorkbench === id && (id !== "general" || !generalUtility),
+        disabled,
+        onClick: () => void openWorkbench(id).catch(reportNavigation),
+      })),
+    ...catalog.modules.map(({ manifest }) => ({
+      id: manifest.id,
+      label: manifest.name,
+      icon: "workspace" as const,
+      selected: activeWorkbench === `module:${manifest.id}`,
+      disabled,
+      count: moduleBadges[manifest.id] ?? 0,
+      onClick: () => void openModule(manifest.id).catch(reportNavigation),
+    })),
+  ];
+  const utilities: SidebarItem[] = [
+    {
+      id: "settings",
+      label: "设置",
+      icon: "settings",
+      selected: activeWorkbench === "general" && state.page === "settings",
+      disabled,
+      onClick: () => navigateGeneral("settings"),
+    },
+    {
+      id: "trash",
+      label: "回收站",
+      icon: "trash",
+      selected: activeWorkbench === "general" && state.page === "trash",
+      disabled,
+      count: state.deleted.length + state.deletedEvents.length + state.deletedReminders.length,
+      onClick: () => navigateGeneral("trash"),
+    },
+  ];
   return (
     <div className="app-shell">
-      <aside className="app-sidebar" aria-label="工作台切换栏">
-        <div className="brand">
-          <span className="brand-mark">W</span>
-          <div>
-            <strong>WorkBench</strong>
-            <span>留给日常的空间</span>
-          </div>
-        </div>
-        <p className="sidebar-section-title">工作空间</p>
-        <nav className="min-h-0 overflow-y-auto">
-          {builtinWorkbenches
-            .filter(({ id }) => id !== "general" || !generalHidden)
-            .map((workbench) => (
-              <button
-                key={workbench.id}
-                type="button"
-                className={cn(
-                  "sidebar-link",
-                  activeWorkbench === workbench.id &&
-                    (workbench.id !== "general" ||
-                      (state.page !== "settings" && state.page !== "trash")) &&
-                    "selected",
-                )}
-                disabled={!state.ready || state.busy}
-                onClick={() => void openWorkbench(workbench.id).catch(reportNavigation)}
-              >
-                <NavIcon type={workbench.icon} />
-                <span>{workbench.name}</span>
-                <span className="sidebar-active-dot" />
-              </button>
-            ))}
-          {catalog.modules.map(({ manifest }) => (
-            <button
-              key={manifest.id}
-              type="button"
-              title={manifest.name}
-              className={cn(
-                "sidebar-link",
-                activeWorkbench === `module:${manifest.id}` && "selected",
-              )}
-              disabled={!state.ready || state.busy}
-              onClick={() => void openModule(manifest.id).catch(reportNavigation)}
-            >
-              <NavIcon type="workspace" />
-              <span className="min-w-0 truncate">{manifest.name}</span>
-              {(moduleBadges[manifest.id] ?? 0) > 0 && (
-                <span className="sidebar-count">{moduleBadges[manifest.id]}</span>
-              )}
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <button
-            type="button"
-            className={cn(
-              "sidebar-link",
-              activeWorkbench === "general" && state.page === "settings" && "selected",
-            )}
-            disabled={!state.ready || state.busy}
-            onClick={() => navigateGeneral("settings")}
-          >
-            <NavIcon type="settings" />
-            设置
-          </button>
-          <button
-            type="button"
-            className={cn(
-              "sidebar-link",
-              activeWorkbench === "general" && state.page === "trash" && "selected",
-            )}
-            disabled={!state.ready || state.busy}
-            onClick={() => navigateGeneral("trash")}
-          >
-            <NavIcon type="trash" />
-            回收站
-            {state.deleted.length + state.deletedEvents.length + state.deletedReminders.length >
-              0 && (
-              <span className="sidebar-count">
-                {state.deleted.length + state.deletedEvents.length + state.deletedReminders.length}
-              </span>
-            )}
-          </button>
-          <div className="sidebar-footer">
-            <span className="status-dot" />
-            专注当下，慢慢来。
-          </div>
-        </div>
-      </aside>
+      <Sidebar
+        collapsed={sidebar.collapsed}
+        toggleDisabled={sidebar.toggleDisabled}
+        onToggle={() => void sidebar.toggle()}
+        workspaces={workspaces}
+        utilities={utilities}
+      />
       <main className="app-main">
         {state.shortcutError && (
           <div className="desktop-error" role="alert">
@@ -455,32 +390,34 @@ export function AppShell() {
         <div className={activeWorkbench === "general" ? "contents" : "hidden"}>
           <GeneralWorkbench
             active={activeWorkbench === "general"}
-            settingsExtra={
-              <>
-                <AiSettings />
-                {isTauri() && (
-                  <ModuleManager
-                    catalog={catalog}
-                    generalHidden={generalHidden}
-                    onFinanceSettings={() =>
-                      void openModule(FINANCE_WORKBENCH, true).catch(reportNavigation)
-                    }
-                    onGeneralVisibility={async (hidden) => {
-                      await moduleApi.setGeneralHidden(hidden);
-                      setGeneralHidden(hidden);
-                    }}
-                  />
-                )}
-              </>
-            }
+            settingsSections={{
+              ai: <AiSettings />,
+              modules: isTauri() ? (
+                <ModuleManager
+                  catalog={catalog}
+                  generalHidden={generalHidden}
+                  onFinanceSettings={() =>
+                    void openModule(FINANCE_WORKBENCH, true).catch(reportNavigation)
+                  }
+                  onGeneralVisibility={async (hidden) => {
+                    await moduleApi.setGeneralHidden(hidden);
+                    setGeneralHidden(hidden);
+                  }}
+                />
+              ) : null,
+            }}
           />
         </div>
         {activeWorkbench === "ai" && (
           <Suspense
             fallback={
-              <p className="p-6" role="status">
-                正在打开 AI 助手…
-              </p>
+              <>
+                <PageHeader title="AI 助手" />
+                <div className="flex items-center gap-2 p-6 text-muted-foreground" role="status">
+                  <Spinner />
+                  正在打开 AI 助手…
+                </div>
+              </>
             }
           >
             <AiWorkbench

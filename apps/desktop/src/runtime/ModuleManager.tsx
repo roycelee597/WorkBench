@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Button, Dialog } from "@workbench/ui";
+import { useEffect, useId, useRef, useState } from "react";
+import { Badge, Button, Dialog, Section, Spinner } from "@workbench/ui";
 import { CS2_MODULE_ID, type ModuleManifest } from "@workbench/manifest";
 import type { ModulePermission } from "./bridge";
 import { moduleApi, type ModuleRecord } from "./module-api";
@@ -60,6 +60,97 @@ function cleanupItems(manifest: ModuleManifest) {
       ? [`声明的设置项前缀：${cleanup.settingsPrefixes.join("、")}`]
       : []),
   ];
+}
+
+function InstalledModule({
+  record,
+  busy,
+  onFinanceSettings,
+  onUninstall,
+  onRevoke,
+}: {
+  record: ModuleRecord;
+  busy: boolean;
+  onFinanceSettings: (() => void) | undefined;
+  onUninstall: () => void;
+  onRevoke: (permission: ModulePermission) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const permissionsId = useId();
+  const { manifest } = record;
+  return (
+    <article className="border-t border-border py-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="min-w-28 flex-1">
+          <h3 className="truncate font-medium" title={manifest.name}>
+            {manifest.name}
+          </h3>
+          <p className="truncate text-xs text-muted-foreground" title={manifest.id}>
+            {manifest.id}
+          </p>
+        </div>
+        <span className="text-compact tabular-nums text-muted-foreground">{manifest.version}</span>
+        <Badge variant="success">已安装</Badge>
+        {manifest.engine && <Badge variant="warning">完全信任</Badge>}
+        <div className="flex flex-wrap items-center gap-2">
+          {manifest.permissions.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-expanded={expanded}
+              aria-controls={permissionsId}
+              onClick={() => setExpanded(!expanded)}
+            >
+              权限（{manifest.permissions.length}）
+            </Button>
+          )}
+          {manifest.id === FINANCE_WORKBENCH && onFinanceSettings && (
+            <Button size="sm" variant="outline" disabled={busy} onClick={onFinanceSettings}>
+              金融设置
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-destructive"
+            disabled={busy}
+            onClick={onUninstall}
+          >
+            卸载
+          </Button>
+        </div>
+      </div>
+      {manifest.permissions.length > 0 && (
+        <ul
+          id={permissionsId}
+          hidden={!expanded}
+          className="mt-3 space-y-1 rounded-md bg-muted p-2"
+        >
+          {manifest.permissions.map((permission) => (
+            <li
+              key={permission}
+              className="flex min-h-8 flex-wrap items-center justify-between gap-2 px-2 text-compact"
+            >
+              <span>{permissionName(permission)}</span>
+              {record.grants.includes(permission) ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  aria-label={`撤销：${permissionName(permission)}`}
+                  onClick={() => onRevoke(permission)}
+                >
+                  撤销
+                </Button>
+              ) : (
+                <span className="text-muted-foreground">已撤销</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </article>
+  );
 }
 
 export function ModuleManager({
@@ -149,159 +240,140 @@ export function ModuleManager({
   }
   const manifest = approval?.kind === "install" ? approval.manifest : approval?.record.manifest;
   return (
-    <section className="settings-section" aria-labelledby="module-management-title">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="module-management-title">模块管理</h2>
+    <Section
+      id="module-management"
+      title="模块管理"
+      actions={
         <Button size="sm" disabled={busy || catalog.loading} onClick={() => previewInstall()}>
           安装本地 .wbpkg
         </Button>
-      </div>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border py-3">
-        <div>
-          <h3 className="font-medium">综合工作台</h3>
-          <p>核心功能 · {generalHidden ? "入口已隐藏" : "入口已显示"}</p>
-        </div>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onClick={() => void run(() => onGeneralVisibility(!generalHidden))}
-        >
-          {generalHidden ? "显示入口" : "隐藏入口"}
-        </Button>
-      </div>
-      {catalog.loading && <p role="status">正在读取模块…</p>}
-      {!catalog.loading &&
-        !catalog.error &&
-        officialModules
-          .filter(
-            ({ id }) =>
-              !catalog.pending.includes(id) &&
-              !catalog.modules.some(({ manifest }) => manifest.id === id),
-          )
-          .map(({ id, name, action }) => (
-            <div
-              key={id}
-              className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3"
-            >
-              <div>
-                <h3 className="font-medium">{name}</h3>
-                <p>官方模块 · 安装包内置资源</p>
-                {catalog.officialErrors[id] && <p role="alert">{catalog.officialErrors[id]}</p>}
-              </div>
-              <Button
-                size="sm"
-                disabled={busy}
-                onClick={() => {
-                  if (id === CS2_MODULE_ID) {
-                    previewInstall(id);
-                    return;
-                  }
-                  void run(async () => {
-                    await moduleApi.reinstallFinance();
-                    await catalog.refresh();
-                  });
-                }}
-              >
-                {action}
-              </Button>
-            </div>
-          ))}
-      {!catalog.loading && !catalog.error && !catalog.modules.length && <p>还未安装模块。</p>}
-      {catalog.modules.map((record) => (
-        <article key={record.manifest.id} className="space-y-2 border-t border-border py-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h3 className="break-all font-medium">{record.manifest.name}</h3>
-              <p className="break-all">
-                {record.manifest.id} · {record.manifest.version}
-              </p>
-              {record.manifest.engine && <p className="font-semibold">完全信任 · 本地引擎</p>}
-            </div>
-            <div className="flex gap-2">
-              {record.manifest.id === FINANCE_WORKBENCH && onFinanceSettings && (
-                <Button size="sm" variant="outline" disabled={busy} onClick={onFinanceSettings}>
-                  金融设置
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => setApproval({ kind: "uninstall", record })}
-              >
-                卸载
-              </Button>
-            </div>
+      }
+    >
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3">
+          <div>
+            <h3 className="font-medium">综合工作台</h3>
+            <p className="text-compact text-muted-foreground">
+              核心功能 · {generalHidden ? "入口已隐藏" : "入口已显示"}
+            </p>
           </div>
-          {record.manifest.permissions.length > 0 && (
-            <ul className="space-y-1">
-              {record.manifest.permissions.map((permission) => (
-                <li
-                  key={permission}
-                  className="flex flex-wrap items-center justify-between gap-2 text-sm"
-                >
-                  <span>{permissionName(permission)}</span>
-                  {record.grants.includes(permission) ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      aria-label={`撤销：${permissionName(permission)}`}
-                      onClick={() => setApproval({ kind: "revoke", record, permission })}
-                    >
-                      撤销
-                    </Button>
-                  ) : (
-                    <span className="text-muted-foreground">已撤销</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </article>
-      ))}
-      {catalog.pending.map((id) => (
-        <div
-          key={id}
-          className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3"
-        >
-          <p>清理待完成：{id}</p>
           <Button
             size="sm"
             variant="outline"
             disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                try {
-                  await moduleApi.uninstall(id);
-                } finally {
-                  await catalog.refresh().catch(() => undefined);
-                }
-              })
-            }
+            onClick={() => void run(() => onGeneralVisibility(!generalHidden))}
           >
-            继续清理
+            {generalHidden ? "显示入口" : "隐藏入口"}
           </Button>
         </div>
-      ))}
-      {(problem || catalog.error) && (
-        <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm text-destructive">{problem ?? catalog.error}</span>
-          {catalog.error && (
+        {catalog.loading && (
+          <p role="status" className="flex items-center gap-2 py-3 text-muted-foreground">
+            <Spinner />
+            正在读取模块…
+          </p>
+        )}
+        {!catalog.loading &&
+          !catalog.error &&
+          officialModules
+            .filter(
+              ({ id }) =>
+                !catalog.pending.includes(id) &&
+                !catalog.modules.some(({ manifest }) => manifest.id === id),
+            )
+            .map(({ id, name, action }) => (
+              <div
+                key={id}
+                className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-medium">{name}</h3>
+                    <Badge>未安装</Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">官方模块 · 安装包内置资源</p>
+                  {catalog.officialErrors[id] && (
+                    <p role="alert" className="text-destructive">
+                      {catalog.officialErrors[id]}
+                    </p>
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    if (id === CS2_MODULE_ID) {
+                      previewInstall(id);
+                      return;
+                    }
+                    void run(async () => {
+                      await moduleApi.reinstallFinance();
+                      await catalog.refresh();
+                    });
+                  }}
+                >
+                  {action}
+                </Button>
+              </div>
+            ))}
+        {!catalog.loading && !catalog.error && !catalog.modules.length && (
+          <p className="py-3 text-muted-foreground">还未安装模块。</p>
+        )}
+        {catalog.modules.map((record) => (
+          <InstalledModule
+            key={record.manifest.id}
+            record={record}
+            busy={busy}
+            onFinanceSettings={onFinanceSettings}
+            onUninstall={() => setApproval({ kind: "uninstall", record })}
+            onRevoke={(permission) => setApproval({ kind: "revoke", record, permission })}
+          />
+        ))}
+        {catalog.pending.map((id) => (
+          <div
+            key={id}
+            className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate" title={id}>
+                {id}
+              </span>
+              <Badge variant="warning">清理待完成</Badge>
+            </div>
             <Button
-              variant="outline"
               size="sm"
+              variant="outline"
               disabled={busy}
-              onClick={() => void run(catalog.refresh)}
+              onClick={() =>
+                void run(async () => {
+                  try {
+                    await moduleApi.uninstall(id);
+                  } finally {
+                    await catalog.refresh().catch(() => undefined);
+                  }
+                })
+              }
             >
-              刷新列表
+              继续清理
             </Button>
-          )}
-        </div>
-      )}
+          </div>
+        ))}
+        {(problem || catalog.error) && (
+          <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm text-destructive">{problem ?? catalog.error}</span>
+            {catalog.error && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void run(catalog.refresh)}
+              >
+                刷新列表
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
       <Dialog
-        className="max-h-[85dvh] overflow-y-auto"
         open={approval !== null}
         onOpenChange={(open) => {
           if (!open) cancelApproval();
@@ -376,6 +448,6 @@ export function ModuleManager({
           <div className="mt-4 text-sm">{permissionName(approval.permission)}</div>
         )}
       </Dialog>
-    </section>
+    </Section>
   );
 }

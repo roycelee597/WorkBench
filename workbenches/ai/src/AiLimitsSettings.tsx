@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@workbench/ui";
+import { Button, Input, Switch } from "@workbench/ui";
 import {
   aiCallLimitsSchema,
   aiError,
@@ -110,15 +110,17 @@ export function AiLimitsSettings({ api }: { api: AiApi }) {
 
   return (
     <div className="space-y-4 border-t border-border pt-3">
-      <label className="event-all-day">
-        <input
-          type="checkbox"
+      <div className="flex items-center justify-between gap-3">
+        <label className="font-medium" htmlFor="ai-allow-read">
+          允许 AI 读取日程和提醒
+        </label>
+        <Switch
+          id="ai-allow-read"
           checked={read === true}
           disabled={busy || read === null}
-          onChange={(event) => saveRead(event.target.checked)}
+          onCheckedChange={saveRead}
         />
-        允许 AI 读取日程和提醒
-      </label>
+      </div>
       {error === readDisableFailure && (
         <Button
           type="button"
@@ -143,9 +145,10 @@ export function AiLimitsSettings({ api }: { api: AiApi }) {
         </p>
         <p>
           发送的内容由 DeepSeek 按其隐私政策处理。{" "}
-          <button
-            className="underline"
-            type="button"
+          <Button
+            size="sm"
+            variant="ghost"
+            className="px-2 text-primary underline"
             onClick={() =>
               void api
                 .openPrivacyPolicy()
@@ -153,24 +156,25 @@ export function AiLimitsSettings({ api }: { api: AiApi }) {
             }
           >
             DeepSeek 开放平台隐私政策
-          </button>
+          </Button>
         </p>
       </div>
-      <label className="event-all-day">
-        <input
-          type="checkbox"
+      <div className="flex items-center justify-between gap-3">
+        <label className="font-medium" htmlFor="ai-step-limits">
+          限制每条消息的 AI 步数
+        </label>
+        <Switch
+          id="ai-step-limits"
           checked={steps === true}
           disabled={busy || steps === null}
-          onChange={(event) => {
-            const value = event.target.checked;
+          onCheckedChange={(value) => {
             void save(async () => {
               await api.saveStepLimitEnabled(value);
               setSteps(value);
             }, "无法保存 AI 步数设置，请重试。");
           }}
         />
-        限制每条消息的 AI 步数
-      </label>
+      </div>
       <p className="text-muted-foreground">
         启用时最多 6 步。关闭后仍会在 20 步停止，以免循环继续。
       </p>
@@ -181,24 +185,26 @@ export function AiLimitsSettings({ api }: { api: AiApi }) {
           saveLimits(true);
         }}
       >
-        <label className="event-all-day">
-          <input
-            type="checkbox"
+        <div className="flex items-center justify-between gap-3">
+          <label className="font-medium" htmlFor="ai-call-limits">
+            启用调用限额
+          </label>
+          <Switch
+            id="ai-call-limits"
             checked={limits?.enabled === true}
             disabled={busy || !limits}
-            onChange={(event) => saveLimits(event.target.checked)}
+            onCheckedChange={saveLimits}
           />
-          启用调用限额
-        </label>
+        </div>
         <p className="text-muted-foreground">
           默认关闭。用量始终计数，启用时由桌面应用按下列上限拦截。
         </p>
         {limits?.enabled && (
           <>
-            <div className="event-field-row">
-              <label className="event-field">
+            <div className="grid grid-cols-2 gap-3">
+              <label className="grid gap-2 font-medium">
                 每日上限
-                <input
+                <Input
                   type="number"
                   required
                   min={1}
@@ -209,9 +215,9 @@ export function AiLimitsSettings({ api }: { api: AiApi }) {
                   onChange={(event) => setDaily(event.target.value)}
                 />
               </label>
-              <label className="event-field">
+              <label className="grid gap-2 font-medium">
                 每分钟上限
-                <input
+                <Input
                   type="number"
                   required
                   min={1}

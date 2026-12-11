@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { Button, Dialog } from "@workbench/ui";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { Button, Card, Dialog, PageHeader, Skeleton, cn } from "@workbench/ui";
 import { CS2_MODULE_ID } from "@workbench/manifest";
 import { MODULE_CHANNEL_PARAM } from "@workbench/sdk";
 import { ModuleBridge, ModuleRateLimiter } from "./bridge";
@@ -12,32 +13,93 @@ import { subscribeCs2Drop } from "./cs2-drop";
 
 type Notice = { title: string; body?: string };
 type Approval = { message: string; resolve: (value: boolean) => void };
+type LoadState = "loading" | "ready" | "failed" | "timed-out";
 const rateLimits = new WeakMap<ModuleRecord, ModuleRateLimiter>();
+const FRAME_TIMEOUT_MS = 12_000;
 
-function frameUrl(url: string, channel: string, financeSettings: boolean) {
+function frameUrl(url: string, channel: string, financeSettings: boolean, loadId: string) {
   const source = new URL(url);
+  source.searchParams.set("wb-load", loadId);
   const query = new URLSearchParams({ [MODULE_CHANNEL_PARAM]: channel });
   if (financeSettings) query.set("view", "settings");
   source.hash = query.toString();
   return source.href;
 }
 
-export function ModuleLoader({
-  record,
-  onBadge,
-  financeSettings = false,
-}: {
+type ModuleLoaderProps = {
   record: ModuleRecord;
   onBadge: (id: string, count: number) => void;
   financeSettings?: boolean;
-}) {
+};
+
+export function ModuleLoader(props: ModuleLoaderProps) {
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <ModuleSession key={attempt} {...props} onRetry={() => setAttempt((current) => current + 1)} />
+  );
+}
+
+function ModuleSession({
+  record,
+  onBadge,
+  onRetry,
+  financeSettings = false,
+}: ModuleLoaderProps & { onRetry: () => void }) {
   const element = useRef<HTMLIFrameElement>(null);
   const pendingApproval = useRef<Approval | null>(null);
   const [channel] = useState(() => crypto.randomUUID());
+  const [loadId] = useState(() => crypto.randomUUID());
+  const [native] = useState(isTauri);
+  const [canMountFrame, setCanMountFrame] = useState(!native);
+  const [loadState, setLoadState] = useState<LoadState>("loading");
   const [caption, setCaption] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [approval, setApproval] = useState<Approval | null>(null);
   const { id, name } = record.manifest;
+  const attachFrame = useCallback((frame: HTMLIFrameElement | null) => {
+    element.current = frame;
+    if (!frame) return;
+    const failed = () => setLoadState("failed");
+    frame.addEventListener("error", failed);
+    return () => {
+      frame.removeEventListener("error", failed);
+      element.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    if (!native) return;
+    let active = true;
+    let stopListening: (() => void) | undefined;
+    // 沙盒 iframe 的 load 事件也可能表示错误页。宿主仅报告入口读取失败。
+    void listen<{ loadId: string }>("module-entry-failed", ({ payload }) => {
+      if (active && payload?.loadId === loadId) setLoadState("failed");
+    }).then(
+      (stop) => {
+        if (active) {
+          stopListening = stop;
+          setCanMountFrame(true);
+        } else {
+          stop();
+        }
+      },
+      () => {
+        if (active) setCanMountFrame(true);
+      },
+    );
+    return () => {
+      active = false;
+      stopListening?.();
+    };
+  }, [loadId, native]);
+
+  useEffect(() => {
+    if (loadState !== "loading") return;
+    const timeout = window.setTimeout(() => {
+      setLoadState((current) => (current === "loading" ? "timed-out" : current));
+    }, FRAME_TIMEOUT_MS);
+    return () => window.clearTimeout(timeout);
+  }, [loadState]);
+
   useLayoutEffect(() => {
     let active = true;
     let stopChanges: (() => void) | undefined;
@@ -139,14 +201,11 @@ export function ModuleLoader({
     pendingApproval.current = null;
     setApproval(null);
   }
+  const loading = loadState === "loading";
+  const failed = loadState === "failed" || loadState === "timed-out";
   return (
-    <section className="flex min-h-0 flex-1 flex-col" aria-label={name}>
-      <header className="flex flex-wrap items-baseline gap-3 border-b border-border px-6 py-3">
-        <h1 className="text-lg font-semibold">{name}</h1>
-        {caption && caption !== name && (
-          <span className="text-sm text-muted-foreground">{caption}</span>
-        )}
-      </header>
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={name}>
+      <PageHeader title={name} subtitle={caption && caption !== name ? caption : undefined} />
       {notice && (
         <div
           role="status"
@@ -161,14 +220,59 @@ export function ModuleLoader({
           </Button>
         </div>
       )}
-      <iframe
-        ref={element}
-        title={name}
-        src={frameUrl(record.url, channel, id === FINANCE_WORKBENCH && financeSettings)}
-        sandbox="allow-scripts allow-forms"
-        referrerPolicy="no-referrer"
-        className="w-full min-h-0 flex-1 border-0"
-      />
+      {loading && (
+        <span className="sr-only" role="status">
+          正在加载模块
+        </span>
+      )}
+      <div className="relative flex min-h-0 flex-1 flex-col" aria-busy={loading}>
+        {failed ? (
+          <div className="overflow-y-auto p-6">
+            <Card className="mx-auto flex w-full max-w-md flex-col items-start gap-4 p-6">
+              <div role="alert">
+                <h2 className="text-base font-semibold">无法加载模块</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {loadState === "timed-out" ? "等待模块启动超时。" : "无法读取模块页面。"}
+                </p>
+              </div>
+              <Button variant="outline" onClick={onRetry}>
+                重试
+              </Button>
+            </Card>
+          </div>
+        ) : (
+          <>
+            {loading && (
+              <div className="pointer-events-none absolute inset-0 overflow-hidden p-6">
+                <Skeleton className="mb-4 h-8 w-40" />
+                <div className="grid grid-cols-2 gap-4">
+                  <Skeleton className="h-24" />
+                  <Skeleton className="h-24" />
+                </div>
+                <Skeleton className="mt-4 h-48" />
+              </div>
+            )}
+            {canMountFrame && (
+              <iframe
+                ref={attachFrame}
+                title={name}
+                src={frameUrl(
+                  record.url,
+                  channel,
+                  id === FINANCE_WORKBENCH && financeSettings,
+                  loadId,
+                )}
+                sandbox="allow-scripts allow-forms"
+                referrerPolicy="no-referrer"
+                className={cn("min-h-0 w-full flex-1 border-0", loading && "invisible")}
+                onLoad={() =>
+                  setLoadState((current) => (current === "loading" ? "ready" : current))
+                }
+              />
+            )}
+          </>
+        )}
+      </div>
       <Dialog
         open={approval !== null}
         onOpenChange={(open) => {

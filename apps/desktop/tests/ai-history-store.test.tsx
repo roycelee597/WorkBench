@@ -106,10 +106,10 @@ describe("AI 对话记录与界面", () => {
     const { api, store, root, container, db } = await setup();
     const row = await api.appendHistory({ role: "user", text: "将被清空的合成内容" });
     await act(async () => root.render(<AiHistorySettings api={api} store={store} />));
-    const toggle = container.querySelector("input")!;
-    expect(toggle.checked).toBe(true);
+    const toggle = container.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle.click());
-    expect(toggle.checked).toBe(false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
     await act(async () => {
       store.getState().setDraft("关闭后只留内存");
       await store.getState().send();

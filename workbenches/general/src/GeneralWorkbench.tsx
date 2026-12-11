@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { Sun, FileText, CalendarDays, Bell, CircleAlert } from "lucide-react";
-import { Button, cn } from "@workbench/ui";
+import { Button, PageHeader, cn } from "@workbench/ui";
 import { workspace } from "./workspace-store";
 import { TodayPage } from "./components/TodayPage";
 import { MemosPage } from "./components/MemosPage";
-import { SettingsPage } from "./components/SettingsPage";
+import { SettingsPage, type SettingsSections } from "./components/SettingsPage";
 import { TrashPage } from "./components/TrashPage";
 import { CreateDraftDialog } from "./components/CreateDraftDialog";
 import { openAiTarget } from "./ai-navigation";
@@ -22,9 +22,9 @@ const tabs = [
   { page: "reminders", label: "提醒事项", Icon: Bell },
 ] as const;
 export function GeneralWorkbench({
-  settingsExtra,
+  settingsSections,
   active = true,
-}: { settingsExtra?: ReactNode; active?: boolean } = {}) {
+}: { settingsSections?: SettingsSections; active?: boolean } = {}) {
   const state = workspace.useWorkspace();
   const initialize = state.initialize;
   useEffect(() => {
@@ -59,23 +59,15 @@ export function GeneralWorkbench({
       </div>
     );
   const utility = state.page === "settings" || state.page === "trash";
+  const title =
+    state.page === "settings"
+      ? "设置"
+      : state.page === "trash"
+        ? "回收站"
+        : (tabs.find(({ page }) => page === state.page)?.label ?? "综合工作台");
   return (
     <div className="general-workbench">
-      <header className="workspace-header">
-        <div>
-          <span className="workspace-eyebrow">
-            我的工作空间 <span>/</span>{" "}
-            {utility ? (state.page === "settings" ? "设置" : "回收站") : "综合工作台"}
-          </span>
-          <h1>
-            {utility ? (state.page === "settings" ? "工作空间设置" : "整理与恢复") : "综合工作台"}
-          </h1>
-        </div>
-        <div className="local-badge">
-          <span className="status-dot" />
-          本地工作空间
-        </div>
-      </header>
+      <PageHeader title={title} breadcrumb={utility ? undefined : "综合工作台"} />
       {state.error && (
         <div className="error-banner" role="alert">
           <CircleAlert size={16} />
@@ -147,7 +139,7 @@ export function GeneralWorkbench({
         {state.page === "memos" ? (
           <MemosPage />
         ) : state.page === "settings" ? (
-          <SettingsPage extra={settingsExtra} />
+          <SettingsPage sections={settingsSections} />
         ) : state.page === "trash" ? (
           <TrashPage />
         ) : state.page === "calendar" ? (

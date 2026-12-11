@@ -77,16 +77,6 @@ export function TrashPage() {
           }));
   return (
     <section className="utility-page trash-page">
-      <div className="utility-heading">
-        <div>
-          <div className="eyebrow">留一点反悔的余地</div>
-          <h1>回收站</h1>
-          <p>删除的内容在这里保留 30 天，期间随时可以恢复。</p>
-        </div>
-        <div className="utility-illustration">
-          <ArchiveRestore size={32} strokeWidth={1.3} />
-        </div>
-      </div>
       <div className="trash-categories" aria-label="回收站内容类型">
         <button
           type="button"
