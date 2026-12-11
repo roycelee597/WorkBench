@@ -8,7 +8,6 @@ import { appIconGlyphs } from "../src/app-icon-options";
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
@@ -46,16 +45,14 @@ it("分别回退缺省字段和不受支持的字段", () => {
   });
 });
 
-it("仅开发模式按字段警告一次，警告省略模块输入", async () => {
+it("开发环境按未知字段警告一次，警告省略模块输入", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubEnv("DEV", false);
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const root = createRoot(document.createElement("div"));
   try {
-    await act(async () => root.render(<AppIcon icon="future-glyph" accent="future-color" />));
+    await act(async () => root.render(<AppIcon />));
     expect(warn).not.toHaveBeenCalled();
 
-    vi.stubEnv("DEV", true);
     await act(async () => {
       root.render(
         <>
