@@ -39,7 +39,7 @@ import {
 } from "./api";
 import { DemoArchiveDialog } from "./DemoArchiveDialog";
 import { Cs2Settings } from "./Cs2Settings";
-import { ImportStep } from "./ImportStep";
+import { ArchiveExtractionProgress, ImportStep } from "./ImportStep";
 import { DiskSpaceDetails, RecordingOptions } from "./RecordingOptions";
 import { RecordingOutputs } from "./RecordingOutputs";
 import { RecordingProgress } from "./RecordingProgress";
@@ -681,10 +681,10 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   }
 
   const recording = action === "record";
-  const displayStep = recording ? 2 : step;
+  const showingExtraction = action === "archive-extract";
+  const displayStep = recording ? 2 : showingExtraction || action === "archive-list" ? 0 : step;
   const current = progress?.message ?? progress?.current;
   const stage = progress?.stage && stageLabel[progress.stage];
-  const showingExtraction = action === "archive-extract";
   const selectedDuration = highlights.reduce(
     (seconds, row) => (selected.has(row.id) ? seconds + row.duration_s : seconds),
     0,
@@ -732,30 +732,57 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const updateSettings = (patch: Partial<Settings>) =>
     setSettings((previous) => ({ ...previous, ...patch }));
 
+  const archiveDialog = archiveChoice && (
+    <DemoArchiveDialog
+      key={archiveChoice.source.handle}
+      archiveName={hideShareCodes(archiveChoice.source.name)}
+      entries={archiveChoice.entries}
+      onCancel={() => setArchiveChoice(null)}
+      onConfirm={(entryId) => {
+        const entry = archiveChoice.entries.find((candidate) => candidate.id === entryId);
+        if (!entry) return;
+        setArchiveChoice(null);
+        launch("archive-extract", (signal) => extractDemo(archiveChoice.source, entry, signal));
+      }}
+    />
+  );
+  const archiveProgress = showingExtraction && (
+    <ArchiveExtractionProgress
+      percent={Math.min(progress?.done ?? 0, 100)}
+      cancellable={extractId !== null}
+      cancelling={cancelling}
+      onCancel={cancel}
+    />
+  );
+
   if (settingsPage) {
     return (
-      <Cs2Settings
-        paths={paths}
-        candidates={candidates}
-        verified={verified}
-        available={available}
-        busy={busy}
-        settings={settings}
-        naming={naming}
-        crosshairSaved={myCrosshairCode !== null}
-        focusEnvironment={settingsPage === "environment"}
-        focusOutput={settingsPage === "output"}
-        error={error ? hideShareCodes(error) : null}
-        onBack={() => setSettingsPage(null)}
-        onDetect={detect}
-        onPick={pick}
-        onChange={updateSettings}
-        onNamingChange={(patch) => {
-          setDemoNaming((previous) => (previous ? { ...previous, ...patch } : null));
-          setSpace(null);
-        }}
-        onCrosshairSave={updateCrosshairCode}
-      />
+      <>
+        <Cs2Settings
+          paths={paths}
+          candidates={candidates}
+          verified={verified}
+          available={available}
+          busy={busy}
+          settings={settings}
+          naming={naming}
+          crosshairSaved={myCrosshairCode !== null}
+          focusEnvironment={settingsPage === "environment"}
+          focusOutput={settingsPage === "output"}
+          error={error ? hideShareCodes(error) : null}
+          archiveProgress={archiveProgress}
+          onBack={() => setSettingsPage(null)}
+          onDetect={detect}
+          onPick={pick}
+          onChange={updateSettings}
+          onNamingChange={(patch) => {
+            setDemoNaming((previous) => (previous ? { ...previous, ...patch } : null));
+            setSpace(null);
+          }}
+          onCrosshairSave={updateCrosshairCode}
+        />
+        {archiveDialog}
+      </>
     );
   }
 
@@ -804,15 +831,9 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
                     : actionLabel[action]
                 : undefined
             }
-            extraction={
-              showingExtraction
-                ? { percent: Math.min(progress?.done ?? 0, 100), cancellable: extractId !== null }
-                : null
-            }
-            cancelling={cancelling}
+            extraction={archiveProgress}
             onPick={() => pick("demo")}
             onClose={closeDemo}
-            onCancel={cancel}
           />
         )}
         {displayStep === 1 && (
@@ -974,20 +995,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
           <DiskSpaceDetails {...space} />
         </Dialog>
       )}
-      {archiveChoice && (
-        <DemoArchiveDialog
-          key={archiveChoice.source.handle}
-          archiveName={hideShareCodes(archiveChoice.source.name)}
-          entries={archiveChoice.entries}
-          onCancel={() => setArchiveChoice(null)}
-          onConfirm={(entryId) => {
-            const entry = archiveChoice.entries.find((candidate) => candidate.id === entryId);
-            if (!entry) return;
-            setArchiveChoice(null);
-            launch("archive-extract", (signal) => extractDemo(archiveChoice.source, entry, signal));
-          }}
-        />
-      )}
+      {archiveDialog}
     </main>
   );
 }

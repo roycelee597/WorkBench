@@ -1,7 +1,7 @@
 .cs2-settings {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   inline-size: min(100%, 48rem);
   block-size: 100%;
   min-block-size: 0;
@@ -17,6 +17,7 @@
 }
 
 .cs2-settings-body {
+  grid-row: 3;
   display: grid;
   align-content: start;
   gap: var(--space-6);
@@ -26,6 +27,12 @@
   overscroll-behavior: contain;
   scrollbar-color: var(--input) transparent;
   padding: var(--space-4) var(--space-2) var(--space-8);
+}
+
+.cs2-settings-archive {
+  grid-row: 2;
+  padding-block: var(--space-3);
+  border-block-end: 1px solid var(--divider);
 }
 
 .cs2-back-icon {

@@ -1,5 +1,5 @@
 import { Button, IconButton, PageHeader } from "@workbench/ui";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   demoPlatforms,
   normalizeCrosshairCode,
@@ -29,6 +29,7 @@ interface Cs2SettingsProps {
   focusEnvironment?: boolean;
   focusOutput?: boolean;
   error?: string | null;
+  archiveProgress: ReactNode;
   onBack: () => void;
   onDetect: () => void;
   onPick: (role: PathRole, source?: PathSource) => void;
@@ -57,6 +58,7 @@ export function Cs2Settings({
   focusEnvironment,
   focusOutput,
   error,
+  archiveProgress,
   onBack,
   onDetect,
   onPick,
@@ -149,6 +151,7 @@ export function Cs2Settings({
         }
       />
 
+      {archiveProgress && <div className="cs2-settings-archive">{archiveProgress}</div>}
       <div className="cs2-settings-body" ref={body}>
         {error && (
           <div className="cs2-error" role="alert">

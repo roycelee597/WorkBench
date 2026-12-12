@@ -1057,6 +1057,48 @@ it("显示解压百分比，拒绝并发拖入并在取消后保留原 Demo", as
   );
 });
 
+it("在选择页拖入压缩包时仍能取消解压，并回到原来的片段选择", async () => {
+  vi.useFakeTimers();
+  const { api, controls, drop } = fixture();
+  controls.extracting = true;
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+
+  await act(async () => drop({ handle: "zip-source", name: "fixture.zip" }));
+  expect(getByRole("progressbar", "解压进度")).toHaveProperty("value", 54);
+  await click("取消解压");
+  expect(api.cancel).toHaveBeenCalledWith("extract-task");
+  await act(async () => vi.advanceTimersByTimeAsync(650));
+
+  expect(button("选择", steps()).getAttribute("aria-current")).toBe("step");
+  expect(picks().map(checked)).toEqual([true, true]);
+});
+
+it("在设置页拖入多 Demo 包能选择条目并取消解压", async () => {
+  vi.useFakeTimers();
+  const { api, controls, drop } = fixture();
+  controls.archiveEntries.push({ id: 7, name: "其他.dem", sizeBytes: 542 });
+  controls.extracting = true;
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await click("设置");
+
+  await act(async () => drop({ handle: "zip-source", name: "fixture.zip" }));
+  const archive = dialog("选择要导入的 Demo");
+  await toggle(getByRole("radio", /其他\.dem/u, archive));
+  await click("解压所选 Demo", archive);
+  expect(getByRole("progressbar", "解压进度")).toHaveProperty("value", 54);
+  expect(getByRole("heading", "设置")).toBeTruthy();
+  await click("取消解压");
+  expect(api.cancel).toHaveBeenCalledWith("extract-task");
+  await act(async () => vi.advanceTimersByTimeAsync(650));
+
+  expect(getByRole("heading", "设置")).toBeTruthy();
+  expect(button("返回 CS2 高光").disabled).toBe(false);
+  await click("返回 CS2 高光");
+  expect(button("选择文件").disabled).toBe(false);
+});
+
 it("关闭已导入的 Demo 会交还宿主授权并清除当前 Demo 信息", async () => {
   const { api, drop } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));

@@ -1,6 +1,29 @@
 import { Button, Spinner } from "@workbench/ui";
 import { fileSize, hideShareCodes } from "./cs2-display";
 import { WizardIcon } from "./WizardIcon";
+import type { ReactNode } from "react";
+
+export function ArchiveExtractionProgress({
+  percent,
+  cancellable,
+  cancelling,
+  onCancel,
+}: {
+  percent: number;
+  cancellable: boolean;
+  cancelling: boolean;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="cs2-import-progress">
+      <progress max={100} value={percent} aria-label="解压进度" />
+      <span>{percent}%</span>
+      <Button size="sm" variant="outline" disabled={cancelling || !cancellable} onClick={onCancel}>
+        {cancelling ? "正在取消…" : "取消解压"}
+      </Button>
+    </div>
+  );
+}
 
 export function ImportStep({
   name,
@@ -10,10 +33,8 @@ export function ImportStep({
   busy,
   status,
   extraction,
-  cancelling,
   onPick,
   onClose,
-  onCancel,
 }: {
   name: string | undefined;
   sizeBytes: number | null;
@@ -21,11 +42,9 @@ export function ImportStep({
   imported: boolean;
   busy: boolean;
   status: string | undefined;
-  extraction: { percent: number; cancellable: boolean } | null;
-  cancelling: boolean;
+  extraction: ReactNode;
   onPick: () => void;
   onClose: () => void;
-  onCancel: () => void;
 }) {
   return (
     <section className="cs2-import-step" aria-label="Demo 文件">
@@ -69,20 +88,7 @@ export function ImportStep({
           <span>{hideShareCodes(status)}</span>
         </div>
       )}
-      {extraction && (
-        <div className="cs2-import-progress">
-          <progress max={100} value={extraction.percent} aria-label="解压进度" />
-          <span>{extraction.percent}%</span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={cancelling || !extraction.cancellable}
-            onClick={onCancel}
-          >
-            {cancelling ? "正在取消…" : "取消解压"}
-          </Button>
-        </div>
-      )}
+      {extraction}
     </section>
   );
 }
