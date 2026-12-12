@@ -9,9 +9,8 @@ import {
   Repeat2,
   Trash2,
   AlarmClock,
-  ListTodo,
 } from "lucide-react";
-import { Button, Dialog, cn } from "@workbench/ui";
+import { Badge, Button, Dialog, EmptyState, ListRow, cn } from "@workbench/ui";
 import { generalApi, isFinanceReminder, type ReminderItem, type ReminderTarget } from "../api";
 import {
   priorities,
@@ -24,6 +23,7 @@ import {
   type ReminderGroup,
 } from "../reminder-model";
 import { ReminderFields } from "./ReminderFields";
+import { WorkspacePageActions } from "./WorkspacePageActions";
 import { workspace } from "../workspace-store";
 
 const message = (error: unknown) =>
@@ -201,10 +201,12 @@ export function RemindersPage({
   focus,
   createRequested = false,
   visible = true,
+  headerActionsTarget,
 }: {
   focus?: ReminderTarget | null;
   createRequested?: boolean;
   visible?: boolean;
+  headerActionsTarget?: HTMLElement | null;
 }) {
   const [items, setItems] = useState<ReminderItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -299,55 +301,40 @@ export function RemindersPage({
   }
   return (
     <section className="reminders-page">
-      <aside className="reminder-groups">
-        <div className="eyebrow">把小事交给提醒</div>
-        <h2>提醒事项</h2>
-        <nav aria-label="提醒分组">
+      <WorkspacePageActions target={headerActionsTarget}>
+        <select
+          className="workspace-filter"
+          aria-label="提醒分组"
+          value={group}
+          onChange={(event) => {
+            const choice = reminderGroups.find(({ value }) => value === event.target.value);
+            if (choice) setGroup(choice.value);
+          }}
+        >
           {reminderGroups.map((choice) => (
-            <button
-              type="button"
-              key={choice.value}
-              aria-pressed={group === choice.value}
-              className={cn(group === choice.value && "selected")}
-              onClick={() => setGroup(choice.value)}
-            >
-              {choice.value === "today" ? (
-                <Bell size={16} />
-              ) : choice.value === "completed" ? (
-                <Check size={16} />
-              ) : choice.value === "planned" ? (
-                <CalendarDays size={16} />
-              ) : (
-                <ListTodo size={16} />
-              )}
-              <span>{choice.label}</span>
-              <b>{filterReminders(items, choice.value, now).length}</b>
-            </button>
+            <option key={choice.value} value={choice.value}>
+              {choice.label} · {filterReminders(items, choice.value, now).length}
+            </option>
           ))}
-        </nav>
-      </aside>
+        </select>
+        <Button
+          size="sm"
+          onClick={() => {
+            setNewOpen(true);
+            setError(null);
+          }}
+        >
+          <Plus aria-hidden="true" />
+          新建提醒
+        </Button>
+      </WorkspacePageActions>
       <div className="reminders-main">
-        <header className="reminders-heading">
-          <div>
-            <h2>{reminderGroups.find((choice) => choice.value === group)?.label}</h2>
-            <p>
-              {group === "today"
-                ? "今天到期和已逾期的未完成提醒。"
-                : group === "completed"
-                  ? "已经完成的事，也值得记下来。"
-                  : "每一件小事，都有自己的时间。"}
-            </p>
-          </div>
-          <Button
-            onClick={() => {
-              setNewOpen(true);
-              setError(null);
-            }}
-          >
-            <Plus />
-            新建提醒
-          </Button>
-        </header>
+        <div className="workspace-list-heading">
+          <h2 id="reminders-list-title">
+            {reminderGroups.find((choice) => choice.value === group)?.label}
+          </h2>
+          <span>{rows.length} 条</span>
+        </div>
         {error && (
           <div className="calendar-error" role="alert">
             <span>{error}</span>
@@ -367,11 +354,17 @@ export function RemindersPage({
         {!loading && focus && !active && !dismissedFocus && (
           <p className="reminder-focus-note">这条通知对应的提醒已改变或删除，请查看当前列表。</p>
         )}
-        <div className="reminder-list" aria-busy={loading}>
+        <div
+          className="reminder-list"
+          role="list"
+          aria-labelledby="reminders-list-title"
+          aria-busy={loading}
+        >
           {rows.map((item) => {
             const due = item.snooze_until ?? item.due_at;
             return (
-              <article
+              <div
+                role="listitem"
                 className={cn("reminder-card", item.completed_at !== null && "completed")}
                 key={item.key}
               >
@@ -383,72 +376,80 @@ export function RemindersPage({
                   aria-pressed={item.completed_at !== null}
                   onClick={() => void complete(item)}
                 >
-                  {item.completed_at !== null ? <Check size={18} /> : <Circle size={20} />}
+                  {item.completed_at !== null ? (
+                    <Check size={18} aria-hidden="true" />
+                  ) : (
+                    <Circle size={18} aria-hidden="true" />
+                  )}
                 </button>
-                <button
-                  type="button"
+                <ListRow
                   className="reminder-content"
+                  selected={active?.key === item.key}
                   onClick={() => {
                     setSelected(item.key);
                     setNewOpen(false);
                   }}
-                >
-                  <span className="reminder-title">
-                    {item.reminder.source === "event" && (
-                      <CalendarDays size={15} aria-label="由日程生成" />
-                    )}
-                    {item.title}
-                    {isFinanceReminder(item.reminder) && (
-                      <span className="shrink-0 rounded-full bg-accent px-2 py-0.5 text-xs text-primary">
-                        金融
+                  title={
+                    <span className="reminder-title">
+                      {item.reminder.source === "event" && (
+                        <CalendarDays size={15} aria-label="由日程生成" />
+                      )}
+                      <span>{item.title}</span>
+                      {isFinanceReminder(item.reminder) && <Badge variant="muted">金融</Badge>}
+                      {item.reminder.rrule && <Repeat2 size={13} aria-label="重复提醒" />}
+                    </span>
+                  }
+                  description={
+                    <>
+                      {item.notes && (
+                        <span className="reminder-note">{item.notes.split(/\r?\n/, 1)[0]}</span>
+                      )}
+                      <span
+                        className={cn(
+                          "reminder-due",
+                          item.completed_at === null && due !== null && due < now && "overdue",
+                        )}
+                      >
+                        {item.completed_at !== null
+                          ? `完成于 ${new Date(item.completed_at).toLocaleString("zh-CN")}`
+                          : reminderTime(item)}
+                        {item.notified_at !== null && item.completed_at === null && (
+                          <Badge variant="muted">已通知</Badge>
+                        )}
+                        {!item.isCurrent && item.completed_at === null && (
+                          <Badge variant="muted">较早的实例</Badge>
+                        )}
                       </span>
-                    )}
-                    {item.reminder.rrule && <Repeat2 size={13} aria-label="重复提醒" />}
-                  </span>
-                  {item.notes && (
-                    <span className="reminder-note">{item.notes.split(/\r?\n/, 1)[0]}</span>
-                  )}
-                  <span
-                    className={cn(
-                      "reminder-due",
-                      item.completed_at === null && due !== null && due < now && "overdue",
-                    )}
-                  >
-                    {item.completed_at !== null
-                      ? `完成于 ${new Date(item.completed_at).toLocaleString("zh-CN")}`
-                      : reminderTime(item)}
-                    {item.notified_at !== null && item.completed_at === null && (
-                      <small>已通知</small>
-                    )}
-                    {!item.isCurrent && item.completed_at === null && <small>较早的实例</small>}
-                  </span>
-                </button>
-                {item.priority > 0 && (
-                  <span
-                    className={`reminder-priority priority-${item.priority}`}
-                    title={`${priorities[item.priority]}优先级`}
-                  >
-                    <Flag size={14} />
-                    {priorities[item.priority]}
-                  </span>
-                )}
-              </article>
+                    </>
+                  }
+                  trailing={
+                    item.priority > 0 ? (
+                      <span
+                        className={`reminder-priority priority-${item.priority}`}
+                        title={`${priorities[item.priority]}优先级`}
+                      >
+                        <Flag size={14} aria-hidden="true" />
+                        {priorities[item.priority]}
+                      </span>
+                    ) : undefined
+                  }
+                />
+              </div>
             );
           })}
-          {rows.length === 0 && (
-            <div className="reminder-empty">
-              <div className="empty-icon">
-                <Bell size={28} strokeWidth={1.3} />
-              </div>
-              <h3>{loading ? "正在读取提醒…" : "这里暂时没有提醒"}</h3>
-              <p>
-                {group === "today"
-                  ? "今天到期的提醒会显示在这里。"
-                  : "新建一条提醒，把想做的事记下来。"}
-              </p>
-            </div>
-          )}
         </div>
+        {rows.length === 0 &&
+          (loading ? (
+            <p className="reminder-focus-note" role="status">
+              正在读取提醒…
+            </p>
+          ) : (
+            <EmptyState
+              className="reminder-empty"
+              icon={<Bell size={24} />}
+              message={group === "today" ? "今天没有待完成的提醒" : "这里暂时没有提醒"}
+            />
+          ))}
       </div>
       {(newOpen || active) && (
         <ReminderEditor

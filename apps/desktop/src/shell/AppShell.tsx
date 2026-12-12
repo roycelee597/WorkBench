@@ -27,6 +27,7 @@ import {
   onAutostartOffer,
   generalAiActions,
   openAiTarget,
+  type SettingsSections,
 } from "@workbench/general";
 import { aiRegistry } from "../core/ai/registry";
 import { Button, Dialog, PageHeader, Spinner } from "@workbench/ui";
@@ -104,6 +105,8 @@ export function AppShell() {
   const state = workspace.useWorkspace();
   const sidebar = useSidebarPreference(reportSidebarError);
   const [activeWorkbench, setActiveWorkbench] = useState<WorkbenchSelection>("general");
+  const [settingsRequest, setSettingsRequest] = useState<SettingsSections["request"]>();
+  const [aiSettingsSummary, setAiSettingsSummary] = useState<string>();
   const [generalHidden, setGeneralHidden] = useState(false);
   const [moduleBadges, setModuleBadges] = useState<Record<string, number>>({});
   const catalog = useModules();
@@ -274,10 +277,19 @@ export function AppShell() {
       offAiOpening();
     };
   }, []);
-  async function openGeneral(page: "today" | "settings" | "trash") {
+  async function openGeneral(
+    page: "today" | "settings" | "trash",
+    section: "home" | "shortcut" | "ai" = "home",
+  ) {
     await waitForWorkspace();
     await workspace.useWorkspace.getState().navigate(page);
     ensureWorkspaceNavigation();
+    if (page === "settings") {
+      setSettingsRequest((current) => ({
+        page: section,
+        revision: (current?.revision ?? 0) + 1,
+      }));
+    }
     setActiveWorkbench("general");
   }
   function reportNavigation(error: unknown) {
@@ -289,13 +301,7 @@ export function AppShell() {
     void openGeneral(page).catch(reportNavigation);
   }
   function openAiSettings() {
-    void openGeneral("settings")
-      .then(() => {
-        requestAnimationFrame(() => {
-          document.getElementById("settings-ai")?.scrollIntoView({ block: "start" });
-        });
-      })
-      .catch(reportNavigation);
+    void openGeneral("settings", "ai").catch(reportNavigation);
   }
   async function openModule(id: string, settings = false) {
     await workspace.flush();
@@ -379,7 +385,11 @@ export function AppShell() {
         {state.shortcutError && (
           <div className="desktop-error" role="alert">
             {state.shortcutError}
-            <Button size="sm" variant="outline" onClick={() => navigateGeneral("settings")}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void openGeneral("settings", "shortcut").catch(reportNavigation)}
+            >
               快捷键设置
             </Button>
           </div>
@@ -401,20 +411,28 @@ export function AppShell() {
           <GeneralWorkbench
             active={activeWorkbench === "general"}
             settingsSections={{
-              ai: <AiSettings />,
-              modules: isTauri() ? (
-                <ModuleManager
-                  catalog={catalog}
-                  generalHidden={generalHidden}
-                  onFinanceSettings={() =>
-                    void openModule(FINANCE_WORKBENCH, true).catch(reportNavigation)
-                  }
-                  onGeneralVisibility={async (hidden) => {
-                    await moduleApi.setGeneralHidden(hidden);
-                    setGeneralHidden(hidden);
-                  }}
-                />
-              ) : null,
+              ai: <AiSettings embedded onSummaryChange={setAiSettingsSummary} />,
+              aiSummary: aiSettingsSummary,
+              request: settingsRequest,
+              ...(isTauri() && {
+                modules: {
+                  installedCount: catalog.modules.length,
+                  render: (navigation) => (
+                    <ModuleManager
+                      catalog={catalog}
+                      generalHidden={generalHidden}
+                      navigation={navigation}
+                      onFinanceSettings={() =>
+                        void openModule(FINANCE_WORKBENCH, true).catch(reportNavigation)
+                      }
+                      onGeneralVisibility={async (hidden) => {
+                        await moduleApi.setGeneralHidden(hidden);
+                        setGeneralHidden(hidden);
+                      }}
+                    />
+                  ),
+                },
+              }),
             }}
           />
         </div>

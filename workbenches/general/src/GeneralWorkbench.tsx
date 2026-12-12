@@ -1,6 +1,13 @@
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { Sun, FileText, CalendarDays, Bell, CircleAlert } from "lucide-react";
-import { Button, PageHeader, cn } from "@workbench/ui";
+import {
+  Button,
+  PageHeader,
+  SegmentedControl,
+  SegmentedList,
+  SegmentedPanel,
+  SegmentedTrigger,
+} from "@workbench/ui";
 import { workspace } from "./workspace-store";
 import { TodayPage } from "./components/TodayPage";
 import { MemosPage } from "./components/MemosPage";
@@ -27,6 +34,12 @@ export function GeneralWorkbench({
 }: { settingsSections?: SettingsSections; active?: boolean } = {}) {
   const state = workspace.useWorkspace();
   const initialize = state.initialize;
+  const [dateTarget, setDateTarget] = useState<HTMLSpanElement | null>(null);
+  const [summaryTarget, setSummaryTarget] = useState<HTMLSpanElement | null>(null);
+  const [headerActionsTarget, setHeaderActionsTarget] = useState<HTMLDivElement | null>(null);
+  const [calendarCreateRequested, setCalendarCreateRequested] = useState(false);
+  const handleCalendarCreate = useCallback(() => setCalendarCreateRequested(false), []);
+  if (state.page !== "calendar" && calendarCreateRequested) setCalendarCreateRequested(false);
   useEffect(() => {
     void initialize();
   }, [initialize]);
@@ -58,123 +71,142 @@ export function GeneralWorkbench({
         )}
       </div>
     );
-  const utility = state.page === "settings" || state.page === "trash";
-  const title =
-    state.page === "settings"
-      ? "设置"
-      : state.page === "trash"
-        ? "回收站"
-        : (tabs.find(({ page }) => page === state.page)?.label ?? "综合工作台");
+  const isToday = state.page === "today";
+  const title = tabs.find(({ page }) => page === state.page)?.label;
+  const error = state.error && (
+    <div className="error-banner" role="alert">
+      <CircleAlert size={16} aria-hidden />
+      <span>{state.error}</span>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() =>
+          void workspace
+            .flush()
+            .then(() => workspace.useWorkspace.setState({ error: null }))
+            .catch(() => undefined)
+        }
+      >
+        重试保存
+      </Button>
+    </div>
+  );
   return (
     <div className="general-workbench">
-      <PageHeader title={title} breadcrumb={utility ? undefined : "综合工作台"} />
-      {state.error && (
-        <div className="error-banner" role="alert">
-          <CircleAlert size={16} />
-          <span>{state.error}</span>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() =>
-              void workspace
-                .flush()
-                .then(() => workspace.useWorkspace.setState({ error: null }))
-                .catch(() => undefined)
-            }
-          >
-            重试保存
-          </Button>
-        </div>
-      )}
-      {!utility && (
-        <div className="workbench-tabs" role="tablist" aria-label="综合工作台页签">
-          {tabs.map(({ page, label, Icon }, index) => (
-            <button
-              key={page}
-              type="button"
-              role="tab"
-              id={`tab-${page}`}
-              aria-selected={state.page === page}
-              aria-controls="general-panel"
-              tabIndex={state.page === page ? 0 : -1}
-              disabled={state.busy}
-              className={cn(state.page === page && "selected")}
-              onClick={() => void state.navigate(page)}
-              onKeyDown={(event) => {
-                if (["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) {
-                  event.preventDefault();
-                  const next =
-                    event.key === "Home"
-                      ? 0
-                      : event.key === "End"
-                        ? 3
-                        : (index + (event.key === "ArrowRight" ? 1 : 3)) % 4;
-                  document.getElementById(`tab-${tabs[next]!.page}`)?.focus();
-                  void state.navigate(tabs[next]!.page);
-                }
-              }}
-            >
-              <Icon size={16} />
-              {label}
-              {page === "memos" && state.memos.length > 0 && <span>{state.memos.length}</span>}
-            </button>
-          ))}
-        </div>
-      )}
-      <div
-        className="workspace-panel"
-        id="general-panel"
-        role={utility ? undefined : "tabpanel"}
-        aria-labelledby={utility ? undefined : `tab-${state.page}`}
-      >
-        {state.page === "today" && state.missedCount > 0 && (
-          <div className="missed-reminders-banner">
-            <Bell size={18} />
-            <span>你有 {state.missedCount} 条错过的提醒。</span>
-            <Button size="sm" variant="outline" onClick={() => void state.navigate("reminders")}>
-              查看提醒
-            </Button>
+      {state.page === "settings" || state.page === "trash" ? (
+        <>
+          {state.page === "trash" && <PageHeader title="回收站" />}
+          {error}
+          <div className="workspace-panel">
+            {state.page === "settings" ? (
+              <SettingsPage sections={settingsSections} />
+            ) : (
+              <TrashPage />
+            )}
           </div>
-        )}
-        {state.page === "memos" ? (
-          <MemosPage />
-        ) : state.page === "settings" ? (
-          <SettingsPage sections={settingsSections} />
-        ) : state.page === "trash" ? (
-          <TrashPage />
-        ) : state.page === "calendar" ? (
-          <Suspense
-            fallback={
-              <p className="p-6" role="status">
-                正在打开日历…
-              </p>
+        </>
+      ) : (
+        <SegmentedControl
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+          value={state.page}
+          onValueChange={(value) => {
+            const tab = tabs.find(({ page }) => page === value);
+            if (tab) void state.navigate(tab.page);
+          }}
+        >
+          <PageHeader
+            className="general-page-header"
+            title={isToday ? <span ref={setDateTarget} className="tabular-nums" /> : title}
+            subtitle={
+              isToday ? <span ref={setSummaryTarget} className="tabular-nums" /> : undefined
             }
-          >
-            <CalendarPage
-              key={state.calendarNavigationVersion}
-              focus={state.calendarTarget}
-              visible={active}
-            />
-          </Suspense>
-        ) : state.page === "reminders" ? (
-          <Suspense
-            fallback={
-              <p className="p-6" role="status">
-                正在打开提醒…
-              </p>
+            actions={
+              <>
+                <SegmentedList aria-label="综合工作台页签">
+                  {tabs.map(({ page, label, Icon }) => (
+                    <SegmentedTrigger
+                      key={page}
+                      value={page}
+                      disabled={state.busy}
+                      className="gap-1.5"
+                    >
+                      <Icon size={15} aria-hidden />
+                      {label}
+                    </SegmentedTrigger>
+                  ))}
+                </SegmentedList>
+                {!isToday && <div ref={setHeaderActionsTarget} className="min-w-0" />}
+              </>
             }
-          >
-            <RemindersPage
-              key={state.reminderNavigationVersion}
-              focus={state.reminderTarget}
-              createRequested={state.reminderCreate}
-              visible={active}
-            />
-          </Suspense>
-        ) : (
-          <TodayPage />
-        )}
-      </div>
+          />
+          {error}
+          {tabs.map(({ page }) =>
+            page === state.page ? null : <SegmentedPanel key={page} value={page} />,
+          )}
+          <SegmentedPanel value={state.page} className="workspace-panel rounded-none">
+            {isToday && state.missedCount > 0 && (
+              <div className="missed-reminders-banner">
+                <Bell size={18} aria-hidden />
+                <span>你有 {state.missedCount} 条错过的提醒。</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void state.navigate("reminders")}
+                >
+                  查看提醒
+                </Button>
+              </div>
+            )}
+            {state.page === "memos" ? (
+              <MemosPage headerActionsTarget={headerActionsTarget} />
+            ) : state.page === "calendar" ? (
+              <Suspense
+                fallback={
+                  <p className="p-6" role="status">
+                    正在打开日历…
+                  </p>
+                }
+              >
+                <CalendarPage
+                  key={state.calendarNavigationVersion}
+                  focus={state.calendarTarget}
+                  visible={active}
+                  headerActionsTarget={headerActionsTarget}
+                  createRequested={calendarCreateRequested}
+                  onCreateHandled={handleCalendarCreate}
+                />
+              </Suspense>
+            ) : state.page === "reminders" ? (
+              <Suspense
+                fallback={
+                  <p className="p-6" role="status">
+                    正在打开提醒…
+                  </p>
+                }
+              >
+                <RemindersPage
+                  key={state.reminderNavigationVersion}
+                  focus={state.reminderTarget}
+                  createRequested={state.reminderCreate}
+                  visible={active}
+                  headerActionsTarget={headerActionsTarget}
+                />
+              </Suspense>
+            ) : (
+              <TodayPage
+                dateTarget={dateTarget}
+                summaryTarget={summaryTarget}
+                onNewEvent={() => {
+                  void state.navigate("calendar").then(() => {
+                    if (workspace.useWorkspace.getState().page === "calendar")
+                      setCalendarCreateRequested(true);
+                  });
+                }}
+              />
+            )}
+          </SegmentedPanel>
+        </SegmentedControl>
+      )}
       {state.createDraft && (
         <CreateDraftDialog
           initial={state.createDraft}

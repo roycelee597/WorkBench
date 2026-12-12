@@ -7,7 +7,7 @@ import zhCnLocale from "@fullcalendar/core/locales/zh-cn";
 import type { DatesSetArg, EventInput, EventDropArg } from "@fullcalendar/core";
 import type { EventResizeDoneArg } from "@fullcalendar/interaction";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus, Repeat2 } from "lucide-react";
-import { Button, Dialog, cn } from "@workbench/ui";
+import { Button, Dialog, EmptyState, cn } from "@workbench/ui";
 import {
   generalApi,
   type CalendarEvent,
@@ -28,6 +28,7 @@ import {
   type EventDraft,
 } from "../calendar-model";
 import { EventForm } from "./EventForm";
+import { WorkspacePageActions } from "./WorkspacePageActions";
 
 type View = "dayGridMonth" | "timeGridWeek" | "timeGridDay";
 interface Editor {
@@ -72,9 +73,15 @@ const errorMessage = (error: unknown) =>
 export function CalendarPage({
   focus,
   visible = true,
+  headerActionsTarget,
+  createRequested = false,
+  onCreateHandled,
 }: {
   focus?: EventOccurrence | null;
   visible?: boolean;
+  headerActionsTarget?: HTMLElement | null;
+  createRequested?: boolean;
+  onCreateHandled?: () => void;
 }) {
   const [focusDismissed, setFocusDismissed] = useState(false);
   const calendar = useRef<FullCalendar>(null);
@@ -185,13 +192,30 @@ export function CalendarPage({
     setError(null);
     if (error && range) void reload(range).catch((error: unknown) => setError(errorMessage(error)));
   }
-  function openNew(start: number, end: number, allDay = false) {
-    if (busy || loading) return;
-    const draft = newEventDraft(start, end, allDay, data.defaultReminder);
-    setError(null);
-    setFocusDismissed(true);
-    setEditor({ draft, initial: draft });
-  }
+  const openNew = useCallback(
+    (start: number, end: number, allDay = false) => {
+      if (busy || loading) return;
+      const draft = newEventDraft(start, end, allDay, data.defaultReminder);
+      setError(null);
+      setFocusDismissed(true);
+      setEditor({ draft, initial: draft });
+    },
+    [busy, loading, data.defaultReminder],
+  );
+  const openCurrentTime = useCallback(() => {
+    const start = new Date();
+    start.setMinutes(0, 0, 0);
+    openNew(start.getTime(), start.getTime() + 3_600_000);
+  }, [openNew]);
+  useEffect(() => {
+    if (!visible || !createRequested || busy || loading) return;
+    // 等可见日历加载出默认提醒后，再打开与页头按钮相同的新建表单。
+    const next = window.setTimeout(() => {
+      openCurrentTime();
+      onCreateHandled?.();
+    }, 0);
+    return () => window.clearTimeout(next);
+  }, [visible, createRequested, busy, loading, openCurrentTime, onCreateHandled]);
   function openOccurrence(occurrence: EventOccurrence) {
     const series = data.events.find((event) => event.id === occurrence.series_id);
     if (!series) return;
@@ -294,72 +318,66 @@ export function CalendarPage({
   const modal = Boolean(editor || pending);
   return (
     <section className="calendar-page">
-      <div className="calendar-toolbar">
-        <div className="calendar-heading">
-          <span className="eyebrow">给重要的事留出时间</span>
-          <h2>{title || "日程安排"}</h2>
-        </div>
-        <div className="calendar-actions">
-          <div className="calendar-navigation">
-            <Button
-              size="icon"
-              variant="outline"
-              aria-label="上一个时间段"
-              disabled={busy}
-              onClick={() => calendar.current?.getApi().prev()}
-            >
-              <ChevronLeft />
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => calendar.current?.getApi().today()}
-            >
-              今天
-            </Button>
-            <Button
-              size="icon"
-              variant="outline"
-              aria-label="下一个时间段"
-              disabled={busy}
-              onClick={() => calendar.current?.getApi().next()}
-            >
-              <ChevronRight />
-            </Button>
-          </div>
-          <div className="calendar-views" role="group" aria-label="日历视图">
-            {(
-              [
-                { value: "dayGridMonth", label: "月" },
-                { value: "timeGridWeek", label: "周" },
-                { value: "timeGridDay", label: "日" },
-              ] as const
-            ).map((item) => (
-              <button
-                type="button"
-                key={item.value}
-                aria-pressed={view === item.value}
-                className={cn(view === item.value && "selected")}
-                disabled={busy}
-                onClick={() => calendar.current?.getApi().changeView(item.value)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+      <WorkspacePageActions target={headerActionsTarget}>
+        <div className="calendar-navigation">
           <Button
-            disabled={busy || loading}
-            onClick={() => {
-              const start = new Date();
-              start.setMinutes(0, 0, 0);
-              openNew(start.getTime(), start.getTime() + 3_600_000);
-            }}
+            size="icon"
+            variant="outline"
+            aria-label="上一个时间段"
+            disabled={busy}
+            onClick={() => calendar.current?.getApi().prev()}
           >
-            <Plus />
-            新建日程
+            <ChevronLeft />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => calendar.current?.getApi().today()}
+          >
+            今天
+          </Button>
+          <Button
+            size="icon"
+            variant="outline"
+            aria-label="下一个时间段"
+            disabled={busy}
+            onClick={() => calendar.current?.getApi().next()}
+          >
+            <ChevronRight />
           </Button>
         </div>
+        <div className="calendar-views" role="group" aria-label="日历视图">
+          {(
+            [
+              { value: "dayGridMonth", label: "月" },
+              { value: "timeGridWeek", label: "周" },
+              { value: "timeGridDay", label: "日" },
+            ] as const
+          ).map((item) => (
+            <button
+              type="button"
+              key={item.value}
+              aria-pressed={view === item.value}
+              className={cn(view === item.value && "selected")}
+              disabled={busy}
+              onClick={() => calendar.current?.getApi().changeView(item.value)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <Button size="sm" disabled={busy || loading} onClick={openCurrentTime}>
+          <Plus aria-hidden="true" />
+          新建日程
+        </Button>
+      </WorkspacePageActions>
+      <div className="calendar-meta">
+        <h2>{title || "日历"}</h2>
+        <p className="calendar-hint">
+          点击空白格新建，可拖动日程或其边缘。
+          {loading && <span role="status">正在读取…</span>}
+        </p>
       </div>
       {error && (
         <div className="calendar-error" role="alert">
@@ -379,13 +397,15 @@ export function CalendarPage({
           )}
         </div>
       )}
-      <p className="calendar-hint">
-        <CalendarDays size={14} />
-        点击空白格新建，拖动日程调整时间，拖动边缘调整时长。
-        {loading && <span role="status">正在读取…</span>}
-      </p>
       {focus && !focusDismissed && !loading && !focused && (
         <p className="calendar-hint">所选日程已改变或删除，请查看当前日历。</p>
+      )}
+      {!loading && !error && data.occurrences.length === 0 && (
+        <EmptyState
+          className="calendar-empty"
+          icon={<CalendarDays size={18} />}
+          message="这个时间段还没有日程"
+        />
       )}
       <div className="calendar-surface" aria-label="日程日历" aria-busy={loading || busy}>
         <FullCalendar

@@ -1,64 +1,103 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { ModuleManager } from "../src/runtime/ModuleManager";
+import type { ComponentProps } from "react";
 
-it("模块行展示版本和状态，逐项撤销按钮跟随权限列表展开或折叠", async () => {
+const catalog: ComponentProps<typeof ModuleManager>["catalog"] = {
+  modules: [
+    {
+      manifest: {
+        id: "com.example.test-module",
+        name: "合成模块",
+        icon: "notebook",
+        accent: "pink",
+        entry: "index.html",
+        version: "1.2.3",
+        minHostVersion: "0.1.0",
+        permissions: ["storage", "notifications"],
+      },
+      grants: ["storage"],
+      url: "wbpkg://com.example.test-module/index.html",
+    },
+  ],
+  error: null,
+  pending: [],
+  loading: false,
+  officialErrors: {},
+  refresh: vi.fn(async () => {}),
+};
+
+function Fixture() {
+  const [detailId, setDetailId] = useState<string>();
+  return (
+    <>
+      {detailId && (
+        <button type="button" onClick={() => setDetailId(undefined)}>
+          返回模块管理
+        </button>
+      )}
+      <ModuleManager
+        catalog={catalog}
+        generalHidden={false}
+        navigation={{
+          detailId,
+          onOpenDetail: ({ id }) => setDetailId(id),
+          onCloseDetail: () => setDetailId(undefined),
+        }}
+        onGeneralVisibility={async () => {}}
+      />
+    </>
+  );
+}
+
+it("模块行展示图标、版本和状态，进入详情后按权限状态显示撤销操作", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   try {
-    await act(async () =>
-      root.render(
-        <ModuleManager
-          catalog={{
-            modules: [
-              {
-                manifest: {
-                  id: "com.example.test-module",
-                  name: "合成模块",
-                  icon: "notebook",
-                  accent: "pink",
-                  entry: "index.html",
-                  version: "1.2.3",
-                  minHostVersion: "0.1.0",
-                  permissions: ["storage", "notifications"],
-                },
-                grants: ["storage"],
-                url: "wbpkg://com.example.test-module/index.html",
-              },
-            ],
-            error: null,
-            pending: [],
-            loading: false,
-            officialErrors: {},
-            refresh: vi.fn(async () => {}),
-          }}
-          generalHidden={false}
-          onGeneralVisibility={vi.fn(async () => {})}
-        />,
-      ),
-    );
-    const row = container.querySelector("article")!;
-    const disclosure = row.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-    const permissions = document.getElementById(disclosure.getAttribute("aria-controls")!)!;
+    await act(async () => root.render(<Fixture />));
+    const row = [...container.querySelectorAll<HTMLButtonElement>("button[aria-labelledby]")].find(
+      (button) =>
+        document.getElementById(button.getAttribute("aria-labelledby")!)?.textContent ===
+        "合成模块",
+    )!;
+    const revoke = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="撤销：读取和写入模块自己的存储"]',
+      );
     expect(row.textContent).toContain("合成模块");
     expect(
       row.querySelector('[data-icon="notebook"][data-accent="pink"][aria-hidden="true"]'),
     ).not.toBeNull();
     expect(row.textContent).toContain("1.2.3");
     expect(row.textContent).toContain("已安装");
-    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-    expect(permissions.hidden).toBe(true);
-    await act(async () => disclosure.click());
-    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-    expect(permissions.hidden).toBe(false);
-    expect(permissions.querySelector('button[aria-label^="撤销："]')).not.toBeNull();
-    expect(permissions.textContent).toContain("已撤销");
-    await act(async () => disclosure.click());
-    expect(permissions.hidden).toBe(true);
+    expect(revoke()).toBeNull();
+
+    await act(async () => row.click());
+    const permissions = [...container.querySelectorAll("section[aria-labelledby]")].find(
+      (section) =>
+        document.getElementById(section.getAttribute("aria-labelledby")!)?.textContent === "权限",
+    );
+    expect(permissions?.textContent).toContain("显示软件内通知");
+    expect(permissions?.textContent).toContain("已撤销");
+    expect(revoke()).not.toBeNull();
+    await act(async () => revoke()!.click());
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("读取和写入模块自己的存储");
+    expect(dialog?.textContent).toContain("撤销权限");
+    const cancel = [...dialog!.querySelectorAll("button")].find(
+      (button) => button.textContent === "取消",
+    );
+    await act(async () => cancel!.click());
+    const back = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "返回模块管理",
+    );
+    await act(async () => back!.click());
+    expect(revoke()).toBeNull();
+    expect(container.textContent).toContain("合成模块");
   } finally {
     await act(async () => root.unmount());
     container.remove();

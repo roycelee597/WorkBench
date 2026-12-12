@@ -139,44 +139,41 @@ export function MemoEditor({ memo }: { memo: Memo }) {
   ];
   return (
     <section className="memo-editor" aria-label="编辑备忘录">
-      <div className="editor-topline">
-        <span>
-          备忘录 <span className="muted-slash">/</span> 自由记录
-        </span>
-        <div className="flex items-center gap-1">
-          <Button
-            size="icon"
-            variant="ghost"
-            className={memo.pinned ? "text-primary bg-accent" : ""}
-            aria-label={memo.pinned ? "取消置顶" : "置顶备忘录"}
-            title={memo.pinned ? "取消置顶" : "置顶"}
-            aria-pressed={memo.pinned}
-            disabled={state.busy}
-            onClick={() => state.editMemo(memo.id, { pinned: !memo.pinned })}
-          >
-            <Pin />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label="移至回收站"
-            title="移至回收站"
-            disabled={state.busy}
-            onClick={() => void state.deleteMemo(memo.id)}
-          >
-            <Trash2 />
-          </Button>
-        </div>
-      </div>
       <div className="editor-heading">
-        <input
-          className="memo-title"
-          aria-label="备忘录标题"
-          placeholder="无标题"
-          value={memo.title}
-          disabled={state.busy}
-          onChange={(event) => state.editMemo(memo.id, { title: event.target.value })}
-        />
+        <div className="editor-title-row">
+          <input
+            className="memo-title"
+            aria-label="备忘录标题"
+            placeholder="无标题"
+            value={memo.title}
+            disabled={state.busy}
+            onChange={(event) => state.editMemo(memo.id, { title: event.target.value })}
+          />
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              size="icon"
+              variant="ghost"
+              className={memo.pinned ? "text-primary bg-accent" : ""}
+              aria-label={memo.pinned ? "取消置顶" : "置顶备忘录"}
+              title={memo.pinned ? "取消置顶" : "置顶"}
+              aria-pressed={memo.pinned}
+              disabled={state.busy}
+              onClick={() => state.editMemo(memo.id, { pinned: !memo.pinned })}
+            >
+              <Pin />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="移至回收站"
+              title="移至回收站"
+              disabled={state.busy}
+              onClick={() => void state.deleteMemo(memo.id)}
+            >
+              <Trash2 />
+            </Button>
+          </div>
+        </div>
         <TagInput
           tags={memo.tags}
           suggestions={knownTags(state.memos)}
@@ -184,7 +181,7 @@ export function MemoEditor({ memo }: { memo: Memo }) {
           onChange={(tags) => state.editMemo(memo.id, { tags })}
         />
       </div>
-      <div className="editor-toolbar" role="toolbar" aria-label="文本格式">
+      <div className="editor-toolbar" role="group" aria-label="文本格式">
         <select
           aria-label="标题级别"
           value={active?.level ?? "0"}

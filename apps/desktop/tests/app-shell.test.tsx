@@ -105,13 +105,13 @@ vi.mock("@workbench/general", async () => {
       settingsSections,
       active,
     }: {
-      settingsSections: { ai?: React.ReactNode; modules?: React.ReactNode };
+      settingsSections: { ai?: React.ReactNode; request?: { page: string } };
       active: boolean;
     }) => (
       <section data-testid="general" data-active={active}>
         综合内容
-        <div id="settings-ai">{settingsSections.ai}</div>
-        {settingsSections.modules}
+        {settingsSections.request?.page === "ai" && settingsSections.ai}
+        {settingsSections.request?.page === "shortcut" && <h1>全局快捷键</h1>}
       </section>
     ),
     generalApi: {
@@ -198,7 +198,7 @@ beforeEach(async () => {
     callback(0);
     return 1;
   });
-  HTMLElement.prototype.scrollIntoView = vi.fn();
+
   mock.aiStatus = { configured: "Ctrl+Alt+Space", active: "Ctrl+Alt+Space", error: null };
   workspace.useWorkspace.setState({
     ready: true,
@@ -441,11 +441,11 @@ describe("核心工作台与已安装模块的 Shell", () => {
     expect(container.textContent).toContain("草稿尚未保存");
     error.mockRestore();
   });
-  it("AI 设置和手动新建均回到综合，设置会定位 AI 分区", async () => {
+  it("AI 设置和手动新建均回到综合，打开对应设置子页", async () => {
     await click("AI 助手");
     await click("AI 设置入口");
     expect(selected()).toBe("设置");
-    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+    expect(container.querySelector("#ai-settings-heading")?.textContent).toBe("AI 设置");
     await click("AI 助手");
     await click("手动新建");
     expect(mock.newReminder).toHaveBeenCalledOnce();
@@ -465,7 +465,7 @@ describe("核心工作台与已安装模块的 Shell", () => {
     expect(mock.newReminder).toHaveBeenCalledOnce();
     expect(selected()).toBe("综合工作台");
   });
-  it("两个快捷键错误条各自显示，AI 错误入口定位自己的设置", async () => {
+  it("两个快捷键错误条各自显示并打开各自设置子页", async () => {
     await act(async () => {
       workspace.useWorkspace.setState({ shortcutError: "快速新建被占用" });
       mock.aiStatus = { ...mock.aiStatus, error: "与快速新建快捷键冲突" };
@@ -473,7 +473,10 @@ describe("核心工作台与已安装模块的 Shell", () => {
     });
     expect(button("快捷键设置")).toBeDefined();
     expect(button("AI 快捷键设置")).toBeDefined();
+    await click("快捷键设置");
+    expect(container.querySelector("h1")?.textContent).toBe("全局快捷键");
     await click("AI 快捷键设置");
+    expect(container.querySelector("#ai-settings-heading")?.textContent).toBe("AI 设置");
     expect(selected()).toBe("设置");
   });
 });
