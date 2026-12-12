@@ -211,6 +211,7 @@ export function AiLimitsSettings({ api }: { api: AiApi }) {
                   max={4_294_967_295}
                   step={1}
                   value={daily}
+                  data-settings-dirty={daily !== String(limits.daily)}
                   disabled={busy}
                   onChange={(event) => setDaily(event.target.value)}
                 />
@@ -224,6 +225,7 @@ export function AiLimitsSettings({ api }: { api: AiApi }) {
                   max={4_294_967_295}
                   step={1}
                   value={minute}
+                  data-settings-dirty={minute !== String(limits.per_minute)}
                   disabled={busy}
                   onChange={(event) => setMinute(event.target.value)}
                 />

@@ -86,9 +86,11 @@ function api() {
     call,
   );
 }
-async function render() {
+async function render(onSummaryChange?: (summary: string) => void) {
   const value = api();
-  await act(async () => root.render(<AiSettings api={value} />));
+  await act(async () =>
+    root.render(<AiSettings api={value} {...(onSummaryChange ? { onSummaryChange } : {})} />),
+  );
   return value;
 }
 function button(text: string) {
@@ -165,10 +167,13 @@ describe("AI 设置及唯一数据入口", () => {
     expect(container.textContent).toContain("尚未设置");
   });
   it("密钥保存后只显示尾号，输入清空，不写入任何设置", async () => {
-    await render();
+    const summary = vi.fn();
+    await render(summary);
     const input = await saveKey();
     expect(input.value).toBe("");
     expect(container.textContent).toContain("已设置（尾号 ab12）");
+    expect(summary).toHaveBeenLastCalledWith("已配置（尾号 ab12） · deepseek-flash");
+    expect(summary.mock.calls.flat().join(" ")).not.toContain("sk-fake-workbench-test-ab12");
     expect(container.innerHTML).not.toContain("sk-fake-workbench-test-ab12");
     expect(saved.size).toBe(0);
     expect(call).toHaveBeenCalledWith("ai_key_set", { key: "sk-fake-workbench-test-ab12" });
@@ -179,9 +184,11 @@ describe("AI 设置及唯一数据入口", () => {
     expect(call).toHaveBeenCalledWith("ai_key_clear");
   });
   it("模型经仓库保存并重载，用量来自 Rust，不创建 ai.usage 设置", async () => {
-    await render();
+    const summary = vi.fn();
+    await render(summary);
     await selectProModel();
     expect(saved.get("ai.model")).toBe("deepseek-v4-pro");
+    expect(summary).toHaveBeenLastCalledWith("未配置 · deepseek-v4-pro");
     expect(await api().loadModel()).toBe("deepseek-v4-pro");
     expect(saved.has("ai.usage")).toBe(false);
     expect(container.textContent).toContain("已调用 3 次");

@@ -8,7 +8,7 @@ import {
   ArchiveRestore,
   Clock3,
 } from "lucide-react";
-import { Button, Dialog, cn } from "@workbench/ui";
+import { Button, Dialog, EmptyState, cn } from "@workbench/ui";
 import { memoTitle } from "../api";
 import { markdownSummary } from "../markdown";
 import { workspace } from "../workspace-store";
@@ -171,13 +171,16 @@ export function TrashPage() {
           </article>
         ))}
         {rows.length === 0 && (
-          <div className="trash-empty">
-            <div className="empty-icon">
-              <ArchiveRestore size={30} strokeWidth={1.3} />
-            </div>
-            <h2>这一组是空的</h2>
-            <p>删除的{names[category]}会暂时留在这里。</p>
-          </div>
+          <EmptyState
+            className="trash-empty"
+            icon={<ArchiveRestore size={20} strokeWidth={1.5} />}
+            message={
+              <>
+                <h2>这一组是空的</h2>
+                <p>删除的{names[category]}会暂时留在这里。</p>
+              </>
+            }
+          />
         )}
       </div>
       <Dialog

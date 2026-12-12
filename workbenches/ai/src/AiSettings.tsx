@@ -15,7 +15,11 @@ const AiHistorySettings = lazy(async () => ({
   default: (await import("./AiHistorySettings")).AiHistorySettings,
 }));
 
-export function AiSettings({ api = aiApi }: { api?: AiApi } = {}) {
+export function AiSettings({
+  api = aiApi,
+  embedded = false,
+  onSummaryChange,
+}: { api?: AiApi; embedded?: boolean; onSummaryChange?: (summary: string) => void } = {}) {
   const [status, setStatus] = useState<AiKeyStatus | null>(null);
   const [model, setModel] = useState<AiModel>(DEFAULT_AI_MODEL);
   const [busy, setBusy] = useState(false);
@@ -44,6 +48,16 @@ export function AiSettings({ api = aiApi }: { api?: AiApi } = {}) {
     };
   }, [api]);
 
+  useEffect(() => {
+    if (loading) return;
+    const key = status?.configured
+      ? `已配置（尾号 ${status.tail}）`
+      : status
+        ? "未配置"
+        : "状态暂不可用";
+    onSummaryChange?.(`${key} · ${model}`);
+  }, [loading, status, model, onSummaryChange]);
+
   async function act(action: () => Promise<void>, success = "") {
     if (working.current) return;
     working.current = true;
@@ -60,12 +74,9 @@ export function AiSettings({ api = aiApi }: { api?: AiApi } = {}) {
       setBusy(false);
     }
   }
-  return (
-    <Section
-      id="ai-settings"
-      title="AI 助手"
-      description="DeepSeek API key 仅保存在本机 Windows 凭据管理器中，保存后只显示末 4 位。"
-    >
+  const description = "DeepSeek API key 仅保存在本机 Windows 凭据管理器中，保存后只显示末 4 位。";
+  const content = (
+    <>
       <form
         className="space-y-3"
         onSubmit={(event) => {
@@ -199,6 +210,16 @@ export function AiSettings({ api = aiApi }: { api?: AiApi } = {}) {
       <Suspense fallback={null}>
         <AiHistorySettings api={api} />
       </Suspense>
+    </>
+  );
+  return embedded ? (
+    <div className="space-y-4">
+      <p className="text-muted-foreground">{description}</p>
+      {content}
+    </div>
+  ) : (
+    <Section id="ai-settings" title="AI 助手" description={description}>
+      {content}
     </Section>
   );
 }

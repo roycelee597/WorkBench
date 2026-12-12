@@ -1,4 +1,5 @@
 export { GeneralWorkbench } from "./GeneralWorkbench";
+export type { SettingsModuleNavigation, SettingsSections } from "./components/SettingsPage";
 export { workspace } from "./workspace-store";
 export { generalApi } from "./api";
 export { generalAiActions } from "./ai-actions";

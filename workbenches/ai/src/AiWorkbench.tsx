@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, PageHeader } from "@workbench/ui";
+import { Button, EmptyState, PageHeader } from "@workbench/ui";
 import { useAiStore, type AiStore } from "./ai-store";
 import { aiApi } from "./api";
 import { aiError } from "../../../apps/desktop/src/core/ai/llm-client";
@@ -93,11 +93,30 @@ export function AiWorkbench({
         )}
         {!state.messages.length ? (
           <div className="ai-welcome">
-            <span className="ai-welcome-mark" aria-hidden="true">
-              ✦
-            </span>
-            <h2>从一句话开始</h2>
-            <p>查询安排，或提出修改；所有写入都要核对卡片并确认。</p>
+            <EmptyState
+              className="gap-2 p-0"
+              icon={
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                >
+                  <path
+                    d="M12 2.5 14.6 9.4 21.5 12l-6.9 2.6L12 21.5l-2.6-6.9L2.5 12l6.9-2.6Z"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              }
+              message={
+                <>
+                  <h2>从一句话开始</h2>
+                  <p>查询安排，或提出修改；所有写入都要核对卡片并确认。</p>
+                </>
+              }
+            />
             <div className="ai-examples">
               {examples.map((example) => (
                 <button

@@ -63,6 +63,7 @@ export function AiShortcutSettings({ api }: { api: AiApi }) {
         <Input
           aria-label="AI 助手快捷键"
           value={value}
+          data-settings-dirty={value !== (status?.configured ?? DEFAULT_AI_SHORTCUT)}
           disabled={busy}
           onChange={(event) => setValue(event.target.value)}
           placeholder={DEFAULT_AI_SHORTCUT}
