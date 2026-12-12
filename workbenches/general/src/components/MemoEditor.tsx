@@ -181,7 +181,7 @@ export function MemoEditor({ memo }: { memo: Memo }) {
           onChange={(tags) => state.editMemo(memo.id, { tags })}
         />
       </div>
-      <div className="editor-toolbar" role="group" aria-label="文本格式">
+      <div className="editor-toolbar" role="toolbar" aria-label="文本格式">
         <select
           aria-label="标题级别"
           value={active?.level ?? "0"}

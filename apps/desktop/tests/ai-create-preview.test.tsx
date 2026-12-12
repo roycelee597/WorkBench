@@ -449,10 +449,25 @@ describe("原日程与提醒表单的复用回归", () => {
     }
   });
 
-  it("日历读取失败时保留错误，刷新成功后才打开今天页请求的新建表单", async () => {
-    vi.spyOn(generalApi, "loadCalendar")
-      .mockRejectedValueOnce(new Error("测试读取失败"))
-      .mockResolvedValue({ events: [], occurrences: [], defaultReminder: 15 });
+  it("日历首次读取失败后仍可用页头按钮新建日程", async () => {
+    vi.spyOn(generalApi, "loadCalendar").mockRejectedValue(new Error("测试读取失败"));
+    vi.spyOn(generalApi, "subscribeChanges").mockResolvedValue(() => undefined);
+    const save = vi.spyOn(generalApi, "createEvent");
+    await act(async () => root.render(<CalendarPage />));
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("测试读取失败");
+    const create = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "新建日程",
+    )!;
+    expect(create.disabled).toBe(false);
+    await click(create);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("新建日程");
+    expect(field("提前提醒", document).value).toBe("none");
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("日历首次读取失败后仍可打开今天页请求的新建表单", async () => {
+    const load = vi.spyOn(generalApi, "loadCalendar").mockRejectedValue(new Error("测试读取失败"));
     vi.spyOn(generalApi, "subscribeChanges").mockResolvedValue(() => undefined);
     const onCreateHandled = vi.fn();
     const save = vi.spyOn(generalApi, "createEvent");
@@ -460,19 +475,12 @@ describe("原日程与提醒表单的复用回归", () => {
       root.render(<CalendarPage createRequested onCreateHandled={onCreateHandled} />),
     );
 
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("测试读取失败");
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(onCreateHandled).not.toHaveBeenCalled();
-
-    const refresh = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent?.trim() === "刷新日程",
-    )!;
-    await click(refresh);
     await vi.waitFor(async () => {
       await act(async () => new Promise<void>((resolve) => window.setTimeout(resolve, 0)));
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain("新建日程");
     });
-    expect(field("提前提醒", document).value).toBe("15");
+    expect(field("提前提醒", document).value).toBe("none");
+    expect(load).toHaveBeenCalledTimes(1);
     expect(onCreateHandled).toHaveBeenCalledTimes(1);
     expect(save).not.toHaveBeenCalled();
   });

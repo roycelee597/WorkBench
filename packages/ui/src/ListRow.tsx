@@ -84,11 +84,18 @@ export function ListRow({
 }
 
 export function SettingsRow({ value, trailing, ...props }: ListRowProps & { value?: ReactNode }) {
+  const textValue = typeof value === "string" ? value : undefined;
   const end =
     value != null || trailing != null || props.onClick ? (
       <>
         {value != null && (
-          <span className="min-w-0 max-w-48 text-right text-compact wrap-anywhere text-muted-foreground tabular-nums">
+          <span
+            className={cn(
+              "min-w-0 text-right text-compact text-muted-foreground tabular-nums",
+              textValue === undefined ? "max-w-48 wrap-anywhere" : "max-w-72 truncate",
+            )}
+            title={textValue}
+          >
             {value}
           </span>
         )}

@@ -78,16 +78,19 @@ it("可点击列表行有独立的名称、说明和原生禁用状态", async (
 });
 
 it("设置行在可点击时播报摘要，普通设置行只让内部控件可交互", async () => {
+  const summary = "已配置（尾号 DEMO） · deepseek-flash";
   await render(
     <>
-      <SettingsRow title="快捷键" value="Ctrl+Alt+N" onClick={vi.fn()} />
+      <SettingsRow title="AI 助手" value={summary} onClick={vi.fn()} />
       <SettingsRow title="启动" trailing={<input aria-label="开机自启" type="checkbox" />} />
     </>,
   );
   const row = mount.querySelector("button")!;
-  expect(document.getElementById(row.getAttribute("aria-describedby")!)?.textContent).toBe(
-    "Ctrl+Alt+N",
-  );
+  const details = document.getElementById(row.getAttribute("aria-describedby")!);
+  expect(details?.textContent).toBe(summary);
+  const value = details?.querySelector<HTMLElement>("[title]");
+  expect(value?.title).toBe(summary);
+  expect(value?.classList.contains("truncate")).toBe(true);
   expect(row.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
   expect(
     mount.querySelector('div[data-slot="list-row"] input[aria-label="开机自启"]'),
