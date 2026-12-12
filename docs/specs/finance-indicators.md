@@ -282,7 +282,7 @@ finance-engine --version
 **进度和结果通过标准输出报告**，每行一条 JSON（NDJSON）。stderr 只写调试日志：
 
 ```json
-{"type":"hello","engine_version":"0.1.0","schema_version":1}
+{"type":"hello","engine_version":"0.1.1","schema_version":1}
 {"type":"stage","stage":"calendar"}
 {"type":"progress","stage":"backfill","done":1523,"total":2876,"current":"20210315","eta_seconds":1080}
 {"type":"indicator_updated","indicator":"top5_turnover_share","through":"20261106"}

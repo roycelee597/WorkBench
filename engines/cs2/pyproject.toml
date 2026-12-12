@@ -1,6 +1,6 @@
 [project]
 name = "workbench-cs2-engine"
-version = "0.1.9"
+version = "0.1.10"
 description = "WorkBench CS2 demo 解析与高光预览引擎"
 requires-python = ">=3.12,<3.13"
 dependencies = ["demoparser2==0.42.2"]

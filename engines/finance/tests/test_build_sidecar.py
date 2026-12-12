@@ -70,7 +70,7 @@ def test_build_smoke_only_runs_version_and_reports_measurement(
     def version(command, **kwargs):
         calls.append((command, kwargs))
         assert command == [str(tmp_path / (builder.NAME + ".exe")), "--version"]
-        return b'{"type":"hello","engine_version":"0.1.0","schema_version":1}'
+        return b'{"type":"hello","engine_version":"0.1.1","schema_version":1}'
 
     monkeypatch.setattr(builder.subprocess, "run", package)
     monkeypatch.setattr(builder.subprocess, "check_output", version)
