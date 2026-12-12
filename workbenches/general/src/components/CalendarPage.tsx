@@ -94,6 +94,7 @@ export function CalendarPage({
     defaultReminder: number | null;
   }>({ events: [], occurrences: [], defaultReminder: null });
   const [loading, setLoading] = useState(true);
+  const [calendarReady, setCalendarReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editorOverride, setEditor] = useState<Editor | null>(null);
@@ -120,7 +121,10 @@ export function CalendarPage({
     setLoading(true);
     try {
       const result = await generalApi.loadCalendar(current);
-      if (id === request.current) setData(result);
+      if (id === request.current) {
+        setData(result);
+        setCalendarReady(true);
+      }
     } finally {
       if (id === request.current) setLoading(false);
     }
@@ -132,7 +136,10 @@ export function CalendarPage({
     void generalApi
       .loadCalendar(range)
       .then((result) => {
-        if (current && id === request.current) setData(result);
+        if (current && id === request.current) {
+          setData(result);
+          setCalendarReady(true);
+        }
       })
       .catch((error: unknown) => {
         if (current && id === request.current) setError(errorMessage(error));
@@ -194,13 +201,13 @@ export function CalendarPage({
   }
   const openNew = useCallback(
     (start: number, end: number, allDay = false) => {
-      if (busy || loading) return;
+      if (busy || loading || !calendarReady) return;
       const draft = newEventDraft(start, end, allDay, data.defaultReminder);
       setError(null);
       setFocusDismissed(true);
       setEditor({ draft, initial: draft });
     },
-    [busy, loading, data.defaultReminder],
+    [busy, loading, calendarReady, data.defaultReminder],
   );
   const openCurrentTime = useCallback(() => {
     const start = new Date();
@@ -208,14 +215,14 @@ export function CalendarPage({
     openNew(start.getTime(), start.getTime() + 3_600_000);
   }, [openNew]);
   useEffect(() => {
-    if (!visible || !createRequested || busy || loading) return;
+    if (!visible || !createRequested || busy || loading || !calendarReady) return;
     // 等可见日历加载出默认提醒后，再打开与页头按钮相同的新建表单。
     const next = window.setTimeout(() => {
       openCurrentTime();
       onCreateHandled?.();
     }, 0);
     return () => window.clearTimeout(next);
-  }, [visible, createRequested, busy, loading, openCurrentTime, onCreateHandled]);
+  }, [visible, createRequested, busy, loading, calendarReady, openCurrentTime, onCreateHandled]);
   function openOccurrence(occurrence: EventOccurrence) {
     const series = data.events.find((event) => event.id === occurrence.series_id);
     if (!series) return;
@@ -367,7 +374,7 @@ export function CalendarPage({
             </button>
           ))}
         </div>
-        <Button size="sm" disabled={busy || loading} onClick={openCurrentTime}>
+        <Button size="sm" disabled={busy || loading || !calendarReady} onClick={openCurrentTime}>
           <Plus aria-hidden="true" />
           新建日程
         </Button>
