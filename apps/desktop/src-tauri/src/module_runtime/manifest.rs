@@ -205,15 +205,16 @@ pub fn has_extension(path: &Path, expected: &str) -> bool {
 }
 
 impl Manifest {
-    pub(super) fn discard_legacy_icon_path(&mut self) {
-        // 兼容已存的旧清单。新安装包仍直接按名称格式校验。
-        if self
+    pub(super) fn discard_legacy_icon_path(&mut self) -> bool {
+        // 先识别图标名称，只有旧版支持的包内相对路径才可忽略。
+        let legacy_path = self
             .icon
             .as_deref()
-            .is_some_and(|icon| !appearance_name(icon) && valid_path(icon))
-        {
+            .is_some_and(|icon| !appearance_name(icon) && valid_path(icon));
+        if legacy_path {
             self.icon = None;
         }
+        legacy_path
     }
 
     pub fn validate(&self, host_version: &str) -> Result<(), String> {

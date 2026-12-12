@@ -1392,6 +1392,54 @@ mod tests {
     }
 
     #[test]
+    fn installs_and_reloads_legacy_icon_paths_without_icon_files() {
+        use super::super::archive::stage_package;
+
+        for icon in ["icon.png", "images/x.svg"] {
+            let (dir, mut store) = fixture();
+            let path = dir.path().join("legacy-appearance.wbpkg");
+            let manifest = serde_json::to_vec(&json!({
+                "id": MODULE,
+                "name": "合成测试模块",
+                "version": "1.0.0",
+                "minHostVersion": "0.1.0",
+                "entry": "index.html",
+                "icon": icon,
+                "permissions": ["storage"]
+            }))
+            .unwrap();
+            let mut writer = ZipWriter::new(File::create(&path).unwrap());
+            for (name, data) in [
+                ("manifest.json", manifest.as_slice()),
+                ("index.html", b"<p>fixture</p>"),
+            ] {
+                writer
+                    .start_file(name, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+
+            let package = stage_package(&path, &store.staging_dir(), store.host_version()).unwrap();
+            let preview = store.preview(package).unwrap();
+            assert!(preview.manifest.icon.is_none());
+            let installed = store.install(&preview.ticket).unwrap();
+            assert!(installed.manifest.icon.is_none());
+            let record: Value = read_json(&store.root.join(MODULE).join(RECORD), MAX_RECORD)
+                .unwrap()
+                .unwrap();
+            assert!(record["manifest"].get("icon").is_none());
+            let identifier = store.identifier.clone();
+            drop(store);
+
+            let restored = reopen(&dir, &identifier);
+            let active = restored.active(MODULE).unwrap();
+            assert!(active.manifest.icon.is_none());
+            assert_eq!(active.grants, ["storage"]);
+        }
+    }
+
+    #[test]
     fn old_icon_paths_do_not_interrupt_loading_or_uninstall_recovery() {
         let (_dir, mut store) = fixture();
         install(&mut store, &["storage"]).unwrap();

@@ -61,9 +61,10 @@ const printableName = (length: number) =>
     .max(length)
     .refine((name) => name.trim().length > 0, "名称不能为空");
 const webUrl = z.url({ protocol: /^https?$/ }).max(2048);
+const appearanceNamePattern = /^[a-z0-9-]{1,32}$/u;
 const appearanceName = z
   .string()
-  .regex(/^[a-z0-9-]{1,32}$/u, "只允许 1–32 个小写字母、数字或连字符");
+  .regex(appearanceNamePattern, "只允许 1–32 个小写字母、数字或连字符");
 const resourceName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/u);
 const tableName = z
   .string()
@@ -87,7 +88,7 @@ export const manifestSchema = z
       .refine((values) => unique(values, (value) => value), "权限不能重复声明"),
     description: printableName(1000).optional(),
     author: z.strictObject({ name: printableName(120), url: webUrl.optional() }).optional(),
-    icon: appearanceName.optional(),
+    icon: z.union([appearanceName, modulePathSchema]).optional(),
     accent: appearanceName.optional(),
     license: printableName(80).optional(),
     homepage: webUrl.optional(),
@@ -151,6 +152,16 @@ export const manifestSchema = z
         path: ["permissions"],
         message: "执行路径权限要求 engine 和 dialog.open",
       });
+  })
+  .transform((manifest) => {
+    if (manifest.icon !== undefined && !appearanceNamePattern.test(manifest.icon)) {
+      delete manifest.icon;
+      if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
+        const { console } = globalThis as { console?: { warn(message: string): void } };
+        console?.warn("已忽略旧式模块图标路径，将使用默认图标。");
+      }
+    }
+    return manifest;
   });
 
 export type ModuleManifest = z.infer<typeof manifestSchema>;
