@@ -61,6 +61,12 @@ pub struct Manifest {
         deserialize_with = "non_null",
         skip_serializing_if = "Option::is_none"
     )]
+    pub accent: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     license: Option<String>,
     #[serde(
         default,
@@ -121,6 +127,12 @@ impl UninstallSpec {
 
 fn ascii_name(value: &str, max: usize, allowed: impl Fn(u8) -> bool) -> bool {
     !value.is_empty() && value.len() <= max && value.bytes().all(allowed)
+}
+
+fn appearance_name(value: &str) -> bool {
+    ascii_name(value, 32, |b| {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'
+    })
 }
 
 pub fn valid_id(value: &str) -> bool {
@@ -193,6 +205,18 @@ pub fn has_extension(path: &Path, expected: &str) -> bool {
 }
 
 impl Manifest {
+    pub(super) fn discard_legacy_icon_path(&mut self) -> bool {
+        // 先识别图标名称，只有旧版支持的包内相对路径才可忽略。
+        let legacy_path = self
+            .icon
+            .as_deref()
+            .is_some_and(|icon| !appearance_name(icon) && valid_path(icon));
+        if legacy_path {
+            self.icon = None;
+        }
+        legacy_path
+    }
+
     pub fn validate(&self, host_version: &str) -> Result<(), String> {
         if !valid_id(&self.id) || self.id == CORE_ID {
             return Err("模块 ID 格式无效或属于综合工作台".into());
@@ -228,11 +252,15 @@ impl Manifest {
         {
             return Err("模块名称或描述信息格式无效".into());
         }
-        if !valid_path(&self.entry)
-            || !has_extension(Path::new(&self.entry), "html")
-            || self.icon.as_deref().is_some_and(|item| !valid_path(item))
+        if !valid_path(&self.entry) || !has_extension(Path::new(&self.entry), "html") {
+            return Err("模块入口路径格式无效".into());
+        }
+        if [&self.icon, &self.accent]
+            .into_iter()
+            .flatten()
+            .any(|value| !appearance_name(value))
         {
-            return Err("模块入口或图标路径格式无效".into());
+            return Err("模块图标和主题色只允许 1–32 个小写字母、数字或连字符".into());
         }
         let permissions = self
             .permissions

@@ -83,7 +83,7 @@ async function publishFinanceSample(day) {
       event: "finance://event",
       payload: JSON.stringify(payload),
     });
-  await emit({ type: "hello", engine_version: "0.1.0", schema_version: 1 });
+  await emit({ type: "hello", engine_version: "0.1.1", schema_version: 1 });
   await emit({ type: "indicator_updated", indicator: key, through: String(day) });
   await emit({
     type: "done",

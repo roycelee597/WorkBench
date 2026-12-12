@@ -194,7 +194,11 @@ pub(super) fn stage_official_package(
     stage(path, staging, host_version, Some(expected_id))
 }
 
-fn read_manifest(file: impl Read, host_version: &str) -> Result<Manifest, String> {
+fn read_manifest(
+    file: impl Read,
+    host_version: &str,
+    report_legacy_icon: bool,
+) -> Result<Manifest, String> {
     let mut bytes = Vec::new();
     file.take(MAX_MANIFEST + 1)
         .read_to_end(&mut bytes)
@@ -202,8 +206,13 @@ fn read_manifest(file: impl Read, host_version: &str) -> Result<Manifest, String
     if bytes.len() as u64 > MAX_MANIFEST {
         return Err("模块清单大小超限".into());
     }
-    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| "模块清单 JSON 无效")?;
+    let mut manifest: Manifest =
+        serde_json::from_slice(&bytes).map_err(|_| "模块清单 JSON 无效")?;
+    let legacy_icon = manifest.discard_legacy_icon_path();
     manifest.validate(host_version)?;
+    if cfg!(debug_assertions) && report_legacy_icon && legacy_icon {
+        eprintln!("已忽略旧式模块图标路径，将使用默认图标。");
+    }
     Ok(manifest)
 }
 
@@ -224,6 +233,7 @@ pub(super) fn bundled_version(
             .by_name("manifest.json")
             .map_err(|_| "模块包缺少清单")?,
         host_version,
+        false,
     )?;
     if manifest.id != expected_id {
         return Err("附带的官方模块 ID 不匹配".into());
@@ -253,6 +263,7 @@ fn stage(
     let manifest = read_manifest(
         File::open(manifest_file).map_err(|_| "无法打开模块清单")?,
         host_version,
+        true,
     )?;
     match official_id {
         Some(id) if id != manifest.id => return Err("附带的官方模块 ID 不匹配".into()),
@@ -262,9 +273,6 @@ fn stage(
         _ => {}
     }
     module_file(&files, &manifest.entry)?;
-    if let Some(icon) = &manifest.icon {
-        module_file(&files, icon)?;
-    }
     if let Some(engine) = &manifest.engine {
         verify_engine(&files, engine)?;
     }
@@ -403,5 +411,119 @@ mod tests {
             fs::read(staged.dir.path().join("1.0.0/index.html")).unwrap(),
             b"<p>fixture</p>"
         );
+    }
+
+    fn appearance_manifest() -> serde_json::Value {
+        serde_json::json!({
+            "id": "com.example.appearance",
+            "name": "合成外观模块",
+            "version": "1.0.0",
+            "minHostVersion": "0.1.0",
+            "entry": "index.html",
+            "permissions": []
+        })
+    }
+
+    fn write_appearance_package(source: &Path, manifest: &serde_json::Value) {
+        fs::write(
+            source,
+            zip(&[
+                ("manifest.json", &serde_json::to_vec(manifest).unwrap()),
+                ("index.html", b"<p>fixture</p>"),
+            ]),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn stages_appearance_names_without_icon_files() {
+        use serde_json::{Value, json};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("appearance.wbpkg");
+        let mut manifest = appearance_manifest();
+        let stage = |manifest: &Value| {
+            write_appearance_package(&source, manifest);
+            stage_package(&source, tmp.path(), "0.1.0").map(|staged| staged.manifest)
+        };
+        let omitted = serde_json::to_value(stage(&manifest).unwrap()).unwrap();
+        assert!(omitted.get("icon").is_none() && omitted.get("accent").is_none());
+
+        for (icon, accent) in [
+            ("crosshair", "orange"),
+            ("future-icon", "future-color"),
+            ("a", "x".repeat(32).as_str()),
+        ] {
+            manifest["icon"] = json!(icon);
+            manifest["accent"] = json!(accent);
+            let decoded = stage(&manifest).unwrap();
+            assert_eq!(decoded.icon.as_deref(), Some(icon));
+            assert_eq!(decoded.accent.as_deref(), Some(accent));
+        }
+        for field in ["icon", "accent"] {
+            for invalid in [
+                json!(""),
+                json!("blue\n"),
+                json!("https://example.invalid/icon.svg"),
+                json!("/icon.png"),
+                json!("C:/icon.png"),
+                json!("../icon.png"),
+                json!("images/../icon.png"),
+                json!("images\\icon.png"),
+                json!("images/aux.svg"),
+                json!("x".repeat(101)),
+                json!(format!(
+                    "{}/{}/{}",
+                    "x".repeat(100),
+                    "x".repeat(100),
+                    "x".repeat(39)
+                )),
+                json!("#2563eb"),
+                json!("<svg/>"),
+                json!(1),
+                Value::Null,
+            ] {
+                let mut changed = manifest.clone();
+                changed[field] = invalid;
+                assert!(stage(&changed).is_err(), "字段 {field} 的非法值被接受");
+            }
+        }
+        for invalid_accent in [
+            json!("Blue"),
+            json!("x".repeat(33)),
+            json!("blue_green"),
+            json!("images/icon.svg"),
+        ] {
+            manifest["accent"] = invalid_accent;
+            assert!(stage(&manifest).is_err());
+        }
+    }
+
+    #[test]
+    fn stages_legacy_icon_paths_without_icon_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("appearance.wbpkg");
+        let mut manifest = appearance_manifest();
+        manifest["accent"] = serde_json::json!("teal");
+        for path in [
+            "icon.png".into(),
+            "images/x.svg".into(),
+            "Blue".into(),
+            "blue_green".into(),
+            "x".repeat(33),
+            "x".repeat(100),
+            format!("{}/{}/{}", "x".repeat(100), "x".repeat(100), "x".repeat(38)),
+        ] {
+            manifest["icon"] = serde_json::json!(path);
+            write_appearance_package(&source, &manifest);
+            let staged = stage_package(&source, tmp.path(), "0.1.0").unwrap();
+            let normalized = serde_json::to_value(&staged.manifest).unwrap();
+            assert!(normalized.get("icon").is_none());
+            assert_eq!(staged.manifest.accent.as_deref(), Some("teal"));
+            assert_eq!(
+                bundled_version(&source, "0.1.0", &staged.manifest.id).unwrap(),
+                Version::new(1, 0, 0)
+            );
+        }
     }
 }

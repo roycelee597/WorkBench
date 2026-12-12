@@ -25,6 +25,8 @@ const record: ModuleRecord = {
     id: "com.example.pomodoro",
     name: "番茄钟测试",
     version: "1.0.0",
+    icon: "bell",
+    accent: "teal",
     entry: "index.html",
     minHostVersion: "0.1.0",
     permissions: ["notifications"],
@@ -60,6 +62,11 @@ function frame() {
 
 it("用 iframe 的真实窗口接收 SDK 请求，并按最新授权回复", async () => {
   await act(async () => root.render(<ModuleLoader record={record} onBadge={onBadge} />));
+  const header = container.querySelector('[data-slot="page-header"]')!;
+  expect(header.querySelector("h1")?.textContent).toBe("番茄钟测试");
+  expect(
+    header.querySelector('[data-icon="bell"][data-accent="teal"][aria-hidden="true"]'),
+  ).not.toBeNull();
   const iframe = frame();
   expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
   expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");

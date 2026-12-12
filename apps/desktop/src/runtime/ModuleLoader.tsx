@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Button, Card, Dialog, PageHeader, Skeleton, cn } from "@workbench/ui";
+import { AppIcon, Button, Card, Dialog, PageHeader, Skeleton, cn } from "@workbench/ui";
 import { CS2_MODULE_ID } from "@workbench/manifest";
 import { MODULE_CHANNEL_PARAM } from "@workbench/sdk";
 import { ModuleBridge, ModuleRateLimiter } from "./bridge";
@@ -55,7 +55,7 @@ function ModuleSession({
   const [caption, setCaption] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [approval, setApproval] = useState<Approval | null>(null);
-  const { id, name } = record.manifest;
+  const { id, name, icon, accent } = record.manifest;
   const attachFrame = useCallback((frame: HTMLIFrameElement | null) => {
     element.current = frame;
     if (!frame) return;
@@ -205,7 +205,11 @@ function ModuleSession({
   const failed = loadState === "failed" || loadState === "timed-out";
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={name}>
-      <PageHeader title={name} subtitle={caption && caption !== name ? caption : undefined} />
+      <PageHeader
+        title={name}
+        titleIcon={<AppIcon icon={icon} accent={accent} />}
+        subtitle={caption && caption !== name ? caption : undefined}
+      />
       {notice && (
         <div
           role="status"

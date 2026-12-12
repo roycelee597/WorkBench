@@ -293,7 +293,8 @@ impl ModuleStore {
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
             }
-            if let Some(manifest) = read_json::<Manifest>(&path, MAX_RECORD)? {
+            if let Some(mut manifest) = read_json::<Manifest>(&path, MAX_RECORD)? {
+                manifest.discard_legacy_icon_path();
                 manifest.validate(&store.host_version)?;
                 if path.file_stem().and_then(|stem| stem.to_str()) != Some(&manifest.id) {
                     return Err("模块卸载日志 ID 不匹配".into());
@@ -322,9 +323,10 @@ impl ModuleStore {
 
     fn load_active(&self, directory: &Path, id: &str) -> Result<Option<ActiveModule>, String> {
         ordinary_dir(directory)?;
-        let Some(record) = read_json::<Installed>(&directory.join(RECORD), MAX_RECORD)? else {
+        let Some(mut record) = read_json::<Installed>(&directory.join(RECORD), MAX_RECORD)? else {
             return Ok(None);
         };
+        record.manifest.discard_legacy_icon_path();
         record.manifest.validate(&self.host_version)?;
         if record.manifest.id != id
             || record.official_migration != descriptor(id).map(|official| official.migration)
@@ -776,23 +778,27 @@ mod tests {
         store.install(&preview.ticket)
     }
 
-    fn finance_bundle(folder: &Path, valid_hash: bool) -> PathBuf {
-        let path = folder.join("finance.wbpkg");
+    fn finance_bundle(folder: &Path, version: &str, valid_hash: bool) -> PathBuf {
+        let path = folder.join(format!("finance-{version}.wbpkg"));
         let engine = b"offline synthetic engine";
         let sha256 = if valid_hash {
             format!("{:x}", Sha256::digest(engine))
         } else {
             "0".repeat(64)
         };
-        let manifest = json!({
+        let mut manifest = json!({
             "id": FINANCE_ID,
             "name": "合成金融测试模块",
-            "version": "0.1.0",
+            "version": version,
             "minHostVersion": "0.1.0",
             "entry": "index.html",
             "permissions": ["engine", "finance"],
             "engine": {"path":"finance-engine.exe", "sha256":sha256, "concurrency":1}
         });
+        if version == "0.1.1" {
+            manifest["icon"] = json!("line-chart");
+            manifest["accent"] = json!("green");
+        }
         let manifest = serde_json::to_vec(&manifest).unwrap();
         let mut writer = ZipWriter::new(File::create(&path).unwrap());
         for (name, data) in [
@@ -876,7 +882,7 @@ mod tests {
         ] {
             fs::write(file, fixture).unwrap();
         }
-        let wrong = finance_bundle(dir.path(), false);
+        let wrong = finance_bundle(dir.path(), "0.1.0", false);
         assert!(
             store
                 .ensure_official(&FINANCE, true, || Ok(wrong))
@@ -888,7 +894,7 @@ mod tests {
         drop(store);
 
         let mut store = reopen(&dir, "com.example.upgrade");
-        let correct = finance_bundle(dir.path(), true);
+        let correct = finance_bundle(dir.path(), "0.1.0", true);
         assert!(
             super::super::archive::stage_package(
                 &correct,
@@ -907,7 +913,7 @@ mod tests {
         fs::remove_file(store.root.join(FINANCE_ID)).unwrap();
         let mut store = reopen(&dir, "com.example.upgrade");
         store
-            .ensure_official(&FINANCE, true, || Ok(correct))
+            .ensure_official(&FINANCE, true, || Ok(correct.clone()))
             .unwrap()
             .unwrap();
         let stamp = fs::read(store.root.join(FINANCE_ID).join(RECORD)).unwrap();
@@ -915,7 +921,7 @@ mod tests {
 
         let mut store = reopen(&dir, "com.example.upgrade");
         store
-            .ensure_official(&FINANCE, true, || panic!("已迁移时不得再次读取附带包"))
+            .ensure_official(&FINANCE, true, || Ok(correct))
             .unwrap();
         assert_eq!(
             fs::read(store.root.join(FINANCE_ID).join(RECORD)).unwrap(),
@@ -927,12 +933,65 @@ mod tests {
     }
 
     #[test]
+    fn finance_updates_installed_version_without_restoring_revoked_permissions() {
+        use super::super::official::FINANCE;
+        let identifier = "com.example.finance-presentation";
+        let (dir, mut store) = fixture();
+        let previous = finance_bundle(dir.path(), "0.1.0", true);
+        store
+            .ensure_official(&FINANCE, true, || Ok(previous.clone()))
+            .unwrap();
+        store.revoke(FINANCE_ID, "finance").unwrap();
+        let installed = store.active(FINANCE_ID).unwrap();
+        installed.ensure_runtime_dirs().unwrap();
+        let local_data = installed.data_dir.join("fixture-data");
+        let legacy_db = dir.path().join("finance.db");
+        fs::write(&local_data, b"fixture data").unwrap();
+        fs::write(&legacy_db, b"fixture legacy cache").unwrap();
+        let old_install = installed.install_dir.clone();
+        drop(store);
+
+        let mut store = reopen(&dir, identifier);
+        let invalid = finance_bundle(dir.path(), "0.1.1", false);
+        assert!(
+            store
+                .ensure_official(&FINANCE, true, || Ok(invalid))
+                .unwrap_err()
+                .contains("SHA-256")
+        );
+        assert_eq!(store.active(FINANCE_ID).unwrap().manifest.version, "0.1.0");
+        assert!(old_install.join("index.html").is_file());
+
+        let update = finance_bundle(dir.path(), "0.1.1", true);
+        store
+            .ensure_official(&FINANCE, true, || Ok(update))
+            .unwrap();
+        assert!(!old_install.exists());
+        drop(store);
+
+        let mut store = reopen(&dir, identifier);
+        let record = store
+            .ensure_official(&FINANCE, true, || Ok(previous))
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.manifest.version, "0.1.1");
+        assert_eq!(record.manifest.icon.as_deref(), Some("line-chart"));
+        assert_eq!(record.manifest.accent.as_deref(), Some("green"));
+        assert_eq!(record.grants, ["engine"]);
+        assert!(record.url.ends_with("/index.html"));
+        let installed = store.active(FINANCE_ID).unwrap();
+        assert!(installed.asset(&installed.token, "index.html").is_ok());
+        assert_eq!(fs::read(local_data).unwrap(), b"fixture data");
+        assert_eq!(fs::read(legacy_db).unwrap(), b"fixture legacy cache");
+    }
+
+    #[test]
     fn finance_uninstall_can_resume_and_only_user_can_reinstall() {
         use super::super::official::FINANCE;
         let dir = tempfile::tempdir().unwrap();
         let identifier = "com.example.finance-lifecycle";
         let mut store = reopen(&dir, identifier);
-        let bundle = finance_bundle(dir.path(), true);
+        let bundle = finance_bundle(dir.path(), "0.1.0", true);
         store
             .ensure_official(&FINANCE, true, || Ok(bundle.clone()))
             .unwrap();
@@ -1025,7 +1084,7 @@ mod tests {
     fn cs2_replaces_only_a_verified_newer_version_and_keeps_state() {
         use super::super::official::CS2;
         let (dir, mut store) = fixture();
-        let first = cs2_bundle(dir.path(), "0.1.8", true);
+        let first = cs2_bundle(dir.path(), "0.1.9", true);
         assert!(
             super::super::archive::stage_package(
                 &first,
@@ -1045,17 +1104,17 @@ mod tests {
         fs::write(&confirmed, b"synthetic authorized paths").unwrap();
         store.revoke(CS2.id, "engine.exec_paths").unwrap();
 
-        let changed = cs2_bundle(dir.path(), "0.1.9", false);
+        let changed = cs2_bundle(dir.path(), "0.1.10", false);
         assert!(
             store
                 .ensure_official(&CS2, true, || Ok(changed))
                 .unwrap_err()
                 .contains("SHA-256")
         );
-        assert_eq!(store.active(CS2.id).unwrap().manifest.version, "0.1.8");
+        assert_eq!(store.active(CS2.id).unwrap().manifest.version, "0.1.9");
         assert!(old_install.is_dir());
 
-        let update = cs2_bundle(dir.path(), "0.1.9", true);
+        let update = cs2_bundle(dir.path(), "0.1.10", true);
         store.ensure_official(&CS2, true, || Ok(update)).unwrap();
         assert!(!old_install.exists());
         drop(store);
@@ -1063,7 +1122,7 @@ mod tests {
         let mut store = reopen(&dir, "com.example.cs2-lifecycle");
         store.ensure_official(&CS2, true, || Ok(first)).unwrap();
         let after = store.active(CS2.id).unwrap();
-        assert_eq!(after.manifest.version, "0.1.9");
+        assert_eq!(after.manifest.version, "0.1.10");
         assert_eq!(storage_read(after).unwrap().get("options"), Some(&settings));
         assert_eq!(fs::read(confirmed).unwrap(), b"synthetic authorized paths");
         assert!(
@@ -1180,13 +1239,13 @@ mod tests {
         token.0.set_password("synthetic test data").unwrap();
         neighbor.0.set_password("unrelated synthetic data").unwrap();
         let mut store = reopen(&dir, &identifier);
-        let corrupt = finance_bundle(dir.path(), false);
+        let corrupt = finance_bundle(dir.path(), "0.1.0", false);
         assert!(
             store
                 .ensure_official(&FINANCE, true, || Ok(corrupt))
                 .is_err()
         );
-        let bundle = finance_bundle(dir.path(), true);
+        let bundle = finance_bundle(dir.path(), "0.1.0", true);
         store
             .ensure_official(&FINANCE, true, || Ok(bundle.clone()))
             .unwrap();
@@ -1330,6 +1389,88 @@ mod tests {
             storage_read(module).unwrap(),
             BTreeMap::from([("count".into(), json!(3))])
         );
+    }
+
+    #[test]
+    fn installs_and_reloads_legacy_icon_paths_without_icon_files() {
+        use super::super::archive::stage_package;
+
+        for icon in ["icon.png", "images/x.svg"] {
+            let (dir, mut store) = fixture();
+            let path = dir.path().join("legacy-appearance.wbpkg");
+            let manifest = serde_json::to_vec(&json!({
+                "id": MODULE,
+                "name": "合成测试模块",
+                "version": "1.0.0",
+                "minHostVersion": "0.1.0",
+                "entry": "index.html",
+                "icon": icon,
+                "permissions": ["storage"]
+            }))
+            .unwrap();
+            let mut writer = ZipWriter::new(File::create(&path).unwrap());
+            for (name, data) in [
+                ("manifest.json", manifest.as_slice()),
+                ("index.html", b"<p>fixture</p>"),
+            ] {
+                writer
+                    .start_file(name, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+
+            let package = stage_package(&path, &store.staging_dir(), store.host_version()).unwrap();
+            let preview = store.preview(package).unwrap();
+            assert!(preview.manifest.icon.is_none());
+            let installed = store.install(&preview.ticket).unwrap();
+            assert!(installed.manifest.icon.is_none());
+            let record: Value = read_json(&store.root.join(MODULE).join(RECORD), MAX_RECORD)
+                .unwrap()
+                .unwrap();
+            assert!(record["manifest"].get("icon").is_none());
+            let identifier = store.identifier.clone();
+            drop(store);
+
+            let restored = reopen(&dir, &identifier);
+            let active = restored.active(MODULE).unwrap();
+            assert!(active.manifest.icon.is_none());
+            assert_eq!(active.grants, ["storage"]);
+        }
+    }
+
+    #[test]
+    fn old_icon_paths_do_not_interrupt_loading_or_uninstall_recovery() {
+        let (_dir, mut store) = fixture();
+        install(&mut store, &["storage"]).unwrap();
+        let record_path = store.root.join(MODULE).join(RECORD);
+        let mut record: Value = read_json(&record_path, MAX_RECORD).unwrap().unwrap();
+        record["manifest"]["icon"] = json!("images/old.svg");
+        write_json(&record_path, &record, MAX_RECORD).unwrap();
+
+        let mut reboot = ModuleStore::new(
+            store.root.clone(),
+            store.identifier.clone(),
+            store.host_version.clone(),
+        )
+        .unwrap();
+        let listed = serde_json::to_value(reboot.list()).unwrap();
+        assert_eq!(listed["modules"][0]["manifest"]["id"], MODULE);
+        assert!(listed["modules"][0]["manifest"].get("icon").is_none());
+        assert!(reboot.mark_uninstall(MODULE).unwrap());
+
+        let journal = reboot.journal(MODULE);
+        let mut pending: Value = read_json(&journal, MAX_RECORD).unwrap().unwrap();
+        pending["icon"] = json!("images/old.svg");
+        write_json(&journal, &pending, MAX_RECORD).unwrap();
+        let mut reboot =
+            ModuleStore::new(store.root, store.identifier, store.host_version).unwrap();
+        assert_eq!(reboot.list().pending, vec![MODULE]);
+        reboot
+            .cleanup_with(MODULE, |_, _, _| Ok(()), |_| Ok(()))
+            .unwrap();
+        reboot.finish_uninstall(MODULE).unwrap();
+        assert!(reboot.list().pending.is_empty());
     }
 
     #[cfg(windows)]

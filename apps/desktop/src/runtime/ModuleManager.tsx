@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Badge, Button, Dialog, Section, Spinner } from "@workbench/ui";
+import { AppIcon, Badge, Button, Dialog, Section, Spinner } from "@workbench/ui";
 import { CS2_MODULE_ID, type ModuleManifest } from "@workbench/manifest";
 import type { ModulePermission } from "./bridge";
 import { moduleApi, type ModuleRecord } from "./module-api";
@@ -81,13 +81,16 @@ function InstalledModule({
   return (
     <article className="border-t border-border py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="min-w-28 flex-1">
-          <h3 className="truncate font-medium" title={manifest.name}>
-            {manifest.name}
-          </h3>
-          <p className="truncate text-xs text-muted-foreground" title={manifest.id}>
-            {manifest.id}
-          </p>
+        <div className="flex min-w-28 flex-1 items-center gap-3">
+          <AppIcon icon={manifest.icon} accent={manifest.accent} />
+          <div className="min-w-0">
+            <h3 className="truncate font-medium" title={manifest.name}>
+              {manifest.name}
+            </h3>
+            <p className="truncate text-xs text-muted-foreground" title={manifest.id}>
+              {manifest.id}
+            </p>
+          </div>
         </div>
         <span className="text-compact tabular-nums text-muted-foreground">{manifest.version}</span>
         <Badge variant="success">已安装</Badge>
@@ -251,11 +254,14 @@ export function ModuleManager({
     >
       <div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3">
-          <div>
-            <h3 className="font-medium">综合工作台</h3>
-            <p className="text-compact text-muted-foreground">
-              核心功能 · {generalHidden ? "入口已隐藏" : "入口已显示"}
-            </p>
+          <div className="flex min-w-0 items-center gap-3">
+            <AppIcon icon="layout-dashboard" accent="blue" />
+            <div>
+              <h3 className="font-medium">综合工作台</h3>
+              <p className="text-compact text-muted-foreground">
+                核心功能 · {generalHidden ? "入口已隐藏" : "入口已显示"}
+              </p>
+            </div>
           </div>
           <Button
             size="sm"
@@ -285,17 +291,20 @@ export function ModuleManager({
                 key={id}
                 className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3"
               >
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-medium">{name}</h3>
-                    <Badge>未安装</Badge>
+                <div className="flex min-w-0 items-center gap-3">
+                  <AppIcon />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-medium">{name}</h3>
+                      <Badge>未安装</Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground">官方模块 · 安装包内置资源</p>
+                    {catalog.officialErrors[id] && (
+                      <p role="alert" className="text-destructive">
+                        {catalog.officialErrors[id]}
+                      </p>
+                    )}
                   </div>
-                  <p className="text-xs text-muted-foreground">官方模块 · 安装包内置资源</p>
-                  {catalog.officialErrors[id] && (
-                    <p role="alert" className="text-destructive">
-                      {catalog.officialErrors[id]}
-                    </p>
-                  )}
                 </div>
                 <Button
                   size="sm"
@@ -334,6 +343,7 @@ export function ModuleManager({
             className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3"
           >
             <div className="flex min-w-0 items-center gap-2">
+              <AppIcon />
               <span className="truncate" title={id}>
                 {id}
               </span>

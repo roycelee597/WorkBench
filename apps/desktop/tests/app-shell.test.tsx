@@ -254,7 +254,9 @@ beforeEach(async () => {
                 manifest: {
                   id: FINANCE_WORKBENCH,
                   name: "金融指标",
-                  version: "0.1.0",
+                  version: "0.1.1",
+                  icon: "line-chart",
+                  accent: "green",
                   minHostVersion: "0.1.0",
                   entry: "index.html",
                   permissions: ["finance", "engine"],
@@ -329,6 +331,15 @@ describe("核心工作台与已安装模块的 Shell", () => {
     expect(
       [...container.querySelectorAll(".sidebar-workspaces button")].map((item) => item.textContent),
     ).toEqual(["综合工作台", "AI 助手", "金融指标"]);
+    expect(
+      [
+        ...container.querySelectorAll<HTMLElement>(".sidebar-workspaces [data-slot='app-icon']"),
+      ].map(({ dataset }) => [dataset.icon, dataset.accent]),
+    ).toEqual([
+      ["layout-dashboard", "blue"],
+      ["sparkles", "violet"],
+      ["line-chart", "green"],
+    ]);
     const general = container.querySelector('[data-testid="general"]');
     await click("AI 助手");
     expect(selected()).toBe("AI 助手");
@@ -352,6 +363,14 @@ describe("核心工作台与已安装模块的 Shell", () => {
     expect(sidebar().getAttribute("data-collapsed")).toBe("true");
     const general = toggle("综合工作台");
     expect(general.textContent).toBe("");
+    expect(
+      general.querySelector(
+        '[data-icon="layout-dashboard"][data-accent="blue"][aria-hidden="true"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      toggle("金融指标").querySelector('[data-icon="line-chart"][data-accent="green"]'),
+    ).not.toBeNull();
     expect(general.getAttribute("aria-current")).toBe("page");
     expect(sidebar().textContent).not.toContain("专注当下");
     await act(async () => root.unmount());

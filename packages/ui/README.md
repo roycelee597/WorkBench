@@ -32,4 +32,14 @@ import { Button, Input, PageHeader, Section, Switch } from "@workbench/ui";
 </Section>;
 ```
 
+## 工作台图标
+
+`AppIcon` 使用宿主的 Lucide 图标与 `--app-icon-*` 主题变量。给模块名称旁的图标传入清单中的 `icon` 和 `accent`。缺省值为 `layout-grid` 与 `blue`。图标为装饰元素，按钮或标题仍应提供文本名称。
+
+```tsx
+import { AppIcon, PageHeader } from "@workbench/ui";
+
+<PageHeader title="金融指标" titleIcon={<AppIcon icon="line-chart" accent="green" />} />;
+```
+
 组件源码参考 [shadcn/ui](https://github.com/shadcn-ui/ui)，交互使用 Radix UI。来源许可证见 [LICENSE.shadcn](LICENSE.shadcn)。在仓库根目录用 `pnpm --filter @workbench/ui typecheck` 检查类型，用 `pnpm exec vitest run packages/ui/tests` 运行组件测试。

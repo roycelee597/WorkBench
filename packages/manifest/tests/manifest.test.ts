@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CORE_MODULE_ID, validateManifest } from "../src/index";
 
 const basic = {
@@ -30,6 +30,68 @@ describe("模块 manifest", () => {
       },
     };
     expect(validateManifest(trusted)).toEqual(trusted);
+  });
+
+  it.each([
+    { icon: "crosshair", accent: "orange" },
+    { icon: "future-icon", accent: "future-color" },
+    { icon: "a", accent: "x".repeat(32) },
+    { icon: "line-chart" },
+    { accent: "blue" },
+  ])("原样保留合法外观名称 %j", (appearance) => {
+    expect(validateManifest({ ...basic, ...appearance })).toEqual({ ...basic, ...appearance });
+  });
+
+  it.each([
+    "icon.png",
+    "images/x.svg",
+    "Blue",
+    "blue_green",
+    "x".repeat(33),
+    "x".repeat(100),
+    ["x".repeat(100), "y".repeat(100), "z".repeat(38)].join("/"),
+  ])("丢弃可移植的旧图标路径 %j 并记录一条提示", (icon) => {
+    const { console } = globalThis as typeof globalThis & {
+      console: { warn(message: string): void };
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const input = { ...basic, icon, accent: "blue" };
+    try {
+      expect(validateManifest(input)).toStrictEqual({ ...basic, accent: "blue" });
+      expect(input.icon).toBe(icon);
+      expect(warn).toHaveBeenCalledExactlyOnceWith("已忽略旧式模块图标路径，将使用默认图标。");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each(["Blue", "blue_green", "x".repeat(33), "images/x.svg"])(
+    "accent 只接受名称 %j",
+    (accent) => {
+      expect(() => validateManifest({ ...basic, accent })).toThrow();
+    },
+  );
+
+  describe.each(["icon", "accent"] as const)("%s", (field) => {
+    it.each([
+      "",
+      "x".repeat(101),
+      ["x".repeat(100), "y".repeat(100), "z".repeat(39)].join("/"),
+      "blue\n",
+      "https://example.invalid/icon.svg",
+      "/icon.png",
+      "C:/icon.png",
+      "../icon.png",
+      "images/../icon.png",
+      "images\\icon.png",
+      "images/NUL.png",
+      "#2563eb",
+      "<svg/>",
+      1,
+      null,
+    ])("拒绝非法外观值 %j", (value) => {
+      expect(() => validateManifest({ ...basic, [field]: value })).toThrow();
+    });
   });
 
   it.each([

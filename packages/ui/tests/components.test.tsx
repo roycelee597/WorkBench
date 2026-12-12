@@ -252,11 +252,13 @@ it("对话框提供有名称的关闭按钮、独立滚动区及键盘关闭", a
   const closer = find<HTMLButtonElement>('[aria-label="关闭对话框"]');
   await act(async () => closer.click());
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  // Radix 在卸载后异步归还焦点，等上一次关闭完成再重新打开。
+  await vi.waitFor(() => expect(document.activeElement).toBe(opener), { timeout: 3000 });
 
   await act(async () => opener.click());
   await press(document, "Escape");
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+  await vi.waitFor(() => expect(document.activeElement).toBe(opener), { timeout: 3000 });
 });
 
 it("标题、区域与加载状态提供正确的语义", async () => {

@@ -22,7 +22,7 @@ pub(super) const FINANCE: OfficialModuleDescriptor = OfficialModuleDescriptor {
     resource: "official/finance.wbpkg",
     migration: 1,
     required_permissions: &["engine", "finance"],
-    upgrades: false,
+    upgrades: true,
 };
 
 pub(super) const CS2: OfficialModuleDescriptor = OfficialModuleDescriptor {

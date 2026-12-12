@@ -143,7 +143,7 @@ def seed_finance(path):
                 )
             finance.conn.execute("INSERT INTO trade_calendar VALUES (?,1)", (LAST_DAY,))
             finance.conn.execute(
-                "INSERT INTO indicator_values VALUES ('top5_turnover_share',?,?,NULL,?,'0.1.0')",
+                "INSERT INTO indicator_values VALUES ('top5_turnover_share',?,?,NULL,?,'0.1.1')",
                 (LAST_DAY, VALUE, STAMP),
             )
     finally:

@@ -19,6 +19,8 @@ it("模块行展示版本和状态，逐项撤销按钮跟随权限列表展开�
                 manifest: {
                   id: "com.example.test-module",
                   name: "合成模块",
+                  icon: "notebook",
+                  accent: "pink",
                   entry: "index.html",
                   version: "1.2.3",
                   minHostVersion: "0.1.0",
@@ -43,6 +45,9 @@ it("模块行展示版本和状态，逐项撤销按钮跟随权限列表展开�
     const disclosure = row.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
     const permissions = document.getElementById(disclosure.getAttribute("aria-controls")!)!;
     expect(row.textContent).toContain("合成模块");
+    expect(
+      row.querySelector('[data-icon="notebook"][data-accent="pink"][aria-hidden="true"]'),
+    ).not.toBeNull();
     expect(row.textContent).toContain("1.2.3");
     expect(row.textContent).toContain("已安装");
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
