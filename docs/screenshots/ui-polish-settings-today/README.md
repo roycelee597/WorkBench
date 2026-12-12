@@ -34,4 +34,11 @@
 
 ## 900×600
 
-![900×600 下的今天页](after-light-today-900x600.jpg)
+| 页面     | 浅色                                               | 深色                                              |
+| -------- | -------------------------------------------------- | ------------------------------------------------- |
+| 备忘录   | ![浅色备忘录](after-light-memos-900x600.jpg)       | ![深色备忘录](after-dark-memos-900x600.jpg)       |
+| 日程     | ![浅色日程](after-light-calendar-900x600.jpg)      | ![深色日程](after-dark-calendar-900x600.jpg)      |
+| 提醒事项 | ![浅色提醒事项](after-light-reminders-900x600.jpg) | ![深色提醒事项](after-dark-reminders-900x600.jpg) |
+| 设置首页 | ![浅色设置首页](after-light-settings-900x600.jpg)  | ![深色设置首页](after-dark-settings-900x600.jpg)  |
+
+![900×600 下的浅色今天页](after-light-today-900x600.jpg)
