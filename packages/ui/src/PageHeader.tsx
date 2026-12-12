@@ -29,7 +29,7 @@ export function PageHeader({
         {titleIcon}
         <div className="min-w-0 space-y-1">
           {breadcrumb && <div className="text-xs text-muted-foreground">{breadcrumb}</div>}
-          <h1 className="wrap-anywhere text-lg leading-tight font-semibold text-foreground">
+          <h1 className="wrap-anywhere text-xl leading-tight font-semibold text-foreground">
             {title}
           </h1>
           {subtitle && <div className="text-compact text-muted-foreground">{subtitle}</div>}
