@@ -9,6 +9,7 @@ import {
   type DemoNaming,
   type PathRole,
   type SelectedPaths,
+  type Settings,
   type TaskState,
 } from "./api";
 import { Cs2Workbench } from "./Cs2Workbench";
@@ -118,6 +119,7 @@ function fixture() {
   let acceptDrop: DropListener | undefined;
   let sequence = 0;
   let savedCrosshair: string | null = null;
+  let savedSettings = { ...defaults };
   const api = {
     probe: vi.fn<Cs2Api["probe"]>(async () => ({
       available: true,
@@ -262,8 +264,11 @@ function fixture() {
       return null;
     }),
     openOutput: vi.fn<Cs2Api["openOutput"]>(async () => null),
-    loadSettings: vi.fn<Cs2Api["loadSettings"]>(async () => defaults),
-    saveSettings: vi.fn<Cs2Api["saveSettings"]>(async () => null),
+    loadSettings: vi.fn<Cs2Api["loadSettings"]>(async () => ({ ...savedSettings })),
+    saveSettings: vi.fn<Cs2Api["saveSettings"]>(async (settings: Settings) => {
+      savedSettings = { ...settings };
+      return null;
+    }),
     loadCrosshairCode: vi.fn<Cs2Api["loadCrosshairCode"]>(async () => savedCrosshair),
     saveCrosshairCode: vi.fn<Cs2Api["saveCrosshairCode"]>(async (code) => {
       savedCrosshair = code;
@@ -286,9 +291,14 @@ function fixture() {
 
 let container: HTMLDivElement;
 let root: Root;
+const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    value: vi.fn(),
+    configurable: true,
+  });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -297,40 +307,152 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  if (originalScrollIntoView) {
+    Object.defineProperty(Element.prototype, "scrollIntoView", originalScrollIntoView);
+  } else {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-function button(label: string, within: Element = container) {
-  const match = [...within.querySelectorAll("button")].find(
-    (candidate) => candidate.textContent?.trim() === label,
+type Name = string | RegExp;
+
+const normalize = (value: string | null) => value?.trim().replace(/\s+/gu, " ") ?? "";
+const matches = (actual: string, name?: Name) =>
+  name === undefined || (typeof name === "string" ? actual === name : name.test(actual));
+
+// 只查询用例里的原生角色和显式 ARIA 角色，避免测试依赖样式或布局。
+function roleOf(element: Element): string | null {
+  const explicit = element.getAttribute("role");
+  if (explicit) return explicit;
+  if (element instanceof HTMLInputElement) {
+    if (["checkbox", "radio"].includes(element.type)) return element.type;
+    return null;
+  }
+  switch (element.tagName) {
+    case "BUTTON":
+      return "button";
+    case "SELECT":
+      return "combobox";
+    case "OPTION":
+      return "option";
+    case "PROGRESS":
+      return "progressbar";
+    case "NAV":
+      return "navigation";
+    case "OL":
+    case "UL":
+      return "list";
+    case "LI":
+      return "listitem";
+    case "TR":
+      return "row";
+    case "SECTION":
+      return element.hasAttribute("aria-label") || element.hasAttribute("aria-labelledby")
+        ? "region"
+        : null;
+    default:
+      return /^H[1-6]$/u.test(element.tagName) ? "heading" : null;
+  }
+}
+
+function visible(element: Element): boolean {
+  for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+    if (ancestor.hasAttribute("hidden") || ancestor.getAttribute("aria-hidden") === "true")
+      return false;
+  }
+  return true;
+}
+
+function nameOf(element: HTMLElement): string {
+  const labelledBy = element.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const text = labelledBy
+      .split(/\s+/u)
+      .map((id) => document.getElementById(id)?.textContent)
+      .join(" ");
+    return normalize(text);
+  }
+  const label = element.getAttribute("aria-label");
+  if (label !== null) return normalize(label);
+  if (
+    element instanceof HTMLButtonElement ||
+    element instanceof HTMLInputElement ||
+    element instanceof HTMLSelectElement
+  ) {
+    const labels = [...(element.labels ?? [])];
+    if (labels.length) {
+      const labelText = labels.map((source) => {
+        const copy = source.cloneNode(true) as HTMLElement;
+        for (const child of Array.from(copy.getElementsByTagName("*"))) {
+          if (["BUTTON", "INPUT", "SELECT", "SMALL"].includes(child.tagName)) child.remove();
+        }
+        return copy.textContent;
+      });
+      return normalize(labelText.join(" "));
+    }
+  }
+  const clone = element.cloneNode(true) as HTMLElement;
+  for (const child of Array.from(clone.getElementsByTagName("*"))) {
+    if (child.getAttribute("aria-hidden") === "true") child.remove();
+  }
+  return normalize(clone.textContent);
+}
+
+function allByRole(role: string, name?: Name, scope: Element = container): HTMLElement[] {
+  return Array.from(scope.getElementsByTagName("*")).filter(
+    (element): element is HTMLElement =>
+      element instanceof HTMLElement &&
+      roleOf(element) === role &&
+      visible(element) &&
+      matches(nameOf(element), name),
   );
-  if (!match) throw new Error(`未找到按钮 ${label}`);
-  return match;
 }
 
-async function click(label: string, within: Element = container) {
-  await act(async () => button(label, within).click());
+function getByRole(role: string, name?: Name, scope: Element = container): HTMLElement {
+  const found = allByRole(role, name, scope);
+  if (found.length !== 1) {
+    throw new Error(`预期一个 ${role} ${String(name ?? "")}，找到 ${found.length} 个`);
+  }
+  return found[0]!;
 }
 
-function field(label: string) {
-  const match = [...container.querySelectorAll("label")].find(
-    (candidate) => candidate.querySelector("span")?.textContent === label,
+function button(label: Name, scope: Element = container) {
+  return getByRole("button", label, scope) as HTMLButtonElement;
+}
+
+async function click(label: Name, scope: Element = container) {
+  await act(async () => button(label, scope).click());
+}
+
+function input(label: string) {
+  const field = Array.from(container.getElementsByTagName("input")).find(
+    (candidate) => visible(candidate) && nameOf(candidate) === label,
   );
-  if (!match) throw new Error(`未找到字段 ${label}`);
-  return match;
+  if (!field) throw new Error(`未找到字段 ${label}`);
+  return field;
 }
 
-async function select(label: string, value: string) {
-  const control = field(label).querySelector("select")!;
+async function select(label: string, value: string, optionName: Name = value) {
+  const control = getByRole("combobox", label);
+  if (control instanceof HTMLSelectElement) {
+    await act(async () => {
+      control.value = value;
+      control.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    return;
+  }
   await act(async () => {
-    control.value = value;
-    control.dispatchEvent(new Event("change", { bubbles: true }));
+    control.focus();
+    control.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
   });
+  const option = getByRole("option", optionName, document.body);
+  await act(async () => option.click());
 }
 
 async function editInput(label: string, value: string) {
-  const control = field(label).querySelector("input")!;
+  const control = input(label);
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   await act(async () => {
     setValue.call(control, value);
@@ -339,63 +461,87 @@ async function editInput(label: string, value: string) {
 }
 
 const editTime = (value: string) => editInput("用于命名的时间", value);
+const steps = () => getByRole("navigation", "录制步骤");
+const clips = () => getByRole("list", "片段列表");
+const demo = () => getByRole("region", "Demo 文件");
+const dialogs = () => allByRole("dialog", undefined, document.body);
+const dialog = (title?: Name) => getByRole("dialog", title, document.body);
+const picks = () =>
+  allByRole("checkbox", /^选择(?:高光|狙杀|击杀) \d+$/u, getByRole("region", "选择片段"));
+const rowPick = (id: number) =>
+  getByRole("checkbox", new RegExp(`^选择(?:高光|狙杀|击杀) ${id}$`, "u"), clips());
+const rowXray = (id: number) =>
+  getByRole("switch", new RegExp(`^显示(?:高光|狙杀|击杀) ${id} 的 X 光轮廓$`, "u"), clips());
+const checkBox = (label: string) => getByRole("checkbox", label);
+const switchControl = (label: string) => getByRole("switch", label);
+const checked = (element: HTMLElement) =>
+  element instanceof HTMLInputElement
+    ? element.checked
+    : element.getAttribute("aria-checked") === "true";
 
-function rowXray(id: number) {
-  const input = container.querySelector<HTMLInputElement>(
-    `input[aria-label^="显示"][aria-label$=" ${id} 的 X 光轮廓"]`,
-  );
-  if (!input) throw new Error(`未找到高光 ${id} 的 X 光开关`);
-  return input;
+async function toggle(control: HTMLElement) {
+  await act(async () => control.click());
 }
 
-function rowPick(id: number) {
-  const input = container.querySelector<HTMLInputElement>(
-    `input[aria-label^="选择"][aria-label$=" ${id}"]`,
-  );
-  if (!input) throw new Error(`未找到片段 ${id} 的选择开关`);
-  return input;
-}
-
-function checkBox(label: string) {
-  return field(label).querySelector("input")!;
-}
-
-async function toggleCheckBox(label: string) {
-  await act(async () => checkBox(label).click());
-}
+const toggleCheckBox = (label: string) => toggle(checkBox(label));
+const toggleSwitch = (label: string) => toggle(switchControl(label));
+const choosePlayer = (index: number) => {
+  const player = players[index]!;
+  return select("玩家", player.steamid64, `${player.name} · ${player.steamid64}`);
+};
+const selectFilter = (value: string) =>
+  select("筛选类型", value, { clutch: "残局", sniper: "狙杀", kill: "击杀" }[value] ?? /^全部/u);
+const goStep = (name: string) => click(name, steps());
+const readSettings = () => click("设置");
+const returnFromSettings = () => click("返回 CS2 高光");
+const next = () => click("下一步");
+const startRecording = () => click("开始录制");
+const operationOf = (request: Parameters<Cs2Api["start"]>[0]) =>
+  typeof request === "object" && request !== null && !Array.isArray(request)
+    ? request.operation
+    : undefined;
 
 async function demoAndDirectories() {
-  await click("选择 Demo");
+  await click("选择文件");
   await click("解析 Demo");
-  expect(field("玩家").textContent).toContain("合成玩家 · 00000000000000001");
-  await select("玩家", players[0]!.steamid64);
+  const playerSelect = getByRole("combobox", "玩家");
+  if (playerSelect instanceof HTMLSelectElement) {
+    expect(getByRole("option", "合成玩家 · 00000000000000001", playerSelect)).toBeTruthy();
+  }
+  await choosePlayer(0);
+  await readSettings();
   await click("选择成品目录");
-  expect(button("检查磁盘空间").disabled).toBe(true);
   await click("确认默认工作目录");
+  await returnFromSettings();
 }
 
-it("根据合成结果筛选及勾选高光，只有通过本次空间预检才启用录制", async () => {
+it("根据筛选勾选高光，开始录制时自动检查空间并阻止空间不足的任务", async () => {
   const { api, controls } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
   expect(api.pick).toHaveBeenCalledWith("work", "default");
   await click("全选");
   await click("全不选");
-  await select("筛选类型", "clutch");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  await selectFilter("clutch");
+  expect(picks()).toHaveLength(1);
   await click("全选当前列表");
+  await next();
   controls.enough = false;
-  await click("检查磁盘空间");
-  expect(container.querySelector("[role=alert]")?.textContent).toContain("还差 1.00 GB");
-  expect(button("开始录制").disabled).toBe(true);
+  await startRecording();
+  expect(dialog("磁盘空间不足").textContent).toContain("2.00 GB");
+  expect(dialog("磁盘空间不足").textContent).toContain("1.00 GB");
+  expect(api.start.mock.lastCall?.[0]).toMatchObject({ operation: "preflight", selectedIds: [2] });
+  expect(api.start.mock.calls.some(([request]) => operationOf(request) === "record")).toBe(false);
+  await click("取消", dialog("磁盘空间不足"));
 
   controls.enough = true;
-  await click("检查磁盘空间");
-  expect(button("开始录制").disabled).toBe(false);
-  await act(async () => field("显示 X 光轮廓").querySelector("input")!.click());
-  expect(button("开始录制").disabled).toBe(true);
-  await click("检查磁盘空间");
-  await click("开始录制");
+  await toggleSwitch("显示 X 光轮廓");
+  await startRecording();
+  expect(api.start.mock.calls.at(-2)?.[0]).toMatchObject({
+    operation: "preflight",
+    selectedIds: [2],
+    xray: true,
+  });
   expect(api.start).toHaveBeenLastCalledWith(
     {
       operation: "record",
@@ -416,11 +562,7 @@ it("根据合成结果筛选及勾选高光，只有通过本次空间预检才�
   );
   await click("打开输出文件夹");
   expect(api.openOutput).toHaveBeenCalledWith("record-task", undefined);
-  await act(async () =>
-    container
-      .querySelector<HTMLButtonElement>('[aria-label="用系统播放器打开 高光合集.mp4"]')!
-      .click(),
-  );
+  await click("用系统播放器打开 高光合集.mp4");
   expect(api.openOutput).toHaveBeenCalledWith("record-task", compilation);
 });
 
@@ -433,24 +575,28 @@ it("默认仅录制高光，保留手动勾选，关闭所有录制内容后阻�
     ["fixture-demo"],
     undefined,
   );
-  expect(["录制高光", "全部狙杀", "全部击杀"].map((label) => checkBox(label).checked)).toEqual([
+  expect(["录制高光", "全部狙杀", "全部击杀"].map((label) => checked(checkBox(label)))).toEqual([
     true,
     false,
     false,
   ]);
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
-  expect([rowPick(1).checked, rowPick(2).checked]).toEqual([false, false]);
-  expect(container.textContent).toContain("已选 0 个高光");
+  expect(picks()).toHaveLength(2);
+  expect([checked(rowPick(1)), checked(rowPick(2))]).toEqual([false, false]);
+  expect(container.textContent).toMatch(/已选\s*0/u);
+  expect(button("下一步").disabled).toBe(true);
   await click("全选");
-  await click("检查磁盘空间");
-  expect(button("开始录制").disabled).toBe(false);
+  expect(button("下一步").disabled).toBe(false);
   await toggleCheckBox("录制高光");
   expect(container.textContent).toContain("请至少选择一种录制内容");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
-  expect(button("开始录制").disabled).toBe(true);
-  expect(button("检查磁盘空间").disabled).toBe(true);
+  expect(picks()).toHaveLength(0);
+  expect(button("下一步").disabled).toBe(true);
+  await next();
+  expect(allByRole("button", "开始录制")).toHaveLength(0);
+  expect(api.start.mock.calls.some(([request]) => operationOf(request) === "preflight")).toBe(
+    false,
+  );
   await toggleCheckBox("录制高光");
-  expect([rowPick(1).checked, rowPick(2).checked]).toEqual([false, false]);
+  expect([checked(rowPick(1)), checked(rowPick(2))]).toEqual([false, false]);
 });
 
 it("切换录制内容不会重新解析，新增片段自动勾选，勾选和 X 光按片段身份保留", async () => {
@@ -461,29 +607,29 @@ it("切换录制内容不会重新解析，新增片段自动勾选，勾选和 
   await act(async () => rowPick(1).click());
   await act(async () => rowXray(1).click());
   await toggleCheckBox("全部狙杀");
-  expect([rowPick(1).checked, rowPick(2).checked, rowPick(3).checked]).toEqual([true, false, true]);
-  expect(container.textContent).toContain("已选 2 个片段");
-  await select("筛选类型", "sniper");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
-  expect(container.querySelector("tbody tr")?.textContent).toContain("狙杀");
+  expect([1, 2, 3].map((id) => checked(rowPick(id)))).toEqual([true, false, true]);
+  expect(container.textContent).toMatch(/已选\s*2/u);
+  await selectFilter("sniper");
+  expect(picks()).toHaveLength(1);
+  expect(nameOf(picks()[0]!)).toBe("选择狙杀 3");
   await act(async () => rowPick(3).click());
   await act(async () => rowXray(3).click());
   await toggleCheckBox("全部击杀");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
-  expect([rowPick(4).checked, rowXray(4).checked]).toEqual([false, true]);
-  expect(field("筛选类型").textContent).toContain("击杀");
-  await select("筛选类型", "kill");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
-  expect([rowPick(3).checked, rowXray(3).checked]).toEqual([true, false]);
-  await select("筛选类型", "");
-  expect([rowPick(1).checked, rowXray(1).checked]).toEqual([true, true]);
+  expect(picks()).toHaveLength(1);
+  expect([checked(rowPick(4)), checked(rowXray(4))]).toEqual([false, true]);
+  expect(getByRole("option", "击杀", getByRole("combobox", "筛选类型"))).toBeTruthy();
+  await selectFilter("kill");
+  expect(picks()).toHaveLength(1);
+  expect([checked(rowPick(3)), checked(rowXray(3))]).toEqual([true, false]);
+  await selectFilter("");
+  expect([checked(rowPick(1)), checked(rowXray(1))]).toEqual([true, true]);
   await toggleCheckBox("录制高光");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
-  expect([rowPick(1).checked, rowXray(1).checked]).toEqual([true, false]);
-  expect([rowPick(2).checked, rowXray(2).checked]).toEqual([false, true]);
+  expect(picks()).toHaveLength(2);
+  expect([checked(rowPick(1)), checked(rowXray(1))]).toEqual([true, false]);
+  expect([checked(rowPick(2)), checked(rowXray(2))]).toEqual([false, true]);
   expect(api.start.mock.calls).toHaveLength(taskStarts);
-  await click("检查磁盘空间");
-  await click("开始录制");
+  await next();
+  await startRecording();
   const configuration = {
     recordingContent: { highlights: false, snipers: true, kills: true },
     selectedIds: [1],
@@ -501,14 +647,14 @@ it("关闭狙杀时移除无效的筛选和勾选，重新显示片段时恢复�
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
   await toggleCheckBox("全部狙杀");
-  await select("筛选类型", "sniper");
+  await selectFilter("sniper");
   await act(async () => rowPick(3).click());
-  expect(rowPick(3).checked).toBe(false);
+  expect(checked(rowPick(3))).toBe(false);
   await toggleCheckBox("全部狙杀");
-  expect(field("筛选类型").querySelector("select")!.value).toBe("");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+  expect(getByRole("combobox", "筛选类型")).toHaveProperty("value", "");
+  expect(picks()).toHaveLength(2);
   await toggleCheckBox("全部狙杀");
-  expect(rowPick(3).checked).toBe(true);
+  expect(checked(rowPick(3))).toBe(true);
 });
 
 it("单独开启狙杀或击杀时，只显示对应片段并自动勾选新片段", async () => {
@@ -517,24 +663,24 @@ it("单独开启狙杀或击杀时，只显示对应片段并自动勾选新片�
   await demoAndDirectories();
   await toggleCheckBox("录制高光");
   await toggleCheckBox("全部狙杀");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  expect(picks()).toHaveLength(1);
   expect(rowPick(1).getAttribute("aria-label")).toBe("选择狙杀 1");
-  expect(rowPick(1).checked).toBe(true);
+  expect(checked(rowPick(1))).toBe(true);
   await toggleCheckBox("全部击杀");
   await act(async () => rowPick(2).click());
   await act(async () => rowXray(2).click());
-  expect([rowPick(2).checked, rowXray(2).checked]).toEqual([false, true]);
+  expect([checked(rowPick(2)), checked(rowXray(2))]).toEqual([false, true]);
   await toggleCheckBox("全部狙杀");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+  expect(picks()).toHaveLength(2);
   expect([1, 2].map((id) => rowPick(id).getAttribute("aria-label"))).toEqual([
     "选择击杀 1",
     "选择击杀 2",
   ]);
-  expect([rowPick(1).checked, rowPick(2).checked]).toEqual([true, false]);
-  expect(rowXray(2).checked).toBe(true);
+  expect([checked(rowPick(1)), checked(rowPick(2))]).toEqual([true, false]);
+  expect(checked(rowXray(2))).toBe(true);
   await toggleCheckBox("录制高光");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(4);
-  expect([1, 2, 3, 4].map((id) => rowPick(id).checked)).toEqual([false, false, true, false]);
+  expect(picks()).toHaveLength(4);
+  expect([1, 2, 3, 4].map((id) => checked(rowPick(id)))).toEqual([false, false, true, false]);
 });
 
 it("开关全部狙杀改变同一击杀的分类时，保留手动取消勾选和 X 光", async () => {
@@ -543,23 +689,24 @@ it("开关全部狙杀改变同一击杀的分类时，保留手动取消勾选�
   await demoAndDirectories();
   await toggleCheckBox("全部击杀");
   expect(rowPick(4).getAttribute("aria-label")).toBe("选择击杀 4");
-  expect(rowPick(4).checked).toBe(true);
+  expect(checked(rowPick(4))).toBe(true);
   await act(async () => rowPick(4).click());
   await act(async () => rowXray(4).click());
 
   await toggleCheckBox("全部狙杀");
   expect(rowPick(4).getAttribute("aria-label")).toBe("选择狙杀 4");
-  expect([rowPick(4).checked, rowXray(4).checked]).toEqual([false, true]);
-  await click("检查磁盘空间");
-  expect(api.start.mock.lastCall?.[0]).toMatchObject({
+  expect([checked(rowPick(4)), checked(rowXray(4))]).toEqual([false, true]);
+  await toggleCheckBox("全部狙杀");
+  expect(rowPick(4).getAttribute("aria-label")).toBe("选择击杀 4");
+  expect([checked(rowPick(4)), checked(rowXray(4))]).toEqual([false, true]);
+  await toggleCheckBox("全部狙杀");
+  await next();
+  await startRecording();
+  expect(api.start.mock.calls.at(-2)?.[0]).toMatchObject({
     operation: "preflight",
     selectedIds: [3],
     xrayByHighlight: { 3: false },
   });
-
-  await toggleCheckBox("全部狙杀");
-  expect(rowPick(4).getAttribute("aria-label")).toBe("选择击杀 4");
-  expect([rowPick(4).checked, rowXray(4).checked]).toEqual([false, true]);
 });
 
 it("高光吸收相邻击杀延长录制窗口时，保留同一高光的勾选和 X 光", async () => {
@@ -569,46 +716,44 @@ it("高光吸收相邻击杀延长录制窗口时，保留同一高光的勾选�
   await act(async () => rowPick(1).click());
   await act(async () => rowXray(1).click());
   await toggleCheckBox("全部击杀");
-  expect(rowPick(1).closest("tr")?.textContent).toContain("11.8 秒");
-  expect([rowPick(1).checked, rowXray(1).checked]).toEqual([true, true]);
+  expect(clips().textContent).toContain("11.8 秒");
+  expect([checked(rowPick(1)), checked(rowXray(1))]).toEqual([true, true]);
   await toggleCheckBox("全部击杀");
-  expect(rowPick(1).closest("tr")?.textContent).toContain("11.5 秒");
-  expect([rowPick(1).checked, rowXray(1).checked]).toEqual([true, true]);
+  expect(clips().textContent).toContain("11.5 秒");
+  expect([checked(rowPick(1)), checked(rowXray(1))]).toEqual([true, true]);
 });
 
 it("逐段 X 光保留手动修改，未修改的段跟随总开关，并随录制选项提交", async () => {
   const { api } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
-  expect(container.querySelector(".cs2-setup")?.textContent).toContain(
-    "请先打开并登录 Steam，并退出正在运行的 CS2。",
-  );
+  await readSettings();
+  expect(container.textContent).toContain("请先打开并登录 Steam，并退出正在运行的 CS2。");
+  await returnFromSettings();
   await demoAndDirectories();
-  expect(
-    [...container.querySelectorAll(".cs2-highlights tbody .cs2-duration")].map(
-      (cell) => cell.textContent,
-    ),
-  ).toEqual(["11.5 秒", "4.8 秒"]);
+  expect(clips().textContent?.match(/\d+\.\d+\s*秒/gu)).toEqual(["11.5 秒", "4.8 秒"]);
   await click("全选");
-  const globalXray = field("显示 X 光轮廓").querySelector("input")!;
-  const hideUi = field("去掉所有界面（只保留准星）").querySelector("input")!;
-  expect([globalXray.checked, rowXray(1).checked, rowXray(2).checked, hideUi.checked]).toEqual([
-    false,
-    false,
-    false,
-    false,
-  ]);
-  await act(async () => globalXray.click());
-  expect([rowXray(1).checked, rowXray(2).checked]).toEqual([true, true]);
-  await act(async () => rowXray(1).click());
-  await act(async () => globalXray.click());
-  expect([rowXray(1).checked, rowXray(2).checked]).toEqual([false, false]);
-  await act(async () => globalXray.click());
-  expect([rowXray(1).checked, rowXray(2).checked]).toEqual([false, true]);
-  await act(async () => hideUi.click());
-  await act(async () => field("录制受害者视角与合集").querySelector("input")!.click());
-
-  await click("检查磁盘空间");
-  await click("开始录制");
+  expect([checked(rowXray(1)), checked(rowXray(2))]).toEqual([false, false]);
+  await next();
+  expect([
+    checked(switchControl("显示 X 光轮廓")),
+    checked(switchControl("去掉所有界面（只保留准星）")),
+  ]).toEqual([false, false]);
+  await toggleSwitch("显示 X 光轮廓");
+  await click("上一步");
+  expect([checked(rowXray(1)), checked(rowXray(2))]).toEqual([true, true]);
+  await toggle(rowXray(1));
+  await next();
+  await toggleSwitch("显示 X 光轮廓");
+  await click("上一步");
+  expect([checked(rowXray(1)), checked(rowXray(2))]).toEqual([false, false]);
+  await next();
+  await toggleSwitch("显示 X 光轮廓");
+  await click("上一步");
+  expect([checked(rowXray(1)), checked(rowXray(2))]).toEqual([false, true]);
+  await next();
+  await toggleSwitch("去掉所有界面（只保留准星）");
+  await toggleSwitch("录制受害者视角与合集");
+  await startRecording();
   const configuration = {
     selectedIds: [1, 2],
     xray: true,
@@ -628,30 +773,32 @@ it("只提交选中的高光设置，重新生成高光时恢复跟随总开关"
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
   await act(async () => rowXray(1).click());
-  expect(rowXray(1).checked).toBe(true);
+  expect(checked(rowXray(1))).toBe(true);
 
-  await select("筛选类型", "clutch");
+  await selectFilter("clutch");
   await click("全选当前列表");
-  await click("检查磁盘空间");
-  const input = api.start.mock.lastCall?.[0];
-  expect(input).toMatchObject({ operation: "preflight", selectedIds: [2], xray: false });
-  expect(input).toHaveProperty("xrayByHighlight", { 2: false });
-  await select("筛选类型", "");
-  expect(rowXray(1).checked).toBe(true);
-  await select("玩家", players[1]!.steamid64);
-  expect([rowXray(1).checked, rowXray(2).checked]).toEqual([false, false]);
+  await next();
+  await startRecording();
+  const request = api.start.mock.calls.at(-2)?.[0];
+  expect(request).toMatchObject({ operation: "preflight", selectedIds: [2], xray: false });
+  expect(request).toHaveProperty("xrayByHighlight", { 2: false });
+  await click("再录一次");
+  await selectFilter("");
+  expect(checked(rowXray(1))).toBe(true);
+  await choosePlayer(1);
+  expect([checked(rowXray(1)), checked(rowXray(2))]).toEqual([false, false]);
 });
 
 it("将第二位同名玩家和 4:3 拉伸选项送到预检及录制任务", async () => {
   const { api } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
-  await select("玩家", players[1]!.steamid64);
+  await choosePlayer(1);
   await click("全选");
-  await select("画面比例", "4:3-stretched");
-  await act(async () => field("录制受害者视角与合集").querySelector("input")!.click());
-  await click("检查磁盘空间");
-  await click("开始录制");
+  await next();
+  await select("画面比例", "4:3-stretched", "4:3 拉伸");
+  await toggleSwitch("录制受害者视角与合集");
+  await startRecording();
 
   const configuration = {
     playerId: players[1]!.steamid64,
@@ -674,13 +821,17 @@ it("遮住备用准星输入，只把已保存且通过格式校验的设置交�
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
   await click("全选");
-  container.querySelector<HTMLDetailsElement>(".cs2-advanced")!.open = true;
+  await readSettings();
 
   const label = "我的准星分享码";
-  const input = field(label).querySelector("input")!;
-  expect(input.type).toBe("password");
+  expect(
+    Array.from(container.getElementsByTagName("input")).some((field) => field.type === "password"),
+  ).toBe(false);
+  await click("设置准星分享码");
+  const password = input(label);
+  expect(password.type).toBe("password");
   await editInput(label, "无效输入");
-  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(password.getAttribute("aria-invalid")).toBe("true");
   expect(container.textContent).toContain("分享码格式不正确");
   expect(button("保存分享码").disabled).toBe(true);
   expect(api.saveCrosshairCode).not.toHaveBeenCalled();
@@ -690,13 +841,14 @@ it("遮住备用准星输入，只把已保存且通过格式校验的设置交�
   await editInput(label, syntheticShape);
   await click("保存分享码");
   expect(api.saveCrosshairCode.mock.lastCall?.[0] === syntheticShape).toBe(true);
-  expect(input.value).toBe("");
-  expect(container.textContent).toContain("已保存我的准星");
+  expect(password.value).toBe("");
+  expect(container.textContent).toContain("已设置");
   expect(container.textContent?.includes(syntheticShape)).toBe(false);
 
-  await click("检查磁盘空间");
-  expect(api.start.mock.lastCall?.[0]).not.toHaveProperty("myCrosshairCode");
-  await click("开始录制");
+  await returnFromSettings();
+  await next();
+  await startRecording();
+  expect(api.start.mock.calls.at(-2)?.[0]).not.toHaveProperty("myCrosshairCode");
   const request = api.start.mock.lastCall?.[0];
   expect(
     typeof request === "object" &&
@@ -705,11 +857,20 @@ it("遮住备用准星输入，只把已保存且通过格式校验的设置交�
       request.myCrosshairCode === syntheticShape,
   ).toBe(true);
 
+  expect(container.textContent?.includes(syntheticShape)).toBe(false);
+  await readSettings();
+  expect(
+    Array.from(container.getElementsByTagName("input")).some((field) => field.type === "password"),
+  ).toBe(false);
+  await click("设置准星分享码");
+  expect(input(label).value).toBe("");
   await click("清除分享码");
   expect(api.saveCrosshairCode).toHaveBeenLastCalledWith(null);
-  expect(container.textContent).toContain("未设置备用准星");
-  await click("检查磁盘空间");
-  await click("开始录制");
+  expect(container.textContent).toContain("未设置");
+  await returnFromSettings();
+  await click("再录一次");
+  await next();
+  await startRecording();
   expect(api.start.mock.lastCall?.[0]).not.toHaveProperty("myCrosshairCode");
 });
 
@@ -745,10 +906,16 @@ it("接收宿主认可的拖入并重新读取预填信息，不沿用上一份 
   const { api, controls, drop } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
+  await readSettings();
+  expect(getByRole("region", "输出").textContent).toContain("比赛时间");
+  await returnFromSettings();
   await click("全选");
-  await click("检查磁盘空间");
+  await next();
+  controls.enough = false;
+  await startRecording();
+  await click("取消", dialog("磁盘空间不足"));
   expect(button("开始录制").disabled).toBe(false);
-  expect(field("用于命名的时间").textContent).toContain("比赛时间，可修改");
+  expect(api.start.mock.lastCall?.[0]).toMatchObject({ operation: "preflight", platform: "5E" });
 
   controls.metadata = { platform: "完美", matchTime: "2026-12-02_1030", timeSource: "file" };
   await act(async () => drop({ handle: "synthetic-drop", name: "合成回放.dem" }));
@@ -757,13 +924,15 @@ it("接收宿主认可的拖入并重新读取预填信息，不沿用上一份 
     ["synthetic-drop"],
     undefined,
   );
-  expect(container.textContent).toContain("合成回放.dem");
-  expect(field("平台").querySelector("select")!.value).toBe("完美");
-  expect(field("用于命名的时间").querySelector("input")!.value).toBe("2026-12-02T10:30");
-  expect(field("用于命名的时间").textContent).toContain("文件时间，可修改");
-  expect(container.querySelector("tbody")).toBeNull();
+  expect(demo().textContent).toContain("合成回放.dem");
+  expect(allByRole("list", "片段列表")).toHaveLength(0);
+  expect(button("录制", steps()).disabled).toBe(true);
   expect(button("解析 Demo").disabled).toBe(false);
-  expect(button("开始录制").disabled).toBe(true);
+  await readSettings();
+  expect(getByRole("combobox", "平台")).toHaveProperty("value", "完美");
+  expect(input("用于命名的时间").value).toBe("2026-12-02T10:30");
+  expect(getByRole("region", "输出").textContent).toContain("文件时间");
+  expect(api.start.mock.calls.some(([request]) => operationOf(request) === "record")).toBe(false);
 });
 
 it("拖入仅有一份 Demo 的 ZIP 后直接解压并沿用现有解析流程", async () => {
@@ -772,17 +941,18 @@ it("拖入仅有一份 Demo 的 ZIP 后直接解压并沿用现有解析流程",
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await act(async () => drop({ handle: "zip-source", name: "fixture.ZIP" }));
 
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(dialogs()).toHaveLength(0);
   expect(api.start.mock.calls.slice(-2)).toEqual([
     [{ operation: "archive_list" }, ["zip-source"], undefined],
     [{ operation: "archive_extract", entryId: 0 }, ["zip-source"]],
   ]);
-  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain(
-    "fixture.ZIP › fixture.DEM",
-  );
-  expect(field("用于命名的时间").textContent).toContain("压缩包时间，可修改");
-  expect(field("用于命名的时间").querySelector("input")!.value).toBe("2026-12-09T13:00");
-  expect(field("平台").querySelector("select")!.value).toBe("5E");
+  expect(demo().textContent).toContain("fixture.ZIP › fixture.DEM");
+  expect(demo().textContent).toContain("4.0 KiB");
+  await readSettings();
+  expect(getByRole("region", "输出").textContent).toContain("压缩包时间");
+  expect(input("用于命名的时间").value).toBe("2026-12-09T13:00");
+  expect(getByRole("combobox", "平台")).toHaveProperty("value", "5E");
+  await returnFromSettings();
   await click("解析 Demo");
   expect(api.start).toHaveBeenLastCalledWith(
     { operation: "inspect" },
@@ -800,51 +970,64 @@ it("弹出多条目列表并解压明确选中的子目录 Demo", async () => {
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await act(async () => drop({ handle: "zip-source", name: "fixture.ZIP" }));
 
-  const dialog = document.querySelector('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("第一份.dem");
-  expect(dialog.textContent).toContain("2.0 KiB");
-  expect(dialog.textContent).toContain("第二层/更深层/第二份.DEM");
-  expect(dialog.textContent).toContain("2.0 MiB");
-  expect(button("解压所选 Demo", dialog).disabled).toBe(true);
+  const archive = dialog("选择要导入的 Demo");
+  expect(archive.textContent).toContain("第一份.dem");
+  expect(archive.textContent).toContain("2.0 KiB");
+  expect(archive.textContent).toContain("第二层/更深层/第二份.DEM");
+  expect(archive.textContent).toContain("2.0 MiB");
+  expect(button("解压所选 Demo", archive).disabled).toBe(true);
   expect(api.start).toHaveBeenLastCalledWith(
     { operation: "archive_list" },
     ["zip-source"],
     undefined,
   );
-  await act(async () =>
-    dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.click(),
-  );
-  await click("解压所选 Demo", dialog);
+  await toggle(getByRole("radio", /第二份\.DEM/u, archive));
+  await click("解压所选 Demo", archive);
 
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(dialogs()).toHaveLength(0);
   expect(api.start).toHaveBeenLastCalledWith({ operation: "archive_extract", entryId: 6 }, [
     "zip-source",
   ]);
-  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain(
-    "fixture.ZIP › fixture.DEM",
-  );
+  expect(demo().textContent).toContain("fixture.ZIP › fixture.DEM");
+  expect(demo().textContent).toContain("2.0 MiB");
 });
 
-it("取消多条目选择时保留当前 Demo、高光和预检结果", async () => {
+it("取消多条目选择时保留当前 Demo、高光和原录制配置", async () => {
   const { api, controls, drop } = fixture();
   controls.archiveEntries.push({ id: 1, name: "其他.dem", sizeBytes: 542 });
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
   await click("全选");
-  await click("检查磁盘空间");
-  await act(async () => drop({ handle: "zip-source", name: "fixture.zip" }));
-  const dialog = document.querySelector('[role="dialog"]')!;
-  await click("取消", dialog);
+  await next();
+  controls.enough = false;
+  await startRecording();
+  expect(api.start.mock.lastCall?.[0]).toMatchObject({
+    operation: "preflight",
+    selectedIds: [1, 2],
+  });
+  await click("取消", dialog("磁盘空间不足"));
 
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain("fixture.dem");
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
-  expect(button("开始录制").disabled).toBe(false);
+  await act(async () => drop({ handle: "zip-source", name: "fixture.zip" }));
+  await click("取消", dialog("选择要导入的 Demo"));
+  expect(dialogs()).toHaveLength(0);
   expect(api.start).toHaveBeenLastCalledWith(
     { operation: "archive_list" },
     ["zip-source"],
     undefined,
   );
+  await goStep("导入");
+  expect(demo().textContent).toContain("fixture.dem");
+  await goStep("选择");
+  expect(picks().map(checked)).toEqual([true, true]);
+  await goStep("录制");
+  expect(button("开始录制").disabled).toBe(false);
+  controls.enough = true;
+  await startRecording();
+  expect(api.start.mock.calls.at(-2)).toEqual([
+    expect.objectContaining({ operation: "preflight", selectedIds: [1, 2] }),
+    ["fixture-demo", "fixture-output", "fixture-work"],
+    ["fixture-cs2", "fixture-hlae", "fixture-ffmpeg"],
+  ]);
 });
 
 it("显示解压百分比，拒绝并发拖入并在取消后保留原 Demo", async () => {
@@ -852,21 +1035,19 @@ it("显示解压百分比，拒绝并发拖入并在取消后保留原 Demo", as
   const { api, controls, drop } = fixture();
   controls.extracting = true;
   await act(async () => root.render(<Cs2Workbench api={api} />));
-  await click("选择 Demo");
+  await click("选择文件");
   await act(async () => drop({ handle: "zip-source", name: "fixture.zip" }));
-  expect(container.querySelector(".cs2-progress")?.textContent).toContain("正在解压…");
-  expect(container.querySelector(".cs2-progress")?.textContent).toContain("54%");
-  expect(
-    container.querySelector<HTMLProgressElement>('progress[aria-label="解压进度"]')?.value,
-  ).toBe(54);
+  expect(demo().textContent).toContain("正在解压…");
+  expect(demo().textContent).toContain("54%");
+  expect(getByRole("progressbar", "解压进度")).toHaveProperty("value", 54);
 
   await act(async () => drop({ handle: "new-drop", name: "另一个合成回放.dem" }));
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe("正在解压，请稍候或先取消");
+  expect(getByRole("alert").textContent).toBe("正在解压，请稍候或先取消");
   await click("取消解压");
   expect(api.cancel).toHaveBeenCalledWith("extract-task");
   await act(async () => vi.advanceTimersByTimeAsync(650));
 
-  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain("fixture.dem");
+  expect(demo().textContent).toContain("fixture.dem");
   expect(container.textContent).not.toContain("另一个合成回放.dem");
   expect(button("解析 Demo").disabled).toBe(false);
   expect(api.start).not.toHaveBeenCalledWith(
@@ -881,13 +1062,15 @@ it("关闭已导入的 Demo 会交还宿主授权并清除当前 Demo 信息", a
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await act(async () => drop({ handle: "zip-source", name: "fixture.zip" }));
   await click("解析 Demo");
+  await goStep("导入");
   await click("关闭 Demo");
 
   expect(api.closeDemo).toHaveBeenCalledWith("imported-demo");
-  expect(container.querySelector(".cs2-demo-row")?.textContent).toContain("拖入 .dem");
-  expect(container.querySelector(".cs2-demo-row")?.textContent).not.toContain("fixture.DEM");
+  expect(demo().textContent).toContain("拖入 Demo 或压缩包");
+  expect(demo().textContent).not.toContain("fixture.DEM");
   expect(container.textContent).not.toContain("合成玩家");
   expect(button("解析 Demo").disabled).toBe(true);
+  expect(button("选择", steps()).disabled).toBe(true);
 });
 
 it("环境检查期间立即显示拖入的 Demo，检查完成后才读取新文件", async () => {
@@ -903,14 +1086,11 @@ it("环境检查期间立即显示拖入的 Demo，检查完成后才读取新�
   );
 
   await act(async () => drop({ handle: "startup-drop", name: "启动时拖入.dem" }));
-  const demoRow = container.querySelector(".cs2-demo-row");
-  expect(demoRow?.textContent).toContain("启动时拖入.dem");
-  expect(demoRow?.textContent).toContain("等待当前步骤完成后读取");
+  expect(demo().textContent).toContain("启动时拖入.dem");
+  expect(demo().textContent).toContain("等待当前步骤完成后读取");
   expect(api.start).toHaveBeenCalledTimes(1);
 
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(650);
-  });
+  await act(async () => vi.advanceTimersByTimeAsync(650));
   expect(api.start).not.toHaveBeenCalledWith(
     { operation: "demo_metadata" },
     ["fixture-demo"],
@@ -921,8 +1101,8 @@ it("环境检查期间立即显示拖入的 Demo，检查完成后才读取新�
     ["startup-drop"],
     undefined,
   );
-  expect(demoRow?.textContent).toContain("启动时拖入.dem");
-  expect(demoRow?.textContent).not.toContain("等待当前步骤完成后读取");
+  expect(demo().textContent).toContain("启动时拖入.dem");
+  expect(demo().textContent).not.toContain("等待当前步骤完成后读取");
   expect(button("解析 Demo").disabled).toBe(false);
 });
 
@@ -930,24 +1110,21 @@ it("解析期间立即更新排队的文件名，完成后读取最后拖入的 
   vi.useFakeTimers();
   const { api, drop } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
-  await click("选择 Demo");
+  await click("选择文件");
   api.progress.mockResolvedValueOnce({ status: "running" });
   await click("解析 Demo");
   expect(api.start).toHaveBeenLastCalledWith({ operation: "inspect" }, ["fixture-demo"], undefined);
 
   await act(async () => drop({ handle: "first-drop", name: "第一份合成回放.dem" }));
-  const demoRow = container.querySelector(".cs2-demo-row");
-  expect(demoRow?.textContent).toContain("第一份合成回放.dem");
-  expect(demoRow?.textContent).toContain("等待当前步骤完成后读取");
+  expect(demo().textContent).toContain("第一份合成回放.dem");
+  expect(demo().textContent).toContain("等待当前步骤完成后读取");
   await act(async () => drop({ handle: "last-drop", name: "最后一份合成回放.dem" }));
-  expect(demoRow?.textContent).toContain("最后一份合成回放.dem");
-  expect(demoRow?.textContent).not.toContain("第一份合成回放.dem");
+  expect(demo().textContent).toContain("最后一份合成回放.dem");
+  expect(demo().textContent).not.toContain("第一份合成回放.dem");
   expect(button("解析 Demo").disabled).toBe(true);
   expect(api.start).toHaveBeenLastCalledWith({ operation: "inspect" }, ["fixture-demo"], undefined);
 
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(650);
-  });
+  await act(async () => vi.advanceTimersByTimeAsync(650));
   expect(api.start).not.toHaveBeenCalledWith(
     { operation: "demo_metadata" },
     ["first-drop"],
@@ -958,62 +1135,73 @@ it("解析期间立即更新排队的文件名，完成后读取最后拖入的 
     ["last-drop"],
     undefined,
   );
-  expect(demoRow?.textContent).toContain("最后一份合成回放.dem");
-  expect(demoRow?.textContent).not.toContain("等待当前步骤完成后读取");
+  expect(demo().textContent).toContain("最后一份合成回放.dem");
+  expect(demo().textContent).not.toContain("等待当前步骤完成后读取");
   expect(container.textContent).not.toContain("合成玩家");
   expect(button("解析 Demo").disabled).toBe(false);
 });
 
-it("编辑平台或时间都会清除之前的空间预检，提交时使用编辑后的命名字段", async () => {
-  const { api } = fixture();
+it("编辑平台和时间后使用新值重新预检，空时间阻止录制", async () => {
+  const { api, controls } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
   await click("全选");
-  await click("检查磁盘空间");
-  expect(button("开始录制").disabled).toBe(false);
-
+  await next();
+  controls.enough = false;
+  await startRecording();
+  expect(api.start.mock.lastCall?.[0]).toMatchObject({
+    operation: "preflight",
+    platform: "5E",
+    matchTime: "2026-12-01_2130",
+  });
+  await click("去设置更换目录", dialog("磁盘空间不足"));
+  expect(document.activeElement).toBe(getByRole("heading", "输出"));
   await select("平台", "FACEIT");
-  expect(button("开始录制").disabled).toBe(true);
-  await click("检查磁盘空间");
-  expect(button("开始录制").disabled).toBe(false);
   await editTime("");
-  expect(button("检查磁盘空间").disabled).toBe(true);
-  await editTime("2026-12-03T09:25");
-  expect(field("用于命名的时间").textContent).toContain("手动填写");
+  await returnFromSettings();
   expect(button("开始录制").disabled).toBe(true);
-  await click("检查磁盘空间");
-  await click("开始录制");
+  expect(container.textContent).toContain("请填写有效的比赛时间");
+  await readSettings();
+  await editTime("2026-12-03T09:25");
+  expect(getByRole("region", "输出").textContent).toContain("手动填写");
+  await returnFromSettings();
+  controls.enough = true;
+  await startRecording();
+  const naming = { platform: "FACEIT", matchTime: "2026-12-03_0925" };
+  expect(api.start.mock.calls.at(-2)?.[0]).toMatchObject({ operation: "preflight", ...naming });
   expect(api.start).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      operation: "record",
-      platform: "FACEIT",
-      matchTime: "2026-12-03_0925",
-    }),
+    expect.objectContaining({ operation: "record", ...naming }),
     ["fixture-demo", "fixture-output", "fixture-work"],
     ["fixture-cs2", "fixture-hlae", "fixture-ffmpeg"],
   );
 });
 
-it("录制中锁定解析，取消后展示正当发布的单段和未完成明细", async () => {
+it("录制中锁定步骤和设置，取消后恢复并展示已发布单段及未完成明细", async () => {
   vi.useFakeTimers();
   const { api, controls } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
   await click("全选");
-  await click("检查磁盘空间");
+  await next();
   controls.recording = true;
-  await click("开始录制");
-  expect(button("解析 Demo").disabled).toBe(true);
+  await startRecording();
+  expect(allByRole("button", undefined, steps())).toHaveLength(4);
+  expect(
+    allByRole("button", undefined, steps()).every(
+      (control) => (control as HTMLButtonElement).disabled,
+    ),
+  ).toBe(true);
+  expect(button("设置").disabled).toBe(true);
   expect(container.textContent).toContain("第 2 / 3 段");
+  expect(allByRole("combobox", "画面比例")).toHaveLength(0);
   await click("取消录制");
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(660);
-  });
+  await act(async () => vi.advanceTimersByTimeAsync(660));
   expect(api.cancel).toHaveBeenCalledWith("record-task");
-  expect(container.textContent).toContain("已取消录制");
-  expect(container.textContent).toContain("001.mp4");
-  expect(container.textContent).toContain("未完成的片段");
-  expect(button("解析 Demo").disabled).toBe(false);
+  expect(getByRole("heading", "已取消录制")).toBeTruthy();
+  expect(button("用系统播放器打开 001.mp4")).toBeTruthy();
+  expect(getByRole("region", "未完成的片段").textContent).toContain("录制被取消");
+  expect(button("导入", steps()).disabled).toBe(false);
+  expect(button("设置").disabled).toBe(false);
 });
 
 it("录制中和结束后都展示警告原因，只使用宿主提供的结构化字段", async () => {
@@ -1022,7 +1210,7 @@ it("录制中和结束后都展示警告原因，只使用宿主提供的结构�
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
   await click("全选");
-  await click("检查磁盘空间");
+  await next();
   const warning = {
     code: "CS2_BATCH_TAKE",
     highlightId: 2,
@@ -1033,23 +1221,22 @@ it("录制中和结束后都展示警告原因，只使用宿主提供的结构�
   } as const;
   controls.warnings = [warning];
   controls.recording = true;
-  await click("开始录制");
-  const visibleWarnings = () => container.querySelector('[aria-labelledby="recording-warnings"]');
+  await startRecording();
+  const visibleWarnings = () => allByRole("region", "整批录制警告")[0];
   expect(visibleWarnings()?.textContent).toContain(
     "片段 2 · 主视角 · 会话第 1 段 · 开录窗口已过，第一人称视角未就绪",
   );
   expect(visibleWarnings()?.textContent).not.toContain(warning.message);
   await click("取消录制");
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(660);
-  });
-  expect(container.textContent).toContain("已取消录制");
+  await act(async () => vi.advanceTimersByTimeAsync(660));
+  expect(getByRole("heading", "已取消录制")).toBeTruthy();
   expect(visibleWarnings()?.textContent).toContain("第一人称视角未就绪");
 
   controls.warnings = [];
-  await click("检查磁盘空间");
-  await click("开始录制");
-  expect(visibleWarnings()).toBeNull();
+  await click("再录一次");
+  await next();
+  await startRecording();
+  expect(visibleWarnings()).toBeUndefined();
 });
 
 it("HLAE 版本过低时提示升级，保持空间预检关闭", async () => {
@@ -1060,6 +1247,8 @@ it("HLAE 版本过低时提示升级，保持空间预检关闭", async () => {
     cs2: { selected: { ...selected }, candidates: { hlae: path("hlae") } },
   }));
   await act(async () => root.render(<Cs2Workbench api={api} />));
+  await click(/^录制环境未就绪/u);
+  expect(document.activeElement).toBe(getByRole("heading", "录制环境"));
   api.start.mockImplementationOnce(async () => {
     responses.set("old-hlae", {
       status: "failed",
@@ -1070,8 +1259,115 @@ it("HLAE 版本过低时提示升级，保持空间预检关闭", async () => {
   await click("确认探测到的 HLAE");
   expect(api.pick).toHaveBeenCalledWith("hlae", "detected");
   expect(container.textContent).toContain("请更新到 HLAE 2.193.2 或更新版本");
+  await returnFromSettings();
   await demoAndDirectories();
   await click("全选");
-  expect(button("检查磁盘空间").disabled).toBe(true);
+  await next();
   expect(button("开始录制").disabled).toBe(true);
+  expect(container.textContent).toContain("请先确认 CS2、HLAE 和 FFmpeg 路径");
+  expect(api.start.mock.calls.some(([request]) => operationOf(request) === "preflight")).toBe(
+    false,
+  );
+});
+
+it("仅到达过的步骤可点击，来回切换保留玩家、选择、逐段 X 光和录制选项", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  expect(button("导入", steps()).getAttribute("aria-current")).toBe("step");
+  for (const step of ["选择", "录制", "结果"]) expect(button(step, steps()).disabled).toBe(true);
+  await demoAndDirectories();
+  await choosePlayer(1);
+  expect(button("选择", steps()).getAttribute("aria-current")).toBe("step");
+  expect(button("下一步").disabled).toBe(true);
+  await toggle(rowPick(1));
+  await toggle(rowXray(1));
+  const footerSummary = () => getByRole("group", "步骤操作").textContent;
+  expect(footerSummary()).toContain("已选 1 段 · 约 12 秒");
+  await toggle(rowPick(2));
+  expect(footerSummary()).toContain("已选 2 段 · 约 16 秒");
+  await next();
+  await select("画面比例", "4:3-stretched", "4:3 拉伸");
+  await toggleSwitch("去掉所有界面（只保留准星）");
+  const launches = api.start.mock.calls.length;
+  await goStep("导入");
+  expect(demo().textContent).toContain("fixture.dem");
+  await next();
+  expect(getByRole("combobox", "玩家")).toHaveProperty("value", players[1]!.steamid64);
+  expect(picks().map(checked)).toEqual([true, true]);
+  expect(checked(rowXray(1))).toBe(true);
+  await goStep("录制");
+  expect(getByRole("combobox", "画面比例").textContent).toContain("4:3 拉伸");
+  expect(checked(switchControl("去掉所有界面（只保留准星）"))).toBe(true);
+  expect(api.start.mock.calls).toHaveLength(launches);
+});
+
+it("结果页再录一次保留选择，更换 Demo 会清空并回到导入", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await toggle(rowPick(2));
+  await toggle(rowXray(2));
+  await next();
+  await startRecording();
+  await click("再录一次");
+  expect(button("选择", steps()).getAttribute("aria-current")).toBe("step");
+  expect(picks().map(checked)).toEqual([false, true]);
+  expect(checked(rowXray(2))).toBe(true);
+  await goStep("结果");
+  await click("换个 Demo");
+  expect(api.closeDemo).toHaveBeenCalledWith("fixture-demo");
+  expect(button("导入", steps()).getAttribute("aria-current")).toBe("step");
+  expect(button("选择", steps()).disabled).toBe(true);
+  expect(button("结果", steps()).disabled).toBe(true);
+  expect(demo().textContent).toContain("拖入 Demo 或压缩包");
+});
+
+it("设置支持返回及 Esc，未保存的准星输入阻止 Esc 返回", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await readSettings();
+  expect(getByRole("navigation", "当前路径").textContent).toContain("CS2 高光");
+  await click("设置准星分享码");
+  const label = "我的准星分享码";
+  await editInput(label, "合成未保存输入");
+  const pressEscape = () =>
+    act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+  await pressEscape();
+  expect(getByRole("heading", "设置")).toBeTruthy();
+  expect(api.saveCrosshairCode).not.toHaveBeenCalled();
+  await editInput(label, "");
+  await pressEscape();
+  expect(button("导入", steps()).getAttribute("aria-current")).toBe("step");
+  await readSettings();
+  await returnFromSettings();
+  expect(button("导入", steps()).getAttribute("aria-current")).toBe("step");
+});
+
+it("录制选项仍在修改后保存，重新打开恢复原值", async () => {
+  vi.useFakeTimers();
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  await next();
+  await toggleSwitch("录制受害者视角与合集");
+  await readSettings();
+  await editInput("受害者死亡后的秒数", "2.5");
+  await toggleCheckBox("保留原始 TGA / WAV");
+  await act(async () => vi.advanceTimersByTimeAsync(310));
+  expect(api.saveSettings.mock.lastCall?.[0]).toEqual({
+    ...defaults,
+    victimCompilation: true,
+    victimAfter: "2.5",
+    keepRaw: true,
+  });
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await readSettings();
+  expect(input("受害者死亡后的秒数").value).toBe("2.5");
+  expect(checked(checkBox("保留原始 TGA / WAV"))).toBe(true);
 });

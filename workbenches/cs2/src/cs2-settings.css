@@ -1,0 +1,103 @@
+.cs2-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  inline-size: min(100%, 48rem);
+  block-size: 100%;
+  min-block-size: 0;
+  overflow: clip;
+  margin-inline: auto;
+  padding-inline: var(--space-6);
+}
+
+.cs2-settings-header[data-slot="page-header"] {
+  padding-inline: 0;
+  border-color: var(--divider);
+  background: var(--background);
+}
+
+.cs2-settings-body {
+  display: grid;
+  align-content: start;
+  gap: var(--space-6);
+  min-block-size: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--input) transparent;
+  padding: var(--space-4) var(--space-2) var(--space-8);
+}
+
+.cs2-back-icon {
+  font-size: var(--type-20);
+  line-height: 1;
+}
+
+.cs2-settings-breadcrumb ol {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.cs2-settings-breadcrumb li + li::before {
+  margin-inline-end: var(--space-2);
+  content: "/";
+}
+
+.cs2-settings-group,
+.cs2-settings-tools,
+.cs2-settings-tools li,
+.cs2-settings-naming {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.cs2-settings-group + .cs2-settings-group {
+  padding-block-start: var(--space-6);
+  border-block-start: 1px solid var(--divider);
+}
+
+.cs2-settings-group h2 {
+  font-size: var(--type-16);
+  font-weight: var(--weight-semibold);
+}
+
+.cs2-settings-tools li {
+  gap: var(--space-1);
+  justify-items: start;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--corner-md);
+  background: var(--card);
+}
+
+.cs2-settings-tools .cs2-action-row {
+  width: 100%;
+}
+
+.cs2-settings-fields {
+  min-inline-size: 0;
+  padding-block-start: 0;
+}
+
+.cs2-settings-naming {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+.cs2-settings-crosshair-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.cs2-settings-crosshair-actions > :first-child {
+  margin-inline-end: auto;
+}
+
+@media (max-width: 700px) {
+  .cs2-settings {
+    padding-inline: var(--space-4);
+  }
+}

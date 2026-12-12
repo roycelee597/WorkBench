@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@workbench/ui";
+import { Button, Dialog } from "@workbench/ui";
 import {
   WorkbenchError,
   type Cs2DemoHandle,
@@ -38,10 +38,17 @@ import {
   type Tool,
 } from "./api";
 import { DemoArchiveDialog } from "./DemoArchiveDialog";
-import { RecordingOptions } from "./RecordingOptions";
+import { Cs2Settings } from "./Cs2Settings";
+import { ImportStep } from "./ImportStep";
+import { DiskSpaceDetails, RecordingOptions } from "./RecordingOptions";
 import { RecordingOutputs } from "./RecordingOutputs";
+import { RecordingProgress } from "./RecordingProgress";
+import { SelectStep } from "./SelectStep";
+import { WizardIcon } from "./WizardIcon";
+import { WizardStepper, type WizardStep } from "./WizardStepper";
+import { conciseDuration, hideShareCodes } from "./cs2-display";
 
-const toolNames = { cs2: "CS2", hlae: "HLAE", ffmpeg: "FFmpeg" };
+const stepKinds = ["import", "select", "record", "result"] as const;
 const typeNames: Record<string, string> = {
   multikill: "多杀",
   clutch: "残局",
@@ -65,11 +72,6 @@ const isTool = (role: PathRole): role is Tool => tools.some((tool) => tool === r
 
 function isAdditionalClip(row: Highlight) {
   return row.types.includes("sniper") || row.types.includes("kill");
-}
-
-function rowTitle(row: Highlight) {
-  const kind = row.types.includes("sniper") ? "狙杀" : row.types.includes("kill") ? "击杀" : "高光";
-  return `${kind} ${row.id}`;
 }
 
 function rowKey(row: Highlight) {
@@ -154,7 +156,6 @@ interface Plan {
   paths: string[];
   execPaths: string[];
   input: Record<string, JsonValue>;
-  key: string;
 }
 
 export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
@@ -165,10 +166,13 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     entries: DemoArchiveEntry[];
   } | null>(null);
   const [demoNaming, setDemoNaming] = useState<(DemoNaming & { handle: string }) | null>(null);
+  const [demoSizeBytes, setDemoSizeBytes] = useState<number | null>(null);
   const [candidates, setCandidates] = useState<Candidates>({});
   const [verified, setVerified] = useState<Partial<Record<Tool, ToolCheck>>>({});
   const [available, setAvailable] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(true);
+  const [step, setStep] = useState<WizardStep>(0);
+  const [reached, setReached] = useState<WizardStep>(0);
+  const [settingsPage, setSettingsPage] = useState<"root" | "environment" | "output" | null>(null);
   const [settings, setSettings] = useState<Settings>(defaults);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [myCrosshairCode, setMyCrosshairCode] = useState<string | null>(null);
@@ -179,11 +183,12 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [xrayOverrides, setXrayOverrides] = useState<Map<number, boolean>>(() => new Map());
-  const [space, setSpace] = useState<{ key: string; value: SpaceCheck } | null>(null);
+  const [space, setSpace] = useState<SpaceCheck | null>(null);
   const [action, setAction] = useState<Action | null>("setup");
   const [progress, setProgress] = useState<TaskState["progress"]>();
   const [warnings, setWarnings] = useState<EngineWarning[]>([]);
   const [recordId, setRecordId] = useState<string | null>(null);
+  const [recordStartedAt, setRecordStartedAt] = useState<number | null>(null);
   const [extractId, setExtractId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [output, setOutput] = useState<{
@@ -196,6 +201,11 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const working = useRef(false);
   const extracting = useRef(false);
   const pendingDemo = useRef<Cs2DemoHandle | null>(null);
+
+  function reachStep(next: WizardStep) {
+    setStep(next);
+    setReached((current) => (next > current ? next : current));
+  }
 
   function loadPendingDemo() {
     if (working.current || !pendingDemo.current) return;
@@ -222,6 +232,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         setAction(null);
         setProgress(undefined);
         setRecordId(null);
+        setRecordStartedAt(null);
         setExtractId(null);
         setCancelling(false);
         loadPendingDemo();
@@ -246,7 +257,11 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     return track(taskId, signal);
   }
 
-  function setCurrentDemo(demo: Cs2DemoHandle | null, metadata?: DemoNaming) {
+  function setCurrentDemo(
+    demo: Cs2DemoHandle | null,
+    metadata?: DemoNaming,
+    options?: { sizeBytes?: number | null; preserveResult?: boolean },
+  ) {
     setPaths((previous) => {
       const next = { ...previous };
       if (demo) next.demo = { handle: demo.handle, name: demo.name };
@@ -262,18 +277,26 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         : null,
     );
     setPlayers(null);
+    setDemoSizeBytes(options?.sizeBytes ?? null);
     setPlayerId("");
     setInspection(null);
     setSelected(new Set());
     setXrayOverrides(new Map());
     setFilter("");
     setSpace(null);
+    if (!options?.preserveResult) {
+      setStep(0);
+      setReached(0);
+      setOutput(null);
+      setWarnings([]);
+      setSettingsPage(null);
+    }
   }
 
-  async function chooseDemo(demo: Cs2DemoHandle, signal: AbortSignal) {
+  async function chooseDemo(demo: Cs2DemoHandle, signal: AbortSignal, preserveResult = false) {
     const { handle } = demo;
     setAction("metadata");
-    setCurrentDemo(demo);
+    setCurrentDemo(demo, undefined, { preserveResult });
     try {
       const state = await start({ operation: "demo_metadata" }, [handle], signal);
       const naming = requirePayload<DemoNaming>(state, "metadata");
@@ -284,14 +307,16 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     }
   }
 
-  async function extractDemo(archive: Cs2DemoHandle, entryId: number, signal: AbortSignal) {
+  async function extractDemo(archive: Cs2DemoHandle, entry: DemoArchiveEntry, signal: AbortSignal) {
     signal.throwIfAborted();
     extracting.current = true;
     setAction("archive-extract");
     setProgress(undefined);
     let taskId: string | undefined;
     try {
-      ({ taskId } = await api.start({ operation: "archive_extract", entryId }, [archive.handle]));
+      ({ taskId } = await api.start({ operation: "archive_extract", entryId: entry.id }, [
+        archive.handle,
+      ]));
       signal.throwIfAborted();
       setExtractId(taskId);
       const state = await track(taskId, signal);
@@ -306,7 +331,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       if (!demo?.handle || !demo.name || !metadata) {
         throw new Error("未能接收解压后的 Demo。");
       }
-      setCurrentDemo(demo, metadata);
+      setCurrentDemo(demo, metadata, { sizeBytes: entry.sizeBytes });
     } finally {
       extracting.current = false;
       if (signal.aborted && taskId) void api.cancel(taskId).catch(() => undefined);
@@ -323,7 +348,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     const state = await start({ operation: "archive_list" }, [demo.handle], signal);
     if (pendingDemo.current) return;
     const entries = requireArchiveEntries(state);
-    if (entries.length === 1) await extractDemo(demo, entries[0]!.id, signal);
+    if (entries.length === 1) await extractDemo(demo, entries[0]!, signal);
     else setArchiveChoice({ source: demo, entries });
   }
 
@@ -349,6 +374,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     setCancelling(false);
     const result = payload<BatchResult>(state, "batch") ?? null;
     setOutput({ recording: bookmark, status: state.status, result });
+    reachStep(3);
     if (state.error && state.status !== "cancelled") {
       setError(displayError(new WorkbenchError(state.error.code, state.error.message)));
     }
@@ -382,10 +408,12 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     setAvailable(probe.value.available);
     if (!probe.value.available) throw new Error(probe.value.error ?? "CS2 引擎暂不可用。");
 
+    let restored = false;
     if (saved.status === "fulfilled" && saved.value) {
       setAction("record");
       try {
         await finishRecording(saved.value, signal);
+        restored = true;
       } catch (caught) {
         if (!(caught instanceof WorkbenchError && caught.code === "NOT_FOUND")) throw caught;
         void api.saveBookmark(null).catch(() => undefined);
@@ -396,13 +424,12 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     } else if (saved.status === "rejected") {
       setError(displayError(saved.reason));
     }
-    let ready = true;
     for (const tool of tools) {
       const path = savedPaths[tool];
-      if (!path || !(await validateTool(tool, path, signal))) ready = false;
+      if (path) await validateTool(tool, path, signal);
     }
-    if (ready) setSetupOpen(false);
-    if (savedPaths.demo && !pendingDemo.current) await chooseDemo(savedPaths.demo, signal);
+    if (savedPaths.demo && !pendingDemo.current)
+      await chooseDemo(savedPaths.demo, signal, restored);
   }
 
   useEffect(() => {
@@ -516,6 +543,8 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         setInspection(parsed);
         const addedRows = recordingRows(parsed, content).filter(isAdditionalClip);
         setSelected(new Set(addedRows.map((row) => row.id)));
+      } else {
+        reachStep(1);
       }
     });
   }
@@ -547,8 +576,6 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const types = [...new Set(highlights.flatMap((highlight) => highlight.types))];
   const visible = highlights.filter((highlight) => !filter || highlight.types.includes(filter));
   const highlightXray = (id: number) => xrayOverrides.get(id) ?? settings.xray;
-  const counts = new Map<string, number>();
-  for (const player of players ?? []) counts.set(player.name, (counts.get(player.name) ?? 0) + 1);
   const naming = demoNaming?.handle === paths.demo?.handle ? demoNaming : null;
 
   const environmentBlocked = !available
@@ -586,11 +613,10 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
       ...configuration,
       ...(!highlightsOnly && { recordingContent: { ...content } }),
     };
-    plan = { paths: read, execPaths: execute, input, key: JSON.stringify([read, execute, input]) };
+    plan = { paths: read, execPaths: execute, input };
   }
-  const activeSpace = plan && space?.key === plan.key ? space.value : null;
 
-  function preflight() {
+  function record() {
     if (!plan) return;
     const request = plan;
     launch("preflight", async (signal) => {
@@ -601,17 +627,17 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         signal,
         request.execPaths,
       );
-      setSpace({ key: request.key, value: requirePayload<SpaceCheck>(state, "preflight") });
-    });
-  }
-
-  function record() {
-    if (!plan || !activeSpace?.sufficient) return;
-    const request = plan;
-    launch("record", async (signal) => {
+      const spaceCheck = requirePayload<SpaceCheck>(state, "preflight");
+      if (!spaceCheck.sufficient) {
+        setSpace(spaceCheck);
+        return;
+      }
+      signal.throwIfAborted();
+      setAction("record");
+      setProgress(undefined);
+      setRecordStartedAt(Date.now());
       setOutput(null);
       setWarnings([]);
-      setSpace(null);
       const { taskId } = await api.start(
         { operation: "record", ...request.input, ...(myCrosshairCode && { myCrosshairCode }) },
         request.paths,
@@ -654,340 +680,312 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     });
   }
 
-  const done = progress?.done ?? 0;
-  const total = progress?.total ?? 0;
+  const recording = action === "record";
+  const displayStep = recording ? 2 : step;
   const current = progress?.message ?? progress?.current;
   const stage = progress?.stage && stageLabel[progress.stage];
   const showingExtraction = action === "archive-extract";
+  const selectedDuration = highlights.reduce(
+    (seconds, row) => (selected.has(row.id) ? seconds + row.duration_s : seconds),
+    0,
+  );
+  const emptySelection = !hasContent
+    ? "未选择录制内容。"
+    : !inspection
+      ? "选择玩家后，即可查看可录制的片段。"
+      : !highlights.length
+        ? highlightsOnly
+          ? "该玩家没有符合默认规则的高光。"
+          : "该玩家没有符合所选录制内容的片段。"
+        : "没有符合当前筛选条件的片段。";
+  const selectionSummary = selected.size
+    ? "已选 " + selected.size + " 段 · 约 " + conciseDuration(selectedDuration)
+    : hasContent
+      ? highlightsOnly
+        ? "已选 0 段 · 请选择至少一个高光。"
+        : "已选 0 段 · 请选择至少一个片段。"
+      : "请至少选择一种录制内容";
+  const summary = pendingDemoName
+    ? pendingDemoName + " · 等待当前步骤完成后读取"
+    : displayStep === 0
+      ? (demoName ?? "请选择 Demo")
+      : displayStep === 3
+        ? output?.result
+          ? "已发布 " + output.result.segments.length + " 个单段"
+          : ""
+        : selectionSummary;
+
+  const warningDetails = warnings.length > 0 && (
+    <section className="cs2-result-group" aria-labelledby="recording-warnings">
+      <h3 id="recording-warnings">整批录制警告</h3>
+      <ul>
+        {warnings.map(({ highlightId, perspective, take, reason }, index) => (
+          <li key={index}>
+            片段 {highlightId} · {perspective === "victim" ? "受害者视角" : "主视角"} · 会话第{" "}
+            {take} 段 · {warningLabel[reason]}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+
+  const updateSettings = (patch: Partial<Settings>) =>
+    setSettings((previous) => ({ ...previous, ...patch }));
+
+  if (settingsPage) {
+    return (
+      <Cs2Settings
+        paths={paths}
+        candidates={candidates}
+        verified={verified}
+        available={available}
+        busy={busy}
+        settings={settings}
+        naming={naming}
+        crosshairSaved={myCrosshairCode !== null}
+        focusEnvironment={settingsPage === "environment"}
+        focusOutput={settingsPage === "output"}
+        error={error ? hideShareCodes(error) : null}
+        onBack={() => setSettingsPage(null)}
+        onDetect={detect}
+        onPick={pick}
+        onChange={updateSettings}
+        onNamingChange={(patch) => {
+          setDemoNaming((previous) => (previous ? { ...previous, ...patch } : null));
+          setSpace(null);
+        }}
+        onCrosshairSave={updateCrosshairCode}
+      />
+    );
+  }
 
   return (
-    <main className="cs2-page">
-      <header className="cs2-header">
-        <h1>CS2 高光</h1>
-        <p>解析本地 Demo，选择片段并导出录制合集。</p>
-      </header>
-
-      <details
-        className="cs2-panel cs2-setup"
-        open={setupOpen}
-        onToggle={(event) => setSetupOpen(event.currentTarget.open)}
-      >
-        <summary>
-          <span>录制环境</span>
-          <span className="cs2-quiet">已验证 {toolCount} / 3</span>
-        </summary>
-        <div className="cs2-setup-body">
-          <div className="cs2-action-row">
-            <p className="cs2-quiet">
-              本模块包含完全信任的本地引擎。录制会以 <code>-insecure</code> 启动
-              CS2，期间请勿进入启用 VAC 的服务器。请先打开并登录 Steam，并退出正在运行的 CS2。
-            </p>
-            <Button size="sm" variant="outline" disabled={busy} onClick={detect}>
-              重新探测
-            </Button>
-          </div>
-          <ul className="cs2-tools">
-            {tools.map((tool) => (
-              <li key={tool}>
-                <div className="cs2-action-row">
-                  <strong>{toolNames[tool]}</strong>
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => pick(tool)}>
-                    浏览 {toolNames[tool]}
-                  </Button>
-                </div>
-                <p className="cs2-path" title={paths[tool]?.path ?? candidates[tool]?.path}>
-                  {paths[tool]?.path ??
-                    paths[tool]?.name ??
-                    candidates[tool]?.path ??
-                    "未探测到本地安装"}
-                </p>
-                {verified[tool] ? (
-                  <p className={verified[tool].ok ? "cs2-quiet" : "cs2-problem"}>
-                    {verified[tool].label}
-                  </p>
-                ) : (
-                  candidates[tool] && (
-                    <Button
-                      size="sm"
-                      variant="default"
-                      disabled={busy || !available}
-                      onClick={() => pick(tool, "detected")}
-                    >
-                      确认探测到的 {toolNames[tool]}
-                    </Button>
-                  )
-                )}
-                {tool === "hlae" && <p className="cs2-quiet">需要 HLAE 2.193.2 或更新版本。</p>}
-              </li>
-            ))}
-          </ul>
-        </div>
-      </details>
-
-      {error && (
-        <div className="cs2-error" role="alert">
-          {error}
-        </div>
+    <main className="cs2-wizard">
+      <WizardStepper
+        step={displayStep}
+        reached={reached}
+        locked={busy}
+        onStep={setStep}
+        onSettings={() => setSettingsPage("root")}
+      />
+      {!recording && toolCount !== tools.length && (
+        <button
+          className="cs2-environment-banner"
+          type="button"
+          disabled={busy}
+          onClick={() => setSettingsPage("environment")}
+        >
+          <WizardIcon name="alert" />
+          <span>录制环境未就绪</span>
+          <span className="cs2-banner-detail">
+            已验证 {toolCount} / {tools.length} · 去设置
+          </span>
+        </button>
       )}
-
-      {action && (
-        <section className="cs2-panel cs2-progress" aria-label="任务进度" aria-live="polite">
-          <div className="cs2-section-heading">
-            <h2>{stage || actionLabel[action]}</h2>
-            {(recordId || showingExtraction) && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={cancelling || (showingExtraction && !extractId)}
-                onClick={cancel}
-              >
-                {cancelling ? "正在取消…" : showingExtraction ? "取消解压" : "取消录制"}
-              </Button>
-            )}
+      <div className="cs2-stage" data-step={stepKinds[displayStep]}>
+        {error && (
+          <div className="cs2-inline-alert" role="alert">
+            {hideShareCodes(error)}
           </div>
-          <p className="cs2-quiet">
-            {typeof current === "string" && current ? current : "正在处理，请稍候。"}
-          </p>
-          {showingExtraction ? (
+        )}
+        {displayStep === 0 && (
+          <ImportStep
+            name={demoName ? hideShareCodes(demoName) : undefined}
+            sizeBytes={demoSizeBytes}
+            pending={pendingDemoName !== null}
+            imported={Boolean(paths.demo)}
+            busy={busy}
+            status={
+              action
+                ? action === "inspect"
+                  ? "正在解析 Demo，请稍候。"
+                  : typeof current === "string" && current
+                    ? current
+                    : actionLabel[action]
+                : undefined
+            }
+            extraction={
+              showingExtraction
+                ? { percent: Math.min(progress?.done ?? 0, 100), cancellable: extractId !== null }
+                : null
+            }
+            cancelling={cancelling}
+            onPick={() => pick("demo")}
+            onClose={closeDemo}
+            onCancel={cancel}
+          />
+        )}
+        {displayStep === 1 && (
+          <SelectStep
+            players={players ?? []}
+            playerId={playerId}
+            content={content}
+            busy={busy}
+            inspecting={action === "highlights"}
+            rows={visible}
+            filter={filter}
+            types={types}
+            typeName={typeName}
+            selected={selected}
+            xray={settings.xray}
+            xrayOverrides={xrayOverrides}
+            empty={emptySelection}
+            onPlayer={inspect}
+            onContent={updateRecordingContent}
+            onFilter={setFilter}
+            onToggle={toggle}
+            onXray={(id, checked) =>
+              setXrayOverrides((previous) => new Map(previous).set(id, checked))
+            }
+            onSelectAll={() =>
+              setSelected((previous) => new Set([...previous, ...visible.map((row) => row.id)]))
+            }
+            onClear={() => setSelected(new Set())}
+          />
+        )}
+        {displayStep === 2 &&
+          (recording ? (
             <>
-              <progress max={100} value={Math.min(done, 100)} aria-label="解压进度" />
-              <span className="cs2-quiet">{Math.min(done, 100)}%</span>
+              <RecordingProgress
+                startedAt={recordStartedAt}
+                progress={progress}
+                stage={stage || undefined}
+              />
+              {warningDetails}
             </>
-          ) : total > 0 ? (
-            <>
-              <progress max={total} value={Math.min(done, total)} aria-label="任务完成进度" />
-              <span className="cs2-quiet">
-                {action === "record" && total > 1 && progress?.stage !== "batch-compose"
-                  ? `第 ${Math.min(done + 1, total)} / ${total} 段`
-                  : `${done} / ${total}`}
-              </span>
-            </>
-          ) : null}
-        </section>
-      )}
-
-      <div className="cs2-layout">
-        <section className="cs2-panel" aria-labelledby="demo-highlights">
-          <div className="cs2-section-heading">
-            <h2 id="demo-highlights">Demo 和高光</h2>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => pick("demo")}>
-              选择 Demo
-            </Button>
-          </div>
-          <div className="cs2-demo-row">
-            <div className="cs2-demo-selection" aria-live="polite">
-              <span className="cs2-path" title={demoName}>
-                {demoName ?? "拖入 .dem、.zip、.dem.gz 或 .dem.bz2"}
-              </span>
-              {pendingDemoName !== null && (
-                <small className="cs2-quiet">等待当前步骤完成后读取</small>
-              )}
-            </div>
-            <div className="cs2-button-group">
-              {paths.demo && (
-                <Button size="sm" variant="ghost" disabled={busy} onClick={closeDemo}>
-                  关闭 Demo
-                </Button>
-              )}
-              <Button
-                size="sm"
-                disabled={busy || !paths.demo || !available}
-                onClick={() => inspect()}
-              >
-                解析 Demo
-              </Button>
-            </div>
-          </div>
-          {players && (
-            <label className="cs2-field">
-              <span>玩家</span>
-              <select
-                value={playerId}
-                disabled={busy || !players.length}
-                onChange={(event) => inspect(event.currentTarget.value)}
-              >
-                <option value="" disabled>
-                  {players.length ? "请选择玩家" : "未找到可选玩家"}
-                </option>
-                {players.map((player) => (
-                  <option key={player.steamid64} value={player.steamid64}>
-                    {player.name}
-                    {(counts.get(player.name) ?? 0) > 1 ? ` · ${player.steamid64}` : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {highlights.length ? (
-            <>
-              <div className="cs2-highlight-controls">
-                <label className="cs2-field">
-                  <span>筛选类型</span>
-                  <select
-                    value={filter}
-                    disabled={busy}
-                    onChange={(event) => setFilter(event.currentTarget.value)}
-                  >
-                    <option value="">全部类型</option>
-                    {types.map((type) => (
-                      <option key={type} value={type}>
-                        {typeName(type)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="cs2-button-group">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || !visible.length}
-                    onClick={() =>
-                      setSelected(
-                        (previous) => new Set([...previous, ...visible.map((row) => row.id)]),
-                      )
-                    }
-                  >
-                    {filter ? "全选当前列表" : "全选"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy || !selected.size}
-                    onClick={() => setSelected(new Set())}
-                  >
-                    全不选
-                  </Button>
-                </div>
-              </div>
-              <div className="cs2-table-frame">
-                <table className="cs2-highlights">
-                  <thead>
-                    <tr>
-                      <th scope="col">选择</th>
-                      <th scope="col">编号</th>
-                      <th scope="col">X 光</th>
-                      <th scope="col">回合</th>
-                      <th scope="col">类型与标签</th>
-                      <th scope="col">时长</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visible.map((highlight) => (
-                      <tr key={rowKey(highlight)} data-checked={selected.has(highlight.id)}>
-                        <td>
-                          <input
-                            type="checkbox"
-                            aria-label={`选择${rowTitle(highlight)}`}
-                            checked={selected.has(highlight.id)}
-                            disabled={busy}
-                            onChange={(event) => toggle(highlight.id, event.currentTarget.checked)}
-                          />
-                        </td>
-                        <td>{highlight.id}</td>
-                        <td>
-                          <input
-                            type="checkbox"
-                            aria-label={`显示${rowTitle(highlight)} 的 X 光轮廓`}
-                            checked={highlightXray(highlight.id)}
-                            disabled={busy}
-                            onChange={(event) => {
-                              const checked = event.currentTarget.checked;
-                              setXrayOverrides((previous) =>
-                                new Map(previous).set(highlight.id, checked),
-                              );
-                            }}
-                          />
-                        </td>
-                        <td>{highlight.round}</td>
-                        <td>
-                          {highlight.types.map(typeName).join(" · ")}
-                          {highlight.tags.length > 0 && (
-                            <small className="cs2-tags">
-                              {highlight.tags.map(typeName).join(" · ")}
-                            </small>
-                          )}
-                        </td>
-                        <td className="cs2-duration">{highlight.duration_s.toFixed(1)} 秒</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          ) : inspection ? (
-            hasContent && (
-              <p className="cs2-empty">
-                {highlightsOnly
-                  ? "该玩家没有符合默认规则的高光。"
-                  : "该玩家没有符合所选录制内容的片段。"}
-              </p>
-            )
           ) : (
-            !busy && <p className="cs2-empty">解析 Demo 并选择玩家后，即可查看高光。</p>
-          )}
-        </section>
-
-        <RecordingOptions
-          paths={paths}
-          settings={settings}
-          content={content}
-          naming={naming}
-          busy={busy}
-          pickedCount={selected.size}
-          blocked={blocked}
-          space={activeSpace}
-          crosshairSaved={myCrosshairCode !== null}
-          onPick={pick}
-          onChange={(patch) => setSettings((previous) => ({ ...previous, ...patch }))}
-          onContentChange={updateRecordingContent}
-          onCrosshairSave={updateCrosshairCode}
-          onNamingChange={(patch) => {
-            setDemoNaming((previous) => (previous ? { ...previous, ...patch } : null));
-            setSpace(null);
-          }}
-          onCheck={preflight}
-          onRecord={record}
-        />
+            <RecordingOptions
+              settings={settings}
+              output={paths.output}
+              busy={busy}
+              preflighting={action === "preflight"}
+              blocked={blocked}
+              onChange={updateSettings}
+              onSettings={() =>
+                setSettingsPage(toolCount !== tools.length || !available ? "environment" : "output")
+              }
+            />
+          ))}
+        {displayStep === 3 && output && (
+          <>
+            <RecordingOutputs
+              {...output}
+              busy={busy}
+              onOpen={(path) =>
+                launch("open", async () => {
+                  await api.openOutput(output.recording.taskId, path);
+                })
+              }
+            />
+            {warningDetails}
+          </>
+        )}
       </div>
-
-      {warnings.length > 0 && (
-        <section className="cs2-panel" aria-labelledby="recording-warnings">
-          <h2 id="recording-warnings">整批录制警告</h2>
-          <ul>
-            {warnings.map(({ highlightId, perspective, take, reason }, index) => (
-              <li key={index}>
-                片段 {highlightId} · {perspective === "victim" ? "受害者视角" : "主视角"} · 会话第{" "}
-                {take} 段 · {warningLabel[reason]}
-              </li>
+      <footer className="cs2-footer" role="group" aria-label="步骤操作">
+        <div className="cs2-footer-back">
+          {displayStep > 0 && !recording && (
+            <Button
+              variant="ghost"
+              onClick={() => setStep((displayStep - 1) as WizardStep)}
+              disabled={busy}
+            >
+              <WizardIcon name="back" />
+              上一步
+            </Button>
+          )}
+        </div>
+        <div
+          className="cs2-footer-summary"
+          aria-live="polite"
+          title={summary ? hideShareCodes(summary) : undefined}
+        >
+          {!recording && hideShareCodes(summary)}
+        </div>
+        <div className="cs2-footer-actions">
+          {displayStep === 0 && (
+            <Button
+              disabled={busy || !paths.demo || !available}
+              loading={action === "inspect"}
+              onClick={() => (players === null ? inspect() : reachStep(1))}
+            >
+              {players === null ? "解析 Demo" : "下一步"}
+            </Button>
+          )}
+          {displayStep === 1 && (
+            <Button
+              disabled={busy || !hasContent || !selected.size}
+              aria-label="下一步"
+              onClick={() => reachStep(2)}
+            >
+              下一步
+            </Button>
+          )}
+          {displayStep === 2 &&
+            (recording ? (
+              <Button variant="outline" disabled={!recordId || cancelling} onClick={cancel}>
+                {cancelling ? "正在取消…" : "取消录制"}
+              </Button>
+            ) : (
+              <Button disabled={busy || !plan} loading={action === "preflight"} onClick={record}>
+                开始录制
+              </Button>
             ))}
-          </ul>
-        </section>
+          {displayStep === 3 && (
+            <>
+              <Button
+                disabled={busy}
+                variant="outline"
+                onClick={() => (paths.demo ? closeDemo() : setCurrentDemo(null))}
+              >
+                换个 Demo
+              </Button>
+              <Button
+                disabled={busy || !paths.demo}
+                onClick={() => (players === null ? inspect() : reachStep(1))}
+              >
+                再录一次
+              </Button>
+            </>
+          )}
+        </div>
+      </footer>
+      {space && (
+        <Dialog
+          open
+          onOpenChange={(open) => !open && setSpace(null)}
+          title="磁盘空间不足"
+          description="录制需要额外的磁盘空间。可更换目录后重试。"
+          footer={
+            <>
+              <Button variant="outline" onClick={() => setSpace(null)}>
+                取消
+              </Button>
+              <Button
+                onClick={() => {
+                  setSpace(null);
+                  setSettingsPage("output");
+                }}
+              >
+                去设置更换目录
+              </Button>
+            </>
+          }
+        >
+          <DiskSpaceDetails {...space} />
+        </Dialog>
       )}
-
       {archiveChoice && (
         <DemoArchiveDialog
           key={archiveChoice.source.handle}
-          archiveName={archiveChoice.source.name}
+          archiveName={hideShareCodes(archiveChoice.source.name)}
           entries={archiveChoice.entries}
           onCancel={() => setArchiveChoice(null)}
           onConfirm={(entryId) => {
+            const entry = archiveChoice.entries.find((candidate) => candidate.id === entryId);
+            if (!entry) return;
             setArchiveChoice(null);
-            launch("archive-extract", (signal) =>
-              extractDemo(archiveChoice.source, entryId, signal),
-            );
+            launch("archive-extract", (signal) => extractDemo(archiveChoice.source, entry, signal));
           }}
-        />
-      )}
-
-      {output && (
-        <RecordingOutputs
-          {...output}
-          busy={busy}
-          onOpen={(path) =>
-            launch("open", async () => {
-              await api.openOutput(output.recording.taskId, path);
-            })
-          }
         />
       )}
     </main>
