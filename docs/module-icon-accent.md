@@ -24,7 +24,7 @@
 
 ## 本地验收
 
-1. 用 `pnpm official:package` 构建随附的模块包。检查两份 `.wbpkg` 内的 `manifest.json`，CS2 为 `0.1.10`、`crosshair`、`orange`，金融为 `0.1.1`、`line-chart`、`green`。
+1. 用 `pnpm official:package` 构建随附的模块包。检查两份 `.wbpkg` 内的版本与各自的源码清单一致，CS2 外观为 `crosshair`、`orange`，金融为 `line-chart`、`green`。
 2. 按 [主界面设计规范的手动验证步骤](ui-foundation.md#手动验证)配置独立标识和数据目录，使用新建的测试目录运行 `tauri dev`。
 3. 在侧栏检查综合、AI、金融、CS2 的方块，收起后悬停或用 Tab 聚焦，确认提示名称和选中标记。依次切换浅色、深色，检查文字和图标。
 4. 打开金融或 CS2，核对宿主页头和侧栏的图标一致。在「设置 → 模块管理」检查模块名旁的图标和版本。
