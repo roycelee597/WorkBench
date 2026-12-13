@@ -8,6 +8,7 @@
 | ---------------------------- | -------------------------------------- | ------------------------------------- |
 | ① 导入                       | [浅色](light-import.jpg)               | [深色](dark-import.jpg)               |
 | ② 选择                       | [浅色](light-select.jpg)               | [深色](dark-select.jpg)               |
+| ② 选择 · X 光单独设置        | [浅色](light-select-xray-override.jpg) | [深色](dark-select-xray-override.jpg) |
 | ③ 录制选项                   | [浅色](light-record.jpg)               | [深色](dark-record.jpg)               |
 | ③ 录制中                     | [浅色](light-progress.jpg)             | [深色](dark-progress.jpg)             |
 | ③ 磁盘空间不足               | [浅色](light-space.jpg)                | [深色](dark-space.jpg)                |
