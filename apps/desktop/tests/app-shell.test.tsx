@@ -25,7 +25,6 @@ const mock = vi.hoisted(() => ({
   resolve: vi.fn(),
   complete: vi.fn(),
   snooze: vi.fn(),
-  financeOpen: vi.fn(),
   financeRuntime: vi.fn(),
   financeInstalled: true,
   settingsData: new Map<string, unknown>(),
@@ -127,7 +126,7 @@ vi.mock("@workbench/general", async () => {
   };
 });
 vi.mock("../src/core/finance/finance-host", () => ({
-  financeHost: { startRuntime: mock.financeRuntime, openReminder: mock.financeOpen },
+  financeHost: { startRuntime: mock.financeRuntime },
 }));
 vi.mock("../src/shell/FinanceStartupPrompt", () => ({ FinanceStartupPrompt: () => null }));
 vi.mock("../src/runtime/ModuleLoader", () => ({
@@ -240,7 +239,6 @@ beforeEach(async () => {
   mock.quickStart.mockResolvedValue(undefined);
   mock.aiStart.mockResolvedValue(undefined);
   mock.financeRuntime.mockReturnValue(() => undefined);
-  mock.financeOpen.mockResolvedValue(undefined);
   mock.scheduler.mockResolvedValue({ stop: mock.schedulerStop });
   mock.financeInstalled = true;
   mock.invoke.mockReset().mockImplementation(async (command: string) => {
@@ -381,7 +379,7 @@ describe("核心工作台与已安装模块的 Shell", () => {
     expect(mock.settingsData.get("core.sidebar.collapsed")).toBe(false);
     expect(sidebar().getAttribute("data-collapsed")).toBe("false");
   });
-  it("金融未安装时不启动金融运行时，AI 入口和失效提醒处理正常", async () => {
+  it("金融未安装时不启动金融运行时，旧金融提醒沿用综合入口", async () => {
     await act(async () => root.unmount());
     mock.financeInstalled = false;
     mock.financeRuntime.mockClear();
@@ -399,8 +397,12 @@ describe("核心工作台与已安装模块的 Shell", () => {
     await act(async () => {
       await mock.noticeAction!({ kind: "open", occurrenceId: "o2" });
     });
-    expect(mock.financeOpen).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("金融指标模块未安装或已停用");
+    expect(mock.openReminder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reminderId: "finance-reminder",
+      }),
+    );
+    expect(selected()).toBe("综合工作台");
   });
   it("AI 快捷键先显示主窗，等待综合保存后才切换，并能重复聚焦", async () => {
     await click("金融指标");
@@ -482,7 +484,7 @@ describe("核心工作台与已安装模块的 Shell", () => {
 });
 
 describe("已有通知和托盘跳转回归", () => {
-  it("AI 中收到综合提醒或漏报会回综合，金融提醒仍打开金融来源", async () => {
+  it("AI 中收到普通提醒、旧金融提醒或漏报均回综合", async () => {
     await click("AI 助手");
     mock.resolve.mockResolvedValue({
       reminderId: "general-reminder",
@@ -503,8 +505,12 @@ describe("已有通知和托盘跳转回归", () => {
     await act(async () => {
       await mock.noticeAction!({ kind: "open", occurrenceId: "o2" });
     });
-    expect(mock.financeOpen).toHaveBeenCalledWith("finance-reminder");
-    expect(selected()).toBe("金融指标");
+    expect(mock.openReminder).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        reminderId: "finance-reminder",
+      }),
+    );
+    expect(selected()).toBe("综合工作台");
     await act(async () => {
       await mock.noticeAction!({ kind: "missed", count: 3 });
     });

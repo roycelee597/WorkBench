@@ -1,0 +1,174 @@
+"""用合成数据验证已有缓存自动补齐新增指数。"""
+
+import io
+import json
+from datetime import datetime
+
+import pytest
+import respx
+
+from finance_engine import __version__
+from finance_engine.engine import update
+from finance_engine.protocol import Protocol
+from finance_engine.sources.tushare import URL
+
+from .conftest import TOKEN, request_body, response
+
+ORIGINAL_CODES = ("000300.SH", "000001.SH", "399006.SZ")
+HISTORY_STARTS = {"000905.SH": 20070115, "000852.SH": 20141017, "000688.SH": 20200723}
+MARKET_DAYS = (
+    20050104,
+    20070112,
+    20070115,
+    20141016,
+    20141017,
+    20141020,
+    20200722,
+    20200723,
+    20200724,
+    20260724,
+    20260727,
+    20260728,
+)
+TODAY = MARKET_DAYS[-1]
+
+
+def valuation_quote(code, day):
+    return {
+        "ts_code": code,
+        "trade_date": str(day),
+        "pe": 20,
+        "pe_ttm": 15 if day == TODAY else 25,
+        "pb": 1.5 if day == TODAY else (2 if day == HISTORY_STARTS.get(code) else 1),
+    }
+
+
+@respx.mock
+def test_update_existing_cache_fetches_new_index_histories_once(db, client):
+    with db.conn:
+        db.conn.execute("UPDATE meta SET value='0.1.1' WHERE key='engine_version'")
+        for code in ORIGINAL_CODES:
+            for day in MARKET_DAYS:
+                db.conn.execute(
+                    "INSERT INTO index_valuation VALUES (?,?,?,?,?,?)",
+                    (code, day, 10, 11, 12, "tushare"),
+                )
+                db.mark("index_valuation." + code, day, "ok", 1)
+
+    output = io.StringIO()
+    calls = []
+
+    def handler(request):
+        body = request_body(request)
+        api, params, fields = body["api_name"], body["params"], body["fields"].split(",")
+        if api == "trade_cal":
+            rows = [{"cal_date": str(day), "is_open": 1} for day in MARKET_DAYS]
+        elif api == "index_dailybasic":
+            code = params["ts_code"]
+            stage = next(
+                event["stage"]
+                for line in reversed(output.getvalue().splitlines())
+                if (event := json.loads(line))["type"] == "stage"
+            )
+            calls.append((stage, code, int(params["start_date"]), int(params["end_date"])))
+            assert {"pe_ttm", "pb"} <= set(fields)
+            assert params["limit"] == 3000
+            rows = [
+                valuation_quote(code, day)
+                for day in MARKET_DAYS
+                if max(HISTORY_STARTS.get(code, 20050101), int(params["start_date"]))
+                <= day
+                <= int(params["end_date"])
+            ]
+        elif api == "index_daily":
+            rows = [
+                {"ts_code": params["ts_code"], "trade_date": str(day), "close": 1000}
+                for day in MARKET_DAYS
+                if int(params["start_date"]) <= day <= int(params["end_date"])
+            ]
+        elif api == "stock_basic":
+            rows = (
+                [
+                    {
+                        "ts_code": "600001.SH",
+                        "name": "合成",
+                        "exchange": "SSE",
+                        "market": "主板",
+                        "list_date": "20100101",
+                        "list_status": "L",
+                    }
+                ]
+                if params["list_status"] == "L"
+                else []
+            )
+        else:
+            rows = [
+                {
+                    "ts_code": "600001.SH",
+                    "trade_date": params["trade_date"],
+                    "close": 12,
+                    "amount": 1000,
+                    "adj_factor": 1,
+                }
+            ]
+        return response(fields, rows)
+
+    respx.post(URL).mock(side_effect=handler)
+    now = datetime.fromisoformat("2026-07-28T20:00:00+08:00")
+    assert update(db.path, client, Protocol(output, TOKEN), now) == 0
+    assert {code for stage, code, *_ in calls if stage == "index"} == {
+        *ORIGINAL_CODES,
+        *HISTORY_STARTS,
+    }
+    assert [call for call in calls if call[0] == "backfill"] == [
+        ("backfill", code, MARKET_DAYS[0], MARKET_DAYS[-4]) for code in HISTORY_STARTS
+    ]
+    events = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert events[-1]["status"] == "ok"
+    assert [
+        (event["done"], event["total"])
+        for event in events
+        if event["type"] == "progress" and event["stage"] == "backfill"
+    ] == [(1, 3), (2, 3), (3, 3)]
+    assert db.conn.execute("SELECT value FROM meta WHERE key='engine_version'").fetchone()[0] == (
+        __version__
+    )
+
+    for code, first in HISTORY_STARTS.items():
+        assert (
+            db.conn.execute(
+                "SELECT min(trade_date) FROM index_valuation WHERE ts_code=?", (code,)
+            ).fetchone()[0]
+            == first
+        )
+        assert set(
+            events[-1]["through"][f"valuation.{code}.{metric}.raw"] for metric in ("pb", "pe_ttm")
+        ) == {str(TODAY)}
+        assert (
+            db.conn.execute(
+                "SELECT status FROM dataset_status WHERE dataset=? AND trade_date=?",
+                ("index_valuation." + code, MARKET_DAYS[0]),
+            ).fetchone()[0]
+            == "empty"
+        )
+
+    latest = dict(
+        db.conn.execute(
+            "SELECT series_key,value FROM indicator_values "
+            "WHERE series_key LIKE 'valuation.000688.SH.%' AND trade_date=?",
+            (TODAY,),
+        ).fetchall()
+    )
+    assert latest["valuation.000688.SH.pe_ttm.raw"] == 15
+    assert latest["valuation.000688.SH.pb.raw"] == 1.5
+    assert latest["valuation.000688.SH.pe_ttm.pct_10y"] == pytest.approx(20)
+    assert latest["valuation.000688.SH.pb.pct_10y"] == pytest.approx(80)
+    assert latest["valuation.000688.SH.pe_ttm.pct_5y"] == pytest.approx(100 / 3)
+
+    calls.clear()
+    output.seek(0)
+    output.truncate(0)
+    assert update(db.path, client, Protocol(output, TOKEN), now) == 0
+    assert len(calls) == 6
+    assert all(stage == "index" and first == MARKET_DAYS[-3] for stage, _, first, _ in calls)
+    assert json.loads(output.getvalue().splitlines()[-1])["new_dates"] == {}

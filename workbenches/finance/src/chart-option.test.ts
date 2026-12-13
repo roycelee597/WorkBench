@@ -5,11 +5,12 @@ import {
   DataZoomComponent,
   GridComponent,
   LegendComponent,
+  MarkAreaComponent,
   MarkLineComponent,
   TooltipComponent,
 } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
-import { buildChartOption } from "./chart-option";
+import { buildChartOption as makeChartOption, readFinanceChartColors } from "./chart-option";
 import { monthlyAverage } from "./monthly";
 import { dayTime, rangeStart } from "./series-view";
 
@@ -18,10 +19,49 @@ use([
   GridComponent,
   DataZoomComponent,
   LegendComponent,
+  MarkAreaComponent,
   MarkLineComponent,
   TooltipComponent,
   SVGRenderer,
 ]);
+
+const palettes: Record<"light" | "dark", Record<string, string>> = {
+  light: {
+    "--foreground": "#161d2b",
+    "--border": "#dfe4eb",
+    "--primary": "#186843",
+    "--subtle-foreground": "#5b687a",
+    "--destructive": "#ad2436",
+    "--destructive-subtle": "#fdecef",
+    "--warning": "#854900",
+    "--card": "#ffffff",
+    "--primary-subtle": "#e2f5ea",
+  },
+  dark: {
+    "--foreground": "#ecf1fa",
+    "--border": "#344052",
+    "--primary": "#90dfa9",
+    "--subtle-foreground": "#9eacc1",
+    "--destructive": "#ffacb6",
+    "--destructive-subtle": "#452532",
+    "--warning": "#ffd085",
+    "--card": "#191f2c",
+    "--primary-subtle": "#1c392d",
+  },
+};
+
+function buildChartOption(
+  ...[series, overlay, thresholds, view]: Parameters<typeof makeChartOption>
+) {
+  const palette = palettes[view.dark ? "dark" : "light"];
+  return makeChartOption(
+    series,
+    overlay,
+    thresholds,
+    view,
+    readFinanceChartColors({ getPropertyValue: (name) => ` ${palette[name] ?? ""} ` }),
+  );
+}
 
 const points = [
   { trade_date: 20261104, value: 40 },
@@ -53,6 +93,7 @@ it("保留缺值，叠加副轴并显示默认阈值与三年缩放范围", () =
         [dayTime(20261106), 44.2],
       ],
       markLine: { data: [{ yAxis: 45 }] },
+      markArea: { data: [[{ yAxis: 45 }, {}]] },
     },
     { yAxisIndex: 1 },
   ]);
@@ -60,6 +101,52 @@ it("保留缺值，叠加副轴并显示默认阈值与三年缩放范围", () =
   expect(option.yAxis).toMatchObject([{ scale: true, dataMin: 45, dataMax: 45 }, {}]);
   expect(option.yAxis).not.toMatchObject([{ min: 0, max: 100 }, {}]);
   expect(option).toMatchSnapshot();
+});
+
+it.each([false, true])("按主题变量绘制阈值上下区域（dark=%s）", (dark) => {
+  const theme = palettes[dark ? "dark" : "light"];
+  const option = buildChartOption(
+    points,
+    [],
+    [
+      { level: 80, label: "偏贵", direction: "above" },
+      { level: 20, label: "便宜", direction: "below" },
+    ],
+    {
+      name: "估值",
+      percent: true,
+      percentile: true,
+      decimals: 1,
+      dark,
+      range: "all",
+      first: 20261104,
+      last: 20261106,
+    },
+  );
+  expect(option.tooltip).toMatchObject({
+    backgroundColor: theme["--card"],
+    textStyle: { color: theme["--foreground"] },
+  });
+  expect(option.series).toMatchObject([
+    {
+      lineStyle: { color: theme["--primary"] },
+      markLine: { lineStyle: { color: theme["--destructive"] } },
+      markArea: {
+        itemStyle: { color: theme["--destructive-subtle"], opacity: 0.55 },
+        data: [
+          [{ yAxis: 80 }, {}],
+          [{}, { yAxis: 20 }],
+        ],
+      },
+    },
+  ]);
+  const chart = init(null, undefined, { renderer: "svg", ssr: true, width: 500, height: 350 });
+  try {
+    chart.setOption(option);
+    expect(chart.renderToSVGString()).toContain(`fill="${theme["--destructive-subtle"]}"`);
+  } finally {
+    chart.dispose();
+  }
 });
 
 it("占比纵轴随缩放范围收紧，仍包含高于当前数据的阈值", () => {
@@ -125,7 +212,7 @@ it.each(["日线", "月均"])("%s模式下叠加线按日期定位并在缺口�
     ]);
     chart.setOption(option);
     const svg = chart.renderToSVGString();
-    const overlayPath = svg.match(/<path d="([^"]+)"[^>]*stroke="#75867f"[^>]*>/g);
+    const overlayPath = svg.match(/<path d="([^"]+)"[^>]*stroke="#5b687a"[^>]*>/g);
     expect(overlayPath?.some((path) => (path.match(/M-?\d/g) ?? []).length === 2)).toBe(true);
   } finally {
     chart.dispose();
@@ -197,7 +284,7 @@ it.each([false, true])("备用点的日线／月均和叠加线保留来源标�
   const chart = init(null, undefined, { renderer: "svg", ssr: true, width: 500, height: 350 });
   try {
     chart.setOption(option);
-    expect(chart.renderToSVGString().match(/fill="#f0c477"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(chart.renderToSVGString().match(/fill="#ffd085"/g)?.length).toBeGreaterThanOrEqual(2);
   } finally {
     chart.dispose();
   }

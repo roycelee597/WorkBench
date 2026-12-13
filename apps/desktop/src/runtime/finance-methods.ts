@@ -1,4 +1,5 @@
 import type { FinanceModuleSnapshot, FinanceModuleThreshold } from "@workbench/sdk";
+import { FINANCE_VALUATION_INDICES } from "@workbench/sdk";
 import { z } from "zod";
 import {
   financeOperations,
@@ -36,7 +37,10 @@ const preference = z.discriminatedUnion("field", [
   z.strictObject({ field: z.literal("valuationWindow"), value: z.enum(["5y", "10y", "all"]) }),
   z.strictObject({ field: z.literal("valuationMetric"), value: z.enum(["pe_ttm", "pb"]) }),
   z.strictObject({ field: z.literal("valuationView"), value: z.enum(["percentile", "raw"]) }),
-  z.strictObject({ field: z.literal("valuationIndex"), value: z.union([z.literal(""), key]) }),
+  z.strictObject({
+    field: z.literal("valuationIndex"),
+    value: z.union([z.literal(""), z.enum(FINANCE_VALUATION_INDICES.map(({ value }) => value))]),
+  }),
   z.strictObject({ field: z.literal("indicator"), value: z.union([z.literal(""), key]) }),
 ]);
 

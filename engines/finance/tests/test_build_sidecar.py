@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from finance_engine import __version__
+
 script = Path(__file__).resolve().parents[1] / "scripts/build_sidecar.py"
 spec = importlib.util.spec_from_file_location("build_sidecar", script)
 assert spec is not None and spec.loader is not None
@@ -70,7 +72,9 @@ def test_build_smoke_only_runs_version_and_reports_measurement(
     def version(command, **kwargs):
         calls.append((command, kwargs))
         assert command == [str(tmp_path / (builder.NAME + ".exe")), "--version"]
-        return b'{"type":"hello","engine_version":"0.1.1","schema_version":1}'
+        return json.dumps(
+            {"type": "hello", "engine_version": __version__, "schema_version": 1}
+        ).encode()
 
     monkeypatch.setattr(builder.subprocess, "run", package)
     monkeypatch.setattr(builder.subprocess, "check_output", version)
@@ -84,6 +88,7 @@ def test_build_smoke_only_runs_version_and_reports_measurement(
     )
     result = json.loads(capsys.readouterr().out)
     assert result["bytes"] == 9
+    assert result["engine_version"] == __version__
     assert result["with_akshare"] is False
     assert result["startup_seconds"] >= 0
     assert len(calls) == 2

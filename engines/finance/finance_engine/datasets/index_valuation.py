@@ -1,4 +1,4 @@
-"""三个指数独立跟踪完成情况，缺少一个指数不妨碍另两个。"""
+"""每个指数独立跟踪完成情况和历史起点。"""
 
 from ..db import Database
 from ..errors import EngineError

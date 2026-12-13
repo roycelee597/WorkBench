@@ -78,22 +78,22 @@ it("金融卸载原子清除私有状态并保留用户设置和共享提醒墓�
     hysteresis: 1,
     label: "旧版提醒阈值",
   });
-  await data.financeAlertStates.commit(
-    [
-      {
-        next: {
-          threshold_id: threshold.id,
-          threshold_version: threshold.updated_at,
-          breached: true,
-          evaluated_through: 20261123,
-          last_crossed_date: 20261123,
-          last_reminder_id: null,
-        },
-        previous: undefined,
-      },
-    ],
-    [],
-  );
+  await db.batch([
+    {
+      query: `INSERT INTO finance_alert_states
+        (id, created_at, updated_at, device_id, threshold_id, threshold_version,
+         breached, evaluated_through, last_crossed_date)
+        VALUES (?, ?, ?, ?, ?, ?, 1, 20261123, 20261123)`,
+      values: [
+        "legacy-state",
+        clock.now,
+        clock.now,
+        data.deviceId,
+        threshold.id,
+        threshold.updated_at,
+      ],
+    },
+  ]);
   const reminder = await data.reminders.create({
     title: "金融阈值越线",
     notes: "待清空",

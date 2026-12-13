@@ -21,6 +21,18 @@ export type FinanceChartOption = ComposeOption<
 >;
 
 export const overlayName = "沪深300 收盘";
+export const financeChartTokens = {
+  ink: "--foreground",
+  grid: "--border",
+  primary: "--primary",
+  muted: "--subtle-foreground",
+  threshold: "--destructive",
+  thresholdArea: "--destructive-subtle",
+  backup: "--warning",
+  surface: "--card",
+  selection: "--primary-subtle",
+} as const;
+type ChartColors = Record<keyof typeof financeChartTokens, string>;
 type Threshold = { level: number; label: string; direction: "above" | "below" };
 type ChartView = {
   name: string;
@@ -38,18 +50,26 @@ function formatTip(value: unknown, percent: boolean, decimals: number): string {
   return displayValue(typeof last === "number" ? last : undefined, percent, decimals);
 }
 
+export function readFinanceChartColors(
+  style: Pick<CSSStyleDeclaration, "getPropertyValue"> = getComputedStyle(document.documentElement),
+): ChartColors {
+  return Object.fromEntries(
+    Object.entries(financeChartTokens).map(([key, name]) => [
+      key,
+      style.getPropertyValue(name).trim(),
+    ]),
+  ) as ChartColors;
+}
+
 export function buildChartOption(
   series: (FinancePoint | MonthlyPoint)[],
   overlay: FinancePoint[],
   thresholds: Threshold[],
   view: ChartView,
+  colors = readFinanceChartColors(),
 ): FinanceChartOption {
-  const ink = view.dark ? "#d8e4dc" : "#34443a";
-  const grid = view.dark ? "#334238" : "#e2eae4";
-  const primary = view.dark ? "#8bd5b2" : "#27785b";
-  const muted = view.dark ? "#a1b1aa" : "#75867f";
-  const warning = view.dark ? "#ffad9f" : "#a84236";
-  const backup = view.dark ? "#f0c477" : "#8a5d13";
+  const { ink, grid, primary, muted, threshold, thresholdArea, backup, surface, selection } =
+    colors;
   const startValue = rangeStart(view.range, view.first, view.last);
   const endValue = dayTime(view.last);
   const share = view.percent && !view.percentile;
@@ -79,6 +99,7 @@ export function buildChartOption(
   const pointData = series.map(plotPoint);
   return {
     useUTC: true,
+    darkMode: view.dark,
     animation: false,
     grid: { left: 56, right: overlay.length ? 62 : 24, top: 46, bottom: 72 },
     legend: {
@@ -90,7 +111,7 @@ export function buildChartOption(
       trigger: "axis",
       renderMode: "richText",
       confine: true,
-      backgroundColor: view.dark ? "#233029" : "#ffffff",
+      backgroundColor: surface,
       borderColor: grid,
       textStyle: { color: ink },
     },
@@ -140,7 +161,7 @@ export function buildChartOption(
         height: 26,
         borderColor: grid,
         textStyle: { color: ink },
-        fillerColor: view.dark ? "#8bd5b240" : "#27785b26",
+        fillerColor: selection,
       },
     ],
     series: [
@@ -160,12 +181,21 @@ export function buildChartOption(
         markLine: {
           silent: true,
           symbol: "none",
-          lineStyle: { type: "dashed", color: warning },
-          label: { position: "insideEndTop", color: warning, formatter: "{b}" },
+          lineStyle: { type: "dashed", color: threshold },
+          label: { position: "insideEndTop", color: threshold, formatter: "{b}" },
           data: thresholds.map(({ level, label, direction }) => ({
             yAxis: level,
             name: `${label} ${direction === "above" ? ">" : "<"} ${displayValue(level, view.percent, view.decimals)}`,
           })),
+        },
+        markArea: {
+          silent: true,
+          label: { show: false },
+          itemStyle: { color: thresholdArea, opacity: 0.55 },
+          // 留空的一侧沿对应坐标轴延伸，缩放后仍显示阈值外的区域。
+          data: thresholds.map(({ level, direction }) =>
+            direction === "above" ? [{ yAxis: level }, {}] : [{}, { yAxis: level }],
+          ),
         },
       },
       ...(overlay.length

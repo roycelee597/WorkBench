@@ -11,7 +11,11 @@ import type {
 } from "./finance-protocol";
 
 export type * from "./finance-protocol";
-export { outsideFinanceThreshold } from "./finance-protocol";
+export {
+  FINANCE_VALUATION_INDICES,
+  isValuationIndex,
+  outsideFinanceThreshold,
+} from "./finance-protocol";
 
 export const MODULE_PROTOCOL = "workbench-module-v1";
 export const MODULE_CHANNEL_PARAM = "wb-channel";

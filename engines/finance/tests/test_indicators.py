@@ -87,7 +87,7 @@ def test_valuation_windows_no_lookahead_invalid_pe_and_manual_rank():
         )
         for window in ("pct_5y", "pct_10y", "pct_all")
     }
-    assert first == {"pct_5y": 20090703, "pct_10y": 20140103, "pct_all": 20080103}
+    assert first == {"pct_5y": 20050103, "pct_10y": 20050103, "pct_all": 20080103}
     past = valuation_points("000300.SH", rows[:-5])
     assert {(p.key, p.day): p.value for p in past} == {
         (p.key, p.day): p.value for p in points if p.day <= rows[-6]["trade_date"]
@@ -104,8 +104,21 @@ def test_valuation_windows_no_lookahead_invalid_pe_and_manual_rank():
     assert all(p.value is not None for p in invalid if ".pb." in p.key)
 
 
-def test_metadata_nine_defaults_and_24_valuation_series():
+def test_metadata_forty_eight_valuation_series_in_order_with_existing_defaults():
     metadata = [indicator.meta() for indicator in INDICATORS]
     assert sum(len(meta["default_thresholds"]) for meta in metadata) == 9
     assert metadata[0]["views"]["default"] == "daily"
-    assert len(metadata[2]["series"]) == 24
+    assert len(metadata[2]["series"]) == 48
+    assert metadata[2]["dimensions"]["indices"] == [
+        {"value": "000300.SH", "label": "沪深300"},
+        {"value": "000905.SH", "label": "中证500"},
+        {"value": "000852.SH", "label": "中证1000"},
+        {"value": "000001.SH", "label": "上证指数"},
+        {"value": "399006.SZ", "label": "创业板指"},
+        {"value": "000688.SH", "label": "科创50"},
+    ]
+    assert {threshold["series_key"] for threshold in metadata[2]["default_thresholds"]} == {
+        "valuation.000300.SH.pe_ttm.pct_10y",
+        "valuation.000001.SH.pe_ttm.pct_10y",
+        "valuation.399006.SZ.pe_ttm.pct_10y",
+    }

@@ -1,13 +1,13 @@
 {
   "id": "com.royce.workbench.finance",
   "name": "金融指标",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "icon": "line-chart",
   "accent": "green",
   "entry": "index.html",
   "minHostVersion": "0.1.0",
   "permissions": ["engine", "finance"],
-  "description": "在本机更新、绘制金融指标，并通过 WorkBench 提醒越线。",
+  "description": "在本机更新、绘制金融指标，并在图表和指标详情中标注越线。",
   "author": { "name": "Royce Lee" },
   "license": "MIT",
   "engine": {

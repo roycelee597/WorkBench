@@ -3,6 +3,7 @@
 exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1`] = `
 {
   "animation": false,
+  "darkMode": false,
   "dataZoom": [
     {
       "endValue": 1793923200000,
@@ -12,15 +13,15 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
       "xAxisIndex": 0,
     },
     {
-      "borderColor": "#e2eae4",
+      "borderColor": "#dfe4eb",
       "bottom": 12,
       "endValue": 1793923200000,
-      "fillerColor": "#27785b26",
+      "fillerColor": "#e2f5ea",
       "filterMode": "filter",
       "height": 26,
       "startValue": 1699228800000,
       "textStyle": {
-        "color": "#34443a",
+        "color": "#161d2b",
       },
       "type": "slider",
       "xAxisIndex": 0,
@@ -38,7 +39,7 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
       "沪深300 收盘",
     ],
     "textStyle": {
-      "color": "#34443a",
+      "color": "#161d2b",
     },
     "top": 4,
   },
@@ -60,11 +61,29 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
         ],
       ],
       "itemStyle": {
-        "color": "#27785b",
+        "color": "#186843",
       },
       "lineStyle": {
-        "color": "#27785b",
+        "color": "#186843",
         "width": 2,
+      },
+      "markArea": {
+        "data": [
+          [
+            {
+              "yAxis": 45,
+            },
+            {},
+          ],
+        ],
+        "itemStyle": {
+          "color": "#fdecef",
+          "opacity": 0.55,
+        },
+        "label": {
+          "show": false,
+        },
+        "silent": true,
       },
       "markLine": {
         "data": [
@@ -74,12 +93,12 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
           },
         ],
         "label": {
-          "color": "#a84236",
+          "color": "#ad2436",
           "formatter": "{b}",
           "position": "insideEndTop",
         },
         "lineStyle": {
-          "color": "#a84236",
+          "color": "#ad2436",
           "type": "dashed",
         },
         "silent": true,
@@ -102,10 +121,10 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
         ],
       ],
       "itemStyle": {
-        "color": "#75867f",
+        "color": "#5b687a",
       },
       "lineStyle": {
-        "color": "#75867f",
+        "color": "#5b687a",
         "width": 1,
       },
       "name": "沪深300 收盘",
@@ -119,23 +138,23 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
   ],
   "tooltip": {
     "backgroundColor": "#ffffff",
-    "borderColor": "#e2eae4",
+    "borderColor": "#dfe4eb",
     "confine": true,
     "renderMode": "richText",
     "textStyle": {
-      "color": "#34443a",
+      "color": "#161d2b",
     },
     "trigger": "axis",
   },
   "useUTC": true,
   "xAxis": {
     "axisLabel": {
-      "color": "#34443a",
+      "color": "#161d2b",
       "hideOverlap": true,
     },
     "axisLine": {
       "lineStyle": {
-        "color": "#75867f",
+        "color": "#5b687a",
       },
     },
     "max": 1793923200000,
@@ -145,7 +164,7 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
   "yAxis": [
     {
       "axisLabel": {
-        "color": "#34443a",
+        "color": "#161d2b",
         "formatter": "{value}%",
       },
       "boundaryGap": [
@@ -157,14 +176,14 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
       "scale": true,
       "splitLine": {
         "lineStyle": {
-          "color": "#e2eae4",
+          "color": "#dfe4eb",
         },
       },
       "type": "value",
     },
     {
       "axisLabel": {
-        "color": "#75867f",
+        "color": "#5b687a",
       },
       "position": "right",
       "scale": true,
@@ -180,6 +199,7 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
 exports[`原始估值没有百分比轴，全部从 2005 年开始 1`] = `
 {
   "animation": false,
+  "darkMode": true,
   "dataZoom": [
     {
       "endValue": 1793923200000,
@@ -189,15 +209,15 @@ exports[`原始估值没有百分比轴，全部从 2005 年开始 1`] = `
       "xAxisIndex": 0,
     },
     {
-      "borderColor": "#334238",
+      "borderColor": "#344052",
       "bottom": 12,
       "endValue": 1793923200000,
-      "fillerColor": "#8bd5b240",
+      "fillerColor": "#1c392d",
       "filterMode": "none",
       "height": 26,
       "startValue": 1104537600000,
       "textStyle": {
-        "color": "#d8e4dc",
+        "color": "#ecf1fa",
       },
       "type": "slider",
       "xAxisIndex": 0,
@@ -214,7 +234,7 @@ exports[`原始估值没有百分比轴，全部从 2005 年开始 1`] = `
       "沪深300 PE-TTM 原始值",
     ],
     "textStyle": {
-      "color": "#d8e4dc",
+      "color": "#ecf1fa",
     },
     "top": 4,
   },
@@ -228,21 +248,32 @@ exports[`原始估值没有百分比轴，全部从 2005 年开始 1`] = `
         ],
       ],
       "itemStyle": {
-        "color": "#8bd5b2",
+        "color": "#90dfa9",
       },
       "lineStyle": {
-        "color": "#8bd5b2",
+        "color": "#90dfa9",
         "width": 2,
+      },
+      "markArea": {
+        "data": [],
+        "itemStyle": {
+          "color": "#452532",
+          "opacity": 0.55,
+        },
+        "label": {
+          "show": false,
+        },
+        "silent": true,
       },
       "markLine": {
         "data": [],
         "label": {
-          "color": "#ffad9f",
+          "color": "#ffacb6",
           "formatter": "{b}",
           "position": "insideEndTop",
         },
         "lineStyle": {
-          "color": "#ffad9f",
+          "color": "#ffacb6",
           "type": "dashed",
         },
         "silent": true,
@@ -258,24 +289,24 @@ exports[`原始估值没有百分比轴，全部从 2005 年开始 1`] = `
     },
   ],
   "tooltip": {
-    "backgroundColor": "#233029",
-    "borderColor": "#334238",
+    "backgroundColor": "#191f2c",
+    "borderColor": "#344052",
     "confine": true,
     "renderMode": "richText",
     "textStyle": {
-      "color": "#d8e4dc",
+      "color": "#ecf1fa",
     },
     "trigger": "axis",
   },
   "useUTC": true,
   "xAxis": {
     "axisLabel": {
-      "color": "#d8e4dc",
+      "color": "#ecf1fa",
       "hideOverlap": true,
     },
     "axisLine": {
       "lineStyle": {
-        "color": "#a1b1aa",
+        "color": "#9eacc1",
       },
     },
     "max": 1793923200000,
@@ -285,13 +316,13 @@ exports[`原始估值没有百分比轴，全部从 2005 年开始 1`] = `
   "yAxis": [
     {
       "axisLabel": {
-        "color": "#d8e4dc",
+        "color": "#ecf1fa",
         "formatter": "{value}",
       },
       "scale": true,
       "splitLine": {
         "lineStyle": {
-          "color": "#334238",
+          "color": "#344052",
         },
       },
       "type": "value",

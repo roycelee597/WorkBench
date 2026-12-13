@@ -1,6 +1,20 @@
 export type ValuationMetric = "pe_ttm" | "pb";
 export type ValuationWindow = "5y" | "10y" | "all";
 export type ValuationView = "percentile" | "raw";
+export const FINANCE_VALUATION_INDICES = [
+  { value: "000300.SH", label: "沪深300" },
+  { value: "000905.SH", label: "中证500" },
+  { value: "000852.SH", label: "中证1000" },
+  { value: "000001.SH", label: "上证指数" },
+  { value: "399006.SZ", label: "创业板指" },
+  { value: "000688.SH", label: "科创50" },
+] as const;
+export type ValuationIndex = (typeof FINANCE_VALUATION_INDICES)[number]["value"];
+
+export function isValuationIndex(value: unknown): value is ValuationIndex {
+  return FINANCE_VALUATION_INDICES.some((index) => index.value === value);
+}
+
 export type FinanceUpdateMode = "auto" | "full-rebuild";
 export type FinanceStage = "calendar" | "stock_basic" | "index" | "recent" | "backfill" | "compute";
 export type FinanceRange = "1y" | "3y" | "5y" | "all";

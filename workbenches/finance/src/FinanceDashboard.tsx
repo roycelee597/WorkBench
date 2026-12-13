@@ -1,11 +1,14 @@
-import { Button } from "@workbench/ui";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type {
-  FinancePoint,
-  FinanceIndicator as IndicatorMeta,
-  FinanceModuleThreshold as FinanceThreshold,
-} from "@workbench/sdk";
-import { outsideFinanceThreshold as outsideThreshold } from "@workbench/sdk";
+import {
+  Badge,
+  Button,
+  SegmentedControl,
+  SegmentedList,
+  SegmentedTrigger,
+  Select,
+} from "@workbench/ui";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { FinancePoint, FinanceModuleThreshold as FinanceThreshold } from "@workbench/sdk";
+import { FINANCE_VALUATION_INDICES } from "@workbench/sdk";
 import type { financeApi } from "./api";
 import { buildChartOption } from "./chart-option";
 import { Chart } from "./components/Chart";
@@ -14,8 +17,9 @@ import { beijingDay, monthlyAverage } from "./monthly";
 import { isAkshare } from "./data-source";
 import { readPreferences, type FinancePreferences, type FinanceRange } from "./preferences";
 import {
+  breachedThresholds,
   displayValue,
-  financeDate,
+  historyShortage,
   latestPoints,
   metricLabels,
   resolveSeries,
@@ -36,15 +40,11 @@ export type FinanceDashboardData = Pick<
   | "deleteThreshold"
 >;
 
-type Props = {
-  api: FinanceDashboardData;
-  revision: number;
-  busy: boolean;
-  configured: boolean;
-  update: () => void;
-  openSettings: () => void;
-};
-
+const indicators = {
+  top5_turnover_share: "前5%成交额占比",
+  new_high_60d_share: "创60日新高占比",
+  index_valuation: "指数估值",
+} as const;
 const ranges: { value: FinanceRange; label: string }[] = [
   { value: "1y", label: "1 年" },
   { value: "3y", label: "3 年" },
@@ -58,30 +58,6 @@ const views = [
 const emptyPoints: FinancePoint[] = [];
 const emptyThresholds: FinanceThreshold[] = [];
 
-function BreachBadges({
-  thresholds,
-  value,
-  showNormal = false,
-}: {
-  thresholds: FinanceThreshold[];
-  value?: number | null | undefined;
-  showNormal?: boolean;
-}) {
-  if (value == null) return null;
-  const breached = thresholds.filter((threshold) => outsideThreshold(value, threshold));
-  if (showNormal && thresholds.length && !breached.length)
-    return <span className="rounded-full bg-muted px-2 py-1 text-xs text-primary">正常</span>;
-  return breached.map((threshold) => (
-    <span
-      key={threshold.id}
-      className="rounded-full bg-muted px-2 py-1 text-xs text-destructive"
-      title={threshold.label}
-    >
-      {threshold.direction === "above" ? "已高于阈值" : "已低于阈值"}
-    </span>
-  ));
-}
-
 function useRequest<T>(request: () => Promise<T>) {
   const [state, setState] = useState<{ request: () => Promise<T>; value?: T; error?: string }>();
   useEffect(() => {
@@ -91,12 +67,13 @@ function useRequest<T>(request: () => Promise<T>) {
         if (live) setState({ request, value });
       },
       (error: unknown) => {
-        if (live)
+        if (live) {
           setState((previous) => ({
             ...previous,
             request,
             error: error instanceof Error ? error.message : "暂时无法读取金融数据",
           }));
+        }
       },
     );
     return () => {
@@ -128,76 +105,149 @@ function Choices<T extends string>({
   onSelect: (value: T) => void;
 }) {
   return (
-    <div
-      role="group"
-      aria-label={label}
-      className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1"
+    <SegmentedControl
+      value={selected}
+      onValueChange={(value) => {
+        const choice = choices.find((item) => item.value === value);
+        if (choice) onSelect(choice.value);
+      }}
     >
-      {choices.map((item) => (
-        <button
-          key={item.value}
-          type="button"
-          aria-pressed={selected === item.value}
-          className={
-            selected === item.value
-              ? "rounded-md bg-card px-3 py-1.5 text-sm font-semibold text-primary shadow-sm"
-              : "rounded-md px-3 py-1.5 text-sm text-muted-foreground hover:bg-card"
-          }
-          onClick={() => onSelect(item.value)}
-        >
-          {item.label}
-        </button>
-      ))}
-    </div>
+      <SegmentedList aria-label={label}>
+        {choices.map((item) => (
+          <SegmentedTrigger key={item.value} value={item.value}>
+            {item.label}
+          </SegmentedTrigger>
+        ))}
+      </SegmentedList>
+    </SegmentedControl>
   );
 }
 
 function Description({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const lines = text.split("\n").filter(Boolean);
   return (
-    <section className="rounded-xl border border-border bg-card p-5" aria-label="指标说明">
-      <h2 className="mb-2 font-semibold">指标说明</h2>
-      {text
-        .split("\n")
-        .filter(Boolean)
-        .map((line, index) => (
-          <p className="text-sm leading-6 text-muted-foreground" key={index}>
-            {line.split(/(\*\*[^*]+\*\*)/).map((part, offset) =>
-              part.startsWith("**") && part.endsWith("**") ? (
-                <strong className="text-foreground" key={offset}>
-                  {part.slice(2, -2)}
-                </strong>
-              ) : (
-                part
-              ),
-            )}
+    <section className="finance-card finance-description" aria-label="指标说明">
+      <div className="finance-section-heading">
+        <h2>指标说明</h2>
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-expanded={open}
+          aria-controls="finance-description"
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? "收起说明" : "展开说明"}
+        </Button>
+      </div>
+      {!open && <p className="finance-summary-text">{lines[0]?.replaceAll("**", "")}</p>}
+      <div id="finance-description" role="region" aria-label="说明全文" hidden={!open}>
+        {lines.map((line, index) => (
+          <p key={index}>
+            {line
+              .split(/(\*\*[^*]+\*\*)/)
+              .map((part, offset) =>
+                part.startsWith("**") && part.endsWith("**") ? (
+                  <strong key={offset}>{part.slice(2, -2)}</strong>
+                ) : (
+                  part
+                ),
+              )}
           </p>
         ))}
+      </div>
     </section>
   );
 }
 
-function catalogGroups(metadata: IndicatorMeta[], prefs: FinancePreferences) {
-  const groups = new Map<
-    string,
-    { id: string; label: string; index?: string; choice: ReturnType<typeof resolveSeries> }[]
-  >();
-  for (const item of metadata) {
-    const rows = groups.get(item.group) ?? [];
-    if (item.dimensions) {
-      for (const index of item.dimensions.indices)
-        rows.push({
-          id: item.id,
-          label: index.label,
-          index: index.value,
-          choice: resolveSeries(item, prefs, index.value),
-        });
-    } else rows.push({ id: item.id, label: item.name, choice: resolveSeries(item, prefs) });
-    groups.set(item.group, rows);
-  }
-  return [...groups];
+function ValuationOptions({
+  preferences,
+  choice,
+  setPreference,
+}: {
+  preferences: FinancePreferences;
+  choice: ReturnType<typeof resolveSeries>;
+  setPreference: <K extends keyof FinancePreferences>(
+    field: K,
+    value: FinancePreferences[K],
+  ) => void;
+}) {
+  const [more, setMore] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <div className="finance-chart-toolbar" aria-label="估值选项" role="group">
+      <Select
+        aria-label="选择指数"
+        options={FINANCE_VALUATION_INDICES}
+        value={choice.index?.value}
+        onValueChange={(value) => setPreference("valuationIndex", value)}
+      />
+      <Choices
+        label="估值指标"
+        choices={[
+          { value: "pe_ttm", label: "PE" },
+          { value: "pb", label: "PB" },
+        ]}
+        selected={choice.metric}
+        onSelect={(value) => setPreference("valuationMetric", value)}
+      />
+      <div
+        className="finance-menu"
+        onKeyDown={(event) => {
+          if (more && event.key === "Escape") {
+            setMore(false);
+            trigger.current?.focus();
+          }
+        }}
+      >
+        <Button
+          ref={trigger}
+          variant="ghost"
+          size="sm"
+          aria-expanded={more}
+          onClick={() => setMore((value) => !value)}
+        >
+          更多 <span aria-hidden="true">▾</span>
+        </Button>
+        {more && (
+          <div className="finance-menu-content" aria-label="更多估值设置" role="group">
+            <p>分位窗口</p>
+            <Choices
+              label="分位窗口"
+              choices={[
+                { value: "5y", label: windowLabels["5y"] },
+                { value: "10y", label: windowLabels["10y"] },
+                { value: "all", label: windowLabels.all },
+              ]}
+              selected={preferences.valuationWindow}
+              onSelect={(value) => setPreference("valuationWindow", value)}
+            />
+            <p>显示方式</p>
+            <Choices
+              label="显示方式"
+              choices={[
+                { value: "percentile", label: viewLabels.percentile },
+                { value: "raw", label: viewLabels.raw },
+              ]}
+              selected={preferences.valuationView}
+              onSelect={(value) => setPreference("valuationView", value)}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
-export function FinanceDashboard({ api, revision, busy, configured, update, openSettings }: Props) {
+export function FinanceDashboard({
+  api,
+  revision,
+  busy,
+}: {
+  api: FinanceDashboardData;
+  revision: number;
+  busy: boolean;
+}) {
   const dark = useSyncExternalStore(subscribeTheme, getDarkTheme, () => false);
   const initial = useRequest(useCallback(() => api.loadPreferences(), [api]));
   const [changes, setChanges] = useState<Partial<FinancePreferences>>({});
@@ -212,16 +262,20 @@ export function FinanceDashboard({ api, revision, busy, configured, update, open
     useCallback(() => api.loadThresholds(), [api, revision, thresholdRevision]),
   );
   const allThresholds = savedThresholds.value ?? emptyThresholds;
-  const meta = catalog.value?.find((item) => item.id === prefs.indicator) ?? catalog.value?.[0];
-  const groups = useMemo(() => catalogGroups(catalog.value ?? [], prefs), [catalog.value, prefs]);
-  const choice = meta && resolveSeries(meta, prefs);
+  const rows = Object.entries(indicators).flatMap(([id, label]) => {
+    const indicator = catalog.value?.find((item) => item.id === id);
+    return indicator ? [{ id, label, indicator, choice: resolveSeries(indicator, prefs) }] : [];
+  });
+  const selected = rows.find((item) => item.id === prefs.indicator) ?? rows[0];
+  const meta = selected?.indicator;
+  const choice = selected?.choice;
   const key = choice?.series?.key;
+  const rawKey = choice?.raw?.key;
   const recentKeys = JSON.stringify([
     ...new Set(
-      [
-        ...groups.flatMap(([, rows]) => rows.map(({ choice: row }) => row.series?.key)),
-        choice?.raw?.key,
-      ].filter((item): item is string => Boolean(item)),
+      [...rows.map((row) => row.choice.series?.key), rawKey].filter((item): item is string =>
+        Boolean(item),
+      ),
     ),
   ]);
   const recent = useRequest(
@@ -231,7 +285,11 @@ export function FinanceDashboard({ api, revision, busy, configured, update, open
     ),
   );
   const series = useRequest(
-    useCallback(() => (key ? api.getSeries([key]) : Promise.resolve([])), [api, key, revision]),
+    useCallback(
+      () =>
+        key ? api.getSeries(rawKey && rawKey !== key ? [key, rawKey] : [key]) : Promise.resolve([]),
+      [api, key, rawKey, revision],
+    ),
   );
   const overlayOn = Boolean(meta?.views?.overlay_hs300 && prefs.overlay);
   const overlay = useRequest(
@@ -241,11 +299,12 @@ export function FinanceDashboard({ api, revision, busy, configured, update, open
     ),
   );
   const points = series.value?.find((item) => item.key === key)?.points ?? emptyPoints;
+  const rawPoints = series.value?.find((item) => item.key === rawKey)?.points ?? emptyPoints;
   const latest = latestPoints(
     recent.value?.find((item) => item.key === key)?.points ?? emptyPoints,
   );
   const raw = latestPoints(
-    recent.value?.find((item) => item.key === choice?.raw?.key)?.points ?? emptyPoints,
+    recent.value?.find((item) => item.key === rawKey)?.points ?? emptyPoints,
   ).latest;
   const monthly = Boolean(meta?.views?.monthly_avg && prefs.top5View === "monthly");
   const today = beijingDay(new Date());
@@ -253,22 +312,18 @@ export function FinanceDashboard({ api, revision, busy, configured, update, open
     () => (monthly ? monthlyAverage(points, today) : points),
     [monthly, points, today],
   );
-  const name =
+  const title =
     choice?.index && choice.metric
-      ? [
-          choice.index.label,
-          metricLabels[choice.metric],
-          choice.view === "raw"
-            ? "原始值"
-            : choice.window
-              ? windowLabels[choice.window] + "分位"
-              : "分位",
-        ].join(" ")
-      : (meta?.name ?? "金融指标");
+      ? `${choice.index.label} · ${metricLabels[choice.metric]} ${choice.view === "raw" ? "原始值" : "分位"}`
+      : (selected?.label ?? "金融指标");
   const last = points.at(-1)?.trade_date;
-  const thresholds = useMemo(
-    () => allThresholds.filter((entry) => entry.series_key === key && entry.enabled),
+  const panelThresholds = useMemo(
+    () => allThresholds.filter((entry) => entry.series_key === key),
     [allThresholds, key],
+  );
+  const chartThresholds = useMemo(
+    () => panelThresholds.filter((entry) => entry.enabled),
+    [panelThresholds],
   );
   const first = choice?.start ?? 20150101;
   const percent = choice?.percent ?? false;
@@ -278,8 +333,8 @@ export function FinanceDashboard({ api, revision, busy, configured, update, open
   const option = useMemo(
     () =>
       last != null && visible.some((point) => point.value != null)
-        ? buildChartOption(visible, overlayPoints, thresholds, {
-            name: monthly ? "月均" : name,
+        ? buildChartOption(visible, overlayPoints, chartThresholds, {
+            name: monthly ? "月均" : title,
             percent,
             percentile,
             decimals,
@@ -292,9 +347,9 @@ export function FinanceDashboard({ api, revision, busy, configured, update, open
     [
       visible,
       overlayPoints,
-      thresholds,
+      chartThresholds,
       monthly,
-      name,
+      title,
       percent,
       percentile,
       decimals,
@@ -313,7 +368,6 @@ export function FinanceDashboard({ api, revision, busy, configured, update, open
     savedThresholds.error ??
     saveError;
   const loading = catalog.pending || series.pending || recent.pending;
-
   const setPreference = useCallback(
     <K extends keyof FinancePreferences>(field: K, value: FinancePreferences[K]) => {
       setChanges((previous) => ({ ...previous, [field]: value }));
@@ -329,220 +383,159 @@ export function FinanceDashboard({ api, revision, busy, configured, update, open
   const value = latest.latest?.value;
   const prior = latest.previous?.value;
   const delta = value != null && prior != null ? value - prior : null;
+  const shortage = percentile && choice?.window ? historyShortage(rawPoints, choice.window) : null;
 
   return (
-    <div className="grid min-w-0 items-start gap-4 min-[900px]:grid-cols-[210px_minmax(0,1fr)]">
-      <aside className="rounded-xl border border-border bg-card p-3" aria-label="指标目录">
-        <h2 className="px-2 pb-2 font-semibold">指标目录</h2>
-        {!groups.length && (
-          <p className="px-2 pb-2 text-sm text-muted-foreground">
-            {loading ? "正在读取指标…" : "暂无指标"}
+    <div className="finance-layout">
+      <nav className="finance-nav" aria-label="指标目录">
+        <h2>指标目录</h2>
+        {rows.map((row) => {
+          const rowKey = row.choice.series?.key;
+          const point = latestPoints(
+            recent.value?.find((entry) => entry.key === rowKey)?.points ?? emptyPoints,
+          ).latest;
+          const hasBreach =
+            breachedThresholds(
+              allThresholds.filter((item) => item.series_key === rowKey),
+              point?.value,
+            ).length > 0;
+          return (
+            <button
+              key={row.id}
+              type="button"
+              aria-current={selected?.id === row.id ? "page" : undefined}
+              className="finance-nav-item"
+              onClick={() => setPreference("indicator", row.id)}
+            >
+              <span>{row.label}</span>
+              {hasBreach && (
+                <span className="finance-nav-marker" aria-label="阈值越线" role="img">
+                  !
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+      <section className="finance-detail" aria-label="指标详情">
+        {error && (
+          <p className="finance-status-error" role="alert">
+            {error}
           </p>
         )}
-        {groups.map(([group, rows]) => (
-          <details key={group} open className="border-t border-border py-2">
-            <summary className="cursor-pointer px-2 py-1 text-sm font-medium">{group}</summary>
-            {rows.map((row) => {
-              const rowKey = row.choice.series?.key;
-              const latestRow = latestPoints(
-                recent.value?.find((entry) => entry.key === rowKey)?.points ?? emptyPoints,
-              ).latest;
-              const selected = meta?.id === row.id && row.index === choice?.index?.value;
-              return (
-                <button
-                  key={row.id + (row.index ?? "")}
-                  type="button"
-                  aria-current={selected ? "true" : undefined}
-                  className={
-                    selected
-                      ? "flex w-full items-center justify-between gap-2 rounded-lg bg-accent px-2 py-2 text-left text-sm text-primary"
-                      : "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
-                  }
-                  onClick={() => {
-                    setPreference("indicator", row.id);
-                    if (row.index) setPreference("valuationIndex", row.index);
-                  }}
-                >
-                  <span className="flex flex-wrap items-center gap-1">
-                    {row.label}
-                    <BreachBadges
-                      thresholds={allThresholds.filter(
-                        (threshold) => threshold.enabled && threshold.series_key === rowKey,
-                      )}
-                      value={latestRow?.value}
-                    />
-                  </span>
-                  <span className="shrink-0 tabular-nums">
-                    {displayValue(latestRow?.value, row.choice.percent, row.choice.decimals)}
-                  </span>
-                </button>
-              );
-            })}
-          </details>
-        ))}
-      </aside>
-
-      <section className="min-w-0 space-y-4" aria-label="指标详情">
-        <header className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-semibold">{name}</h1>
-            <p className="text-sm text-muted-foreground">
-              数据截至 {financeDate(latest.latest?.trade_date ?? raw?.trade_date)}
-            </p>
-          </div>
-          <Button disabled={!configured || busy} onClick={update}>
-            {busy ? "更新中…" : "立即更新"}
-          </Button>
-        </header>
-        {error && (
-          <div
-            className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-3 text-destructive"
-            role="alert"
-          >
-            <span>{error}</span>
-            <Button size="sm" variant="outline" onClick={openSettings}>
-              去设置
-            </Button>
-          </div>
-        )}
-        {meta && (
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border bg-card p-4">
-            <div>
-              <p className="text-sm text-muted-foreground">当前值</p>
-              <strong className="text-2xl tabular-nums">
-                {displayValue(value, percent, decimals)}
-              </strong>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              较前一交易日{" "}
-              {delta == null
-                ? "—"
-                : (delta >= 0 ? "+" : "") + delta.toFixed(decimals) + (percent ? " 个百分点" : "")}
-            </p>
-            {choice?.index && choice.view !== "raw" && (
-              <p className="text-sm text-muted-foreground">
-                原始 {choice.metric && metricLabels[choice.metric]}{" "}
-                {displayValue(raw?.value, false, 2)}
-              </p>
-            )}
-            <BreachBadges thresholds={thresholds} value={value} showNormal />
-          </div>
-        )}
-        {meta && (
-          <ThresholdPanel
-            key={meta.id}
-            indicator={meta}
-            seriesKey={key}
-            thresholds={allThresholds.filter((threshold) => threshold.indicator_id === meta.id)}
-            save={async (fields, id) => {
-              await api.saveThreshold(fields, id);
-              setThresholdRevision((value) => value + 1);
-            }}
-            remove={async (id) => {
-              await api.deleteThreshold(id);
-              setThresholdRevision((value) => value + 1);
-            }}
-          />
-        )}
-        {meta && (
-          <section
-            className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4"
-            aria-label="指标折线图"
-          >
-            {meta.dimensions && (
-              <div className="flex flex-wrap gap-2">
-                <Choices
-                  label="指数"
-                  choices={meta.dimensions.indices}
-                  selected={choice?.index?.value}
-                  onSelect={(selected) => setPreference("valuationIndex", selected)}
-                />
-                <Choices
-                  label="估值指标"
-                  choices={meta.dimensions.metrics.map((value) => ({
-                    value,
-                    label: metricLabels[value],
-                  }))}
-                  selected={choice?.metric}
-                  onSelect={(selected) => setPreference("valuationMetric", selected)}
-                />
-                <Choices
-                  label="估值窗口"
-                  choices={meta.dimensions.windows.map((value) => ({
-                    value,
-                    label: windowLabels[value],
-                  }))}
-                  selected={choice?.window}
-                  onSelect={(selected) => setPreference("valuationWindow", selected)}
-                />
-                <Choices
-                  label="估值视图"
-                  choices={meta.dimensions.views.map((value) => ({
-                    value,
-                    label: viewLabels[value],
-                  }))}
-                  selected={choice?.view}
-                  onSelect={(selected) => setPreference("valuationView", selected)}
-                />
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <Choices
-                label="显示范围"
-                choices={ranges}
-                selected={prefs.range}
-                onSelect={(selected) => setPreference("range", selected)}
-              />
-              {meta.views?.monthly_avg && (
-                <Choices
-                  label="成交额视图"
-                  choices={views}
-                  selected={prefs.top5View}
-                  onSelect={(selected) => setPreference("top5View", selected)}
-                />
-              )}
-              {meta.views?.overlay_hs300 && (
-                <label className="ml-auto flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={prefs.overlay}
-                    onChange={(event) => setOverlay(event.target.checked)}
+        {meta && choice ? (
+          <>
+            <section className="finance-card finance-value-card" aria-label="当前值">
+              <div className="finance-value-top">
+                <h2>{title}</h2>
+                {choice.index && (
+                  <ValuationOptions
+                    preferences={prefs}
+                    choice={choice}
+                    setPreference={setPreference}
                   />
-                  叠加沪深300
-                </label>
-              )}
-            </div>
-            {option ? (
-              <Chart option={option} label={name + "的历史折线图"} onOverlay={setOverlay} />
-            ) : (
-              <div
-                className="grid min-h-56 place-items-center p-4 text-sm text-muted-foreground"
-                role="status"
-              >
-                {loading || busy
-                  ? "数据正在准备…"
-                  : error
-                    ? "图表暂时无法读取"
-                    : "所选序列暂无可用数据"}
+                )}
               </div>
+              <div className="finance-value-number">
+                <strong>{displayValue(value, percent, decimals)}</strong>
+                {breachedThresholds(panelThresholds, value).map((threshold) => (
+                  <Badge key={threshold.id} variant="destructive" className="gap-1">
+                    <span aria-hidden="true">{threshold.direction === "above" ? "↑" : "↓"}</span>
+                    {threshold.direction === "above" ? "高于" : "低于"} {threshold.level}
+                    {percent ? "%" : ""}
+                  </Badge>
+                ))}
+              </div>
+              <div className="finance-value-meta">
+                <span>
+                  较前一交易日{" "}
+                  {delta == null
+                    ? "—"
+                    : (delta >= 0 ? "+" : "") +
+                      delta.toFixed(decimals) +
+                      (percent ? " 个百分点" : "")}
+                </span>
+                {choice.index && percentile && (
+                  <span>
+                    原始 {choice.metric && metricLabels[choice.metric]}{" "}
+                    {displayValue(raw?.value, false, 2)}
+                  </span>
+                )}
+              </div>
+              {shortage && <p className="finance-summary-text">{shortage}</p>}
+            </section>
+            <section className="finance-card finance-chart-card" aria-label="指标折线图">
+              <div className="finance-chart-toolbar">
+                <Choices
+                  label="显示范围"
+                  choices={ranges}
+                  selected={prefs.range}
+                  onSelect={(value) => setPreference("range", value)}
+                />
+                {meta.views?.monthly_avg && (
+                  <Choices
+                    label="成交额视图"
+                    choices={views}
+                    selected={prefs.top5View}
+                    onSelect={(value) => setPreference("top5View", value)}
+                  />
+                )}
+                {meta.views?.overlay_hs300 && (
+                  <label className="finance-inline-control">
+                    <input
+                      type="checkbox"
+                      checked={prefs.overlay}
+                      onChange={(event) => setOverlay(event.target.checked)}
+                    />
+                    叠加沪深300
+                  </label>
+                )}
+              </div>
+              {option ? (
+                <Chart option={option} label={title + "的历史折线图"} onOverlay={setOverlay} />
+              ) : (
+                <p className="finance-chart-empty" role="status">
+                  {loading || busy
+                    ? "数据正在准备…"
+                    : error
+                      ? "图表暂时无法读取"
+                      : "所选序列暂无可用数据"}
+                </p>
+              )}
+              {(visible.some(isAkshare) || overlayPoints.some(isAkshare)) && (
+                <p className="finance-summary-text">
+                  菱形点表示 AKShare 备用源，月均标记表示含备用源日值。
+                </p>
+              )}
+              {monthly && visible.some((point) => "monthToDate" in point && point.monthToDate) && (
+                <p className="finance-summary-text">
+                  本月至今按已发布交易日日值计算。当前值和阈值状态按日值判断。
+                </p>
+              )}
+            </section>
+            {meta.description_md && (
+              <Description key={`description:${meta.id}`} text={meta.description_md} />
             )}
-            {(visible.some(isAkshare) || overlayPoints.some(isAkshare)) && (
-              <p className="text-sm text-muted-foreground">
-                菱形点表示 AKShare 备用源；月均标记表示其中包含备用源日值。
-              </p>
+            {key && (
+              <ThresholdPanel
+                key={`thresholds:${key}`}
+                indicator={meta}
+                seriesKey={key}
+                thresholds={panelThresholds}
+                value={value}
+                save={async (fields, id) => {
+                  await api.saveThreshold(fields, id);
+                  setThresholdRevision((count) => count + 1);
+                }}
+                remove={async (id) => {
+                  await api.deleteThreshold(id);
+                  setThresholdRevision((count) => count + 1);
+                }}
+              />
             )}
-            {monthly && visible.some((point) => "monthToDate" in point && point.monthToDate) && (
-              <p className="text-sm text-muted-foreground">
-                本月至今按已发布的交易日日值计算。阈值仍按日值判断。
-              </p>
-            )}
-          </section>
-        )}
-        {!meta && (
-          <p
-            className="rounded-xl border border-border bg-card p-5 text-muted-foreground"
-            role="status"
-          >
+          </>
+        ) : (
+          <p className="finance-card finance-chart-empty" role="status">
             {loading || busy
               ? "数据正在准备…"
               : error
@@ -550,18 +543,6 @@ export function FinanceDashboard({ api, revision, busy, configured, update, open
                 : "更新行情后，这里会显示指标图表。"}
           </p>
         )}
-        {!configured && (
-          <section className="rounded-xl border border-border bg-card p-5">
-            <h2 className="font-semibold">连接 Tushare</h2>
-            <p className="my-2 text-sm text-muted-foreground">
-              先在 设置 → 金融指标 填写 Tushare token。
-            </p>
-            <Button variant="outline" onClick={openSettings}>
-              去设置
-            </Button>
-          </section>
-        )}
-        {meta?.description_md && <Description text={meta.description_md} />}
       </section>
     </div>
   );

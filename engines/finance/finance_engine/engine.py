@@ -97,30 +97,40 @@ class Update:
         if matching:
             self.protocol.emit("indicator_updated", indicator=indicator.id, through=max(matching))
 
-    def indices(self) -> None:
+    def refresh_valuation(self, code: str, dates: list[int], today: int) -> None:
+        dataset = "index_valuation." + code
+        try:
+            if not index_valuation.refresh(self.db, self.client, code, dates, today):
+                self.warn(
+                    EngineError("DATA_NOT_READY", "指数估值尚未完整发布", retryable=True),
+                    dataset=dataset,
+                )
+        except EngineError as error:
+            if error.code in ("TOKEN_INVALID", "PERMISSION_DENIED", "CANCELLED"):
+                raise
+            self.warn(error, dataset=dataset)
+
+    def publish_indices(self, dates: list[int]) -> None:
+        for indicator in self.index_indicators:
+            self.publish(indicator, dates)
+
+    def indices(self) -> tuple[list[int], list[tuple[str, list[int]]]]:
         self.stage("index")
         available = ready_days(self.days, self.now, 19, VALUATION_START)
         states = self.states()
         today = day_number(self.now)
         if self.days and self.days[-1] == today and self.now.astimezone(SHANGHAI).hour < 19:
             self.warn(EngineError("DATA_NOT_READY", "今日指数数据尚未发布", retryable=True))
+        backfill = []
         for code in INDICES:
             pending = [
                 day
-                for day in available
-                if day in available[-3:]
-                or states.get(("index_valuation." + code, day)) not in ("ok", "empty")
+                for day in available[:-3]
+                if states.get(("index_valuation." + code, day)) not in ("ok", "empty")
             ]
-            try:
-                if not index_valuation.refresh(self.db, self.client, code, pending, today):
-                    self.warn(
-                        EngineError("DATA_NOT_READY", "指数估值尚未完整发布", retryable=True),
-                        dataset="index_valuation." + code,
-                    )
-            except EngineError as error:
-                if error.code in ("TOKEN_INVALID", "PERMISSION_DENIED", "CANCELLED"):
-                    raise
-                self.warn(error, dataset="index_valuation." + code)
+            if pending:
+                backfill.append((code, pending))
+            self.refresh_valuation(code, available[-3:], today)
         overlay_days = [day for day in available if day >= STOCK_START]
         pending = [
             day
@@ -136,13 +146,32 @@ class Update:
             if error.code in ("TOKEN_INVALID", "PERMISSION_DENIED", "CANCELLED"):
                 raise
             self.warn(error, dataset="index_daily")
-        for indicator in self.index_indicators:
-            self.publish(indicator, available)
+        # 现有用户缺少新指数历史时，同样走历史回补。先避免只用最近三天发布临时分位。
+        if not backfill:
+            self.publish_indices(available)
+        return available, backfill
 
-    def stocks(self, stage: str, dates: list[int]) -> None:
-        self.stage(stage)
-        started = time.monotonic()
-        for done, day in enumerate(dates, 1):
+    def report_progress(
+        self, stage: str, done: int, total: int, current: str, started: float
+    ) -> None:
+        elapsed = time.monotonic() - started
+        self.protocol.emit(
+            "progress",
+            stage=stage,
+            done=done,
+            total=total,
+            current=current,
+            eta_seconds=int(elapsed / done * (total - done)),
+        )
+
+    def stocks(
+        self, stage: str, dates: list[int], *, completed: int = 0, started: float | None = None
+    ) -> None:
+        if started is None:
+            self.stage(stage)
+            started = time.monotonic()
+        total = completed + len(dates)
+        for done, day in enumerate(dates, completed + 1):
             try:
                 if not stock_daily.refresh(
                     self.db,
@@ -180,15 +209,21 @@ class Update:
                     self.db, day, "error", redact(error, self.client.token)
                 )
                 self.warn(error, dataset="stock_daily", trade_date=str(day))
-            elapsed = time.monotonic() - started
-            self.protocol.emit(
-                "progress",
-                stage=stage,
-                done=done,
-                total=len(dates),
-                current=str(day),
-                eta_seconds=int(elapsed / done * (len(dates) - done)),
-            )
+            self.report_progress(stage, done, total, str(day), started)
+
+    def backfill(
+        self, index_days: list[int], valuations: list[tuple[str, list[int]]], stocks: list[int]
+    ) -> None:
+        self.stage("backfill")
+        started = time.monotonic()
+        total = len(valuations) + len(stocks)
+        for done, (code, dates) in enumerate(valuations, 1):
+            self.client.check_cancelled()
+            self.refresh_valuation(code, dates, day_number(self.now))
+            self.report_progress("backfill", done, total, INDICES[code], started)
+        if valuations:
+            self.publish_indices(index_days)
+        self.stocks("backfill", stocks, completed=len(valuations), started=started)
 
     def run(self, calendar_rows: list[dict]) -> None:
         self.partial |= any(row.get("source") == "akshare" for row in calendar_rows)
@@ -227,7 +262,7 @@ class Update:
             )
 
     def primary_run(self) -> None:
-        self.indices()
+        index_days, valuations = self.indices()
         available = ready_days(self.days, self.now, 16, STOCK_START)
         exhausted_daily = stock_daily.exhausted_days(self.db)
         plan = plan_stock(
@@ -245,7 +280,7 @@ class Update:
         if available:
             for indicator in self.stock_indicators:
                 self.publish(indicator, available[-1:])
-        self.stocks("backfill", plan.backfill)
+        self.backfill(index_days, valuations, plan.backfill)
         self.stage("compute")
         changed = set(plan.recent + plan.backfill)
         affected = set()

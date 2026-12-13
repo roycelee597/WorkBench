@@ -67,6 +67,7 @@ export const financeApi = {
   saveThreshold: wb.finance.saveThreshold,
   deleteThreshold: wb.finance.deleteThreshold,
   loadPreferences: wb.finance.loadPreferences,
+  cacheStatus: wb.finance.cacheStatus,
   async savePreference<K extends keyof FinancePreferences>(field: K, value: FinancePreferences[K]) {
     await wb.finance.savePreference({ field, value } as FinancePreferenceWrite);
   },
@@ -104,12 +105,12 @@ export function useFinanceUpdate() {
   return useFinanceState((state) => state.update);
 }
 
-export function useFinanceCache() {
+export function useFinanceCache(read = financeApi.cacheStatus) {
   const revision = useFinanceUpdate().revision;
   const [view, setView] = useState<{ status?: FinanceCacheStatus; error?: string }>({});
   useEffect(() => {
     let live = true;
-    void wb.finance.cacheStatus().then(
+    void read().then(
       (status) => {
         if (live) setView({ status });
       },
@@ -120,7 +121,7 @@ export function useFinanceCache() {
     return () => {
       live = false;
     };
-  }, [revision]);
+  }, [read, revision]);
   return view;
 }
 

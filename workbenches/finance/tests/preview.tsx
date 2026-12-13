@@ -1,19 +1,21 @@
+import { findByRole } from "@testing-library/dom";
+import {
+  FINANCE_VALUATION_INDICES,
+  type FinanceIndicator,
+  type FinanceModuleThreshold,
+  type FinancePoint,
+  type FinanceUpdateSnapshot,
+} from "@workbench/sdk";
 import { createRoot } from "react-dom/client";
-import { getInstanceByDom } from "echarts/core";
-import type {
-  FinancePoint,
-  IndicatorMeta,
-  SeriesData,
-} from "../../../apps/desktop/src/core/finance/finance-reader";
-import { FinanceDashboard, type FinanceDashboardData } from "../src/FinanceDashboard";
+import { FinanceModule } from "../src/FinanceModule";
+import { useFinanceState, type financeApi } from "../src/api";
+import "../src/finance.css";
 import { readPreferences } from "../src/preferences";
 
-// 仅用于浏览器验收。序列由数学函数生成，不连接 Tauri、SQLite 或行情接口。
-const indices = [
-  { value: "000300.SH", label: "沪深300" },
-  { value: "399006.SZ", label: "创业板指" },
-  { value: "000001.SH", label: "上证指数" },
-];
+// 浏览器验收只使用合成数据。此入口没有连接宿主、行情服务或凭据管理器。
+const params = new URLSearchParams(location.search);
+const scenario = params.get("case");
+const indices = FINANCE_VALUATION_INDICES;
 const metrics = ["pe_ttm", "pb"] as const;
 const windows = ["raw", "pct_5y", "pct_10y", "pct_all"] as const;
 const valuationSeries = indices.flatMap((index) =>
@@ -27,11 +29,10 @@ const valuationSeries = indices.flatMap((index) =>
     })),
   ),
 );
-
-const metadata: IndicatorMeta[] = [
+const metadata: FinanceIndicator[] = [
   {
     id: "top5_turnover_share",
-    name: "前 5% 个股成交额占比",
+    name: "前5%成交额占比",
     group: "交易拥挤",
     order: 10,
     unit: "percent",
@@ -42,11 +43,12 @@ const metadata: IndicatorMeta[] = [
       { series_key: "top5_turnover_share", direction: "above", level: 45, label: "交易拥挤" },
     ],
     description_md:
-      "**口径**：沪深 A 股中成交额前 5% 个股的成交额占比。\n**解读**：高于 45% 提示交易较拥挤。",
+      "**口径**：沪深 A 股中，成交额最高的 5% 个股占当日总成交额的比例。\n" +
+      "**解读**：比例走高说明成交更集中。月均视图便于观察较长期的变化。",
   },
   {
     id: "new_high_60d_share",
-    name: "创 60 日新高个股占比",
+    name: "创60日新高占比",
     group: "市场宽度",
     order: 20,
     unit: "percent",
@@ -57,11 +59,13 @@ const metadata: IndicatorMeta[] = [
       { series_key: "new_high_60d_share", direction: "above", level: 20, label: "普涨过热" },
       { series_key: "new_high_60d_share", direction: "below", level: 3, label: "市场很弱" },
     ],
-    description_md: "**口径**：符合上市和交易天数条件的股票中，后复权收盘价达到 60 日新高的比例。",
+    description_md:
+      "**口径**：符合上市和交易天数条件的股票中，后复权收盘价创 60 日新高的比例。\n" +
+      "**解读**：比例越高，说明创新高的股票越多。",
   },
   {
     id: "index_valuation",
-    name: "主要指数估值分位",
+    name: "指数估值",
     group: "估值",
     order: 30,
     unit: "percent",
@@ -69,169 +73,181 @@ const metadata: IndicatorMeta[] = [
     views: { overlay_hs300: true },
     series: valuationSeries,
     dimensions: {
-      indices,
+      indices: [...indices],
       metrics: [...metrics],
       windows: ["5y", "10y", "all"],
       views: ["percentile", "raw"],
     },
-    default_thresholds: indices.flatMap(({ value }) => [
+    default_thresholds: ["000300.SH", "000001.SH", "399006.SZ"].flatMap((code) => [
       {
-        series_key: `valuation.${value}.pe_ttm.pct_10y`,
+        series_key: `valuation.${code}.pe_ttm.pct_10y`,
         direction: "above",
         level: 80,
         label: "估值偏贵",
       },
       {
-        series_key: `valuation.${value}.pe_ttm.pct_10y`,
+        series_key: `valuation.${code}.pe_ttm.pct_10y`,
         direction: "below",
         level: 20,
         label: "估值便宜",
       },
     ]),
     description_md:
-      "**口径**：截至当日，滚动窗口内不高于当日估值的有效天数占比。\n**解读**：窗口长度不同，分位曲线也不同。",
+      "**口径**：截至当日，滚动窗口内不高于当日估值的有效天数占比。\n" +
+      "**解读**：当实际历史短于所选窗口时，以全部已有数据计算。",
   },
 ];
 
+const latestDate = 20261106;
 const dates = Array.from({ length: 1140 }, (_, index) => {
   const date = new Date(Date.UTC(2005, 0, 4 + index * 7));
   return date.getUTCFullYear() * 10000 + (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
 }).filter((date) => date < 20261105);
-dates.push(20261105, 20261106);
+dates.push(20261105, latestDate);
+const origins: Partial<Record<(typeof indices)[number]["value"], number>> = {
+  "000905.SH": 20070115,
+  "000852.SH": 20141017,
+  "399006.SZ": 20100601,
+  "000688.SH": 20200723,
+};
 
 function points(key: string): FinancePoint[] {
   const meta = valuationSeries.find((series) => series.key === key);
-  const start = meta?.index === "399006.SZ" ? 20100601 : meta ? 20050101 : 20150101;
-  const ready =
-    meta?.window === "pct_5y"
-      ? start === 20100601
-        ? 20141201
-        : 20090701
-      : meta?.window === "pct_10y"
-        ? start === 20100601
-          ? 20190601
-          : 20140101
-        : meta?.window === "pct_all"
-          ? start === 20100601
-            ? 20130601
-            : 20080101
-          : start;
-  const raw = meta?.window === "raw";
+  const start = meta ? (origins[meta.index] ?? 20050101) : 20150101;
+  const datesForSeries = dates.filter((day) => day >= start);
   const shift = meta?.window === "pct_5y" ? 1.2 : meta?.window === "pct_all" ? 2.2 : 0;
-  return dates
-    .filter((day) => day >= start)
-    .map((day, index) => {
-      const oscillation =
-        Math.sin(index / 11 + shift) + 0.45 * Math.cos(index / 3) + 0.6 * Math.sin(index / 61);
-      const value =
-        key === "top5_turnover_share"
-          ? 43 + oscillation * 3.8
-          : key === "new_high_60d_share"
-            ? 9 + oscillation * 4.4
-            : raw
-              ? meta.metric === "pb"
-                ? 1.8 + 0.25 * oscillation
-                : 15 + 2.2 * oscillation
-              : 50 + oscillation * 21;
-      return { trade_date: day, value: day < ready ? null : value, extra_json: null };
-    });
+  return datesForSeries.map((trade_date, index) => {
+    const wave =
+      Math.sin(index / 13 + shift) +
+      0.55 * Math.cos(index / 4) +
+      0.4 * Math.sin(index * 2.39) +
+      0.65 * Math.sin(index / 47);
+    let value =
+      key === "top5_turnover_share"
+        ? 40 + wave * 4.1
+        : key === "new_high_60d_share"
+          ? 9 + wave * 3.4
+          : meta?.window === "raw"
+            ? meta.metric === "pb"
+              ? 1.8 + wave * 0.25
+              : 15 + wave * 2.2
+            : 50 + wave * 20;
+    if (trade_date >= 20261105) {
+      const previous = trade_date === 20261105;
+      if (key === "top5_turnover_share")
+        value = scenario === "top5-breach" ? (previous ? 47.1 : 49.6) : previous ? 39.9 : 41.7;
+      else if (key === "new_high_60d_share") value = previous ? 8.7 : 11.2;
+      else if (meta?.window === "raw") value = meta.metric === "pb" ? 1.8 : 14.82;
+      else value = previous ? 63.2 : 65.4;
+    }
+    return { trade_date, value, extra_json: null };
+  });
 }
 
-function series(keys: string[]): SeriesData[] {
-  return keys.map((key) => ({ key, points: points(key) }));
-}
-
-const params = new URLSearchParams(location.search);
-const storageKey = "workbench-finance-test-preferences";
-type PreviewThreshold = Awaited<ReturnType<FinanceDashboardData["loadThresholds"]>>[number];
-const fixtureThresholds: PreviewThreshold[] = metadata.flatMap((indicator) =>
+const valuation =
+  scenario === "valuation" || scenario === "valuation-short" || scenario === "valuation-more";
+let preferences = readPreferences({
+  indicator: valuation
+    ? "index_valuation"
+    : scenario === "new-high"
+      ? "new_high_60d_share"
+      : "top5_turnover_share",
+  valuationIndex: scenario === "valuation-short" ? "000688.SH" : "000300.SH",
+  range: scenario === "valuation-short" ? "all" : "3y",
+  overlay: true,
+  ...Object.fromEntries(params),
+});
+let thresholds: FinanceModuleThreshold[] = metadata.flatMap((indicator) =>
   (indicator.default_thresholds ?? []).map((item, index) => ({
     ...item,
     id: `${indicator.id}:${index}`,
     indicator_id: indicator.id,
-    default_key: null,
     hysteresis: item.hysteresis ?? 0,
     enabled: true,
-    created_at: 0,
-    updated_at: 0,
-    deleted_at: null,
-    device_id: "preview",
-    deletion_group_id: null,
-    purged_at: null,
   })),
 );
-const api: FinanceDashboardData = {
-  listIndicators: async () => {
-    if (params.has("error")) throw new Error("模拟缓存读取错误");
-    return params.has("empty") ? [] : metadata;
-  },
-  getRecent: async (keys) =>
-    series(keys).map((item) => ({
-      ...item,
-      points: item.points.filter((point) => point.value != null).slice(-2),
-    })),
-  getSeries: async (keys) => series(keys),
-  loadThresholds: async () => fixtureThresholds,
-  saveThreshold: async (input, id) => {
-    const threshold = fixtureThresholds.find((item) => item.id === id);
-    if (threshold) Object.assign(threshold, input);
-    else
-      fixtureThresholds.push({
-        ...input,
-        id: crypto.randomUUID(),
-      });
-    return [...fixtureThresholds];
-  },
-  deleteThreshold: async (id) => {
-    const index = fixtureThresholds.findIndex((item) => item.id === id);
-    if (index >= 0) fixtureThresholds.splice(index, 1);
-    return [...fixtureThresholds];
-  },
+const update: FinanceUpdateSnapshot =
+  scenario === "updating"
+    ? {
+        status: "running",
+        stage: "backfill",
+        revision: 1,
+        progress: { done: 72, total: 120, current: "中证1000", eta_seconds: 35 },
+      }
+    : scenario === "partial"
+      ? {
+          status: "partial",
+          revision: 1,
+          diagnostic: {
+            code: "DATA_NOT_READY",
+            message: "部分交易日尚未发布。下次更新会继续补齐。",
+          },
+        }
+      : scenario === "failed"
+        ? {
+            status: "failed",
+            revision: 1,
+            diagnostic: { code: "NETWORK", message: "更新失败，暂时无法连接行情服务。" },
+          }
+        : { status: "complete", revision: 1 };
+const tokenMissing = scenario === "no-token";
+useFinanceState.setState({
+  token: tokenMissing ? { configured: false, tail: null } : { configured: true, tail: "0000" },
+  confirmBackfill: false,
+  error: null,
+  update: tokenMissing
+    ? {
+        status: "failed",
+        revision: 1,
+        diagnostic: { code: "TOKEN_MISSING", message: "尚未设置凭据" },
+      }
+    : update,
+});
+
+const noop = async () => undefined;
+const api: typeof financeApi = {
+  listIndicators: async () => (params.has("empty") ? [] : metadata),
+  getRecent: async (keys) => keys.map((key) => ({ key, points: points(key).slice(-2) })),
+  getSeries: async (keys) => keys.map((key) => ({ key, points: points(key) })),
   getOverlay: async () =>
     dates
       .filter((day) => day >= 20150101)
-      .map((day, index) => ({
-        trade_date: day,
+      .map((trade_date, index) => ({
+        trade_date,
         value: 3300 + index * 1.25 + Math.sin(index / 31) * 640,
         extra_json: null,
       })),
-  loadPreferences: async () =>
-    readPreferences({
-      ...JSON.parse(localStorage.getItem(storageKey) ?? "{}"),
-      ...Object.fromEntries(params),
-    }),
-  savePreference: async (field, value) =>
-    localStorage.setItem(
-      storageKey,
-      JSON.stringify({
-        ...JSON.parse(localStorage.getItem(storageKey) ?? "{}"),
-        [field]: value,
-      }),
-    ),
+  loadPreferences: async () => preferences,
+  savePreference: async (field, value) => {
+    preferences = { ...preferences, [field]: value };
+  },
+  loadThresholds: async () => thresholds,
+  saveThreshold: async (input, id) => {
+    if (id) thresholds = thresholds.map((item) => (item.id === id ? { ...item, ...input } : item));
+    else thresholds = [...thresholds, { ...input, id: crypto.randomUUID() }];
+    return [...thresholds];
+  },
+  deleteThreshold: async (id) => {
+    thresholds = thresholds.filter((item) => item.id !== id);
+    return [...thresholds];
+  },
+  cacheStatus: async () => ({ bytes: 33_554_432, firstDate: 20050104, latestDate }),
+  loadFallback: async () => true,
+  saveFallback: noop,
+  requestUpdate: noop,
+  cancelUpdate: noop,
+  saveToken: noop,
+  clearToken: noop,
+  verify: noop,
+  openDirectory: noop,
+  dismissBackfill: () => undefined,
+  approveBackfill: noop,
 };
+
 document.documentElement.classList.toggle("dark", params.get("theme") === "dark");
-Object.defineProperty(window, "financePreviewChart", {
-  value: () => {
-    const container = document.querySelector<HTMLElement>("[role=img]");
-    return container && getInstanceByDom(container);
+Object.defineProperty(window, "financePreviewClick", {
+  value: async (name: string) => {
+    (await findByRole(document.body, "button", { name })).click();
   },
 });
-
-createRoot(document.getElementById("preview")!).render(
-  <main className="mx-auto min-h-screen max-w-[1400px] space-y-5 bg-background p-6 text-foreground">
-    <header className="flex items-center justify-between border-b border-border pb-4">
-      <span className="text-lg font-semibold">WorkBench · 金融指标</span>
-      <span className="rounded-full bg-muted px-3 py-1 text-sm text-muted-foreground">
-        合成测试数据
-      </span>
-    </header>
-    <FinanceDashboard
-      api={api}
-      revision={0}
-      busy={params.has("busy")}
-      configured
-      update={() => undefined}
-      openSettings={() => undefined}
-    />
-  </main>,
-);
+createRoot(document.getElementById("root")!).render(<FinanceModule api={api} />);
