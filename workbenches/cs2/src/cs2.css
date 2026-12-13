@@ -638,7 +638,8 @@ input:is([type="checkbox"], [type="radio"]) {
 }
 
 .cs2-clip-xray {
-  position: relative;
+  justify-content: flex-end;
+  min-inline-size: 6.5rem;
 }
 
 .cs2-clip-xray [aria-checked="true"],
@@ -647,14 +648,14 @@ input:is([type="checkbox"], [type="radio"]) {
 }
 
 .cs2-xray-override {
-  position: absolute;
-  inset-block-start: var(--space-1);
-  inset-inline-end: var(--space-1);
-  inline-size: 6px;
-  block-size: 6px;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--primary);
   border-radius: var(--corner-full);
-  background: var(--primary);
-  pointer-events: none;
+  background: var(--primary-subtle);
+  color: var(--primary);
+  font-size: var(--type-12);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
 }
 
 .cs2-clip-description {

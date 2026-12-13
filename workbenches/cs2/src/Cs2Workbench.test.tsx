@@ -746,10 +746,12 @@ it("逐段 X 光保留手动修改，未修改的段跟随总开关，并随录�
   await toggleSwitch("显示 X 光轮廓");
   await click("上一步");
   expect([checked(rowXray(1)), checked(rowXray(2))]).toEqual([false, false]);
+  expect(rowXray(1).hasAttribute("aria-description")).toBe(false);
   await next();
   await toggleSwitch("显示 X 光轮廓");
   await click("上一步");
   expect([checked(rowXray(1)), checked(rowXray(2))]).toEqual([false, true]);
+  expect(rowXray(1).getAttribute("aria-description")).toBe("已单独设置，与全局 X 光不同");
   await next();
   await toggleSwitch("去掉所有界面（只保留准星）");
   await toggleSwitch("录制受害者视角与合集");
@@ -766,6 +768,22 @@ it("逐段 X 光保留手动修改，未修改的段跟随总开关，并随录�
     ...configuration,
   });
   expect(api.start.mock.calls.at(-1)?.[0]).toMatchObject({ operation: "record", ...configuration });
+});
+
+it("逐段 X 光与全局不同时显示标记和无障碍说明，恢复一致后移除", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  expect(rowXray(1).hasAttribute("aria-description")).toBe(false);
+
+  await toggle(rowXray(1));
+  expect(rowXray(1).getAttribute("aria-description")).toBe("已单独设置，与全局 X 光不同");
+  expect(clips().textContent).toContain("单独设置");
+  expect(rowXray(2).hasAttribute("aria-description")).toBe(false);
+
+  await toggle(rowXray(1));
+  expect(rowXray(1).hasAttribute("aria-description")).toBe(false);
+  expect(clips().textContent).not.toContain("单独设置");
 });
 
 it("只提交选中的高光设置，重新生成高光时恢复跟随总开关", async () => {
@@ -1183,7 +1201,7 @@ it("解析期间立即更新排队的文件名，完成后读取最后拖入的 
   expect(button("解析 Demo").disabled).toBe(false);
 });
 
-it("编辑平台和时间后使用新值重新预检，空时间阻止录制", async () => {
+it("编辑平台和时间后使用新值重新预检", async () => {
   const { api, controls } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await demoAndDirectories();
@@ -1199,11 +1217,6 @@ it("编辑平台和时间后使用新值重新预检，空时间阻止录制", a
   await click("去设置更换目录", dialog("磁盘空间不足"));
   expect(document.activeElement).toBe(getByRole("heading", "输出"));
   await select("平台", "FACEIT");
-  await editTime("");
-  await returnFromSettings();
-  expect(button("开始录制").disabled).toBe(true);
-  expect(container.textContent).toContain("请填写有效的比赛时间");
-  await readSettings();
   await editTime("2026-12-03T09:25");
   expect(getByRole("region", "输出").textContent).toContain("手动填写");
   await returnFromSettings();
@@ -1310,6 +1323,58 @@ it("HLAE 版本过低时提示升级，保持空间预检关闭", async () => {
   expect(api.start.mock.calls.some(([request]) => operationOf(request) === "preflight")).toBe(
     false,
   );
+  await click("去设置");
+  expect(document.activeElement).toBe(getByRole("heading", "录制环境"));
+});
+
+it("片段或录制内容缺失时返回选择并保留玩家、筛选和录制选项", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await toggle(rowPick(2));
+  await next();
+  await toggleSwitch("显示 X 光轮廓");
+  await goStep("选择");
+  await selectFilter("clutch");
+  await click("全不选");
+  await goStep("录制");
+  expect(container.textContent).toContain("请选择至少一个高光");
+  expect(allByRole("button", "去设置")).toHaveLength(0);
+  await click("返回选择");
+  expect(getByRole("combobox", "玩家")).toHaveProperty("value", players[0]!.steamid64);
+  expect(getByRole("combobox", "筛选类型")).toHaveProperty("value", "clutch");
+  expect(checked(rowPick(2))).toBe(false);
+
+  await toggleCheckBox("录制高光");
+  await goStep("录制");
+  expect(container.textContent).toContain("请至少选择一种录制内容");
+  expect(checked(switchControl("显示 X 光轮廓"))).toBe(true);
+  await click("返回选择");
+  expect(button("选择", steps()).getAttribute("aria-current")).toBe("step");
+  expect(checked(checkBox("录制高光"))).toBe(false);
+});
+
+it.each([
+  { problem: "目录", message: "请确认成品目录和工作目录" },
+  { problem: "比赛时间", message: "请填写有效的比赛时间" },
+])("缺少$problem时去设置聚焦输出分组", async ({ problem, message }) => {
+  const { api, controls } = fixture();
+  if (problem === "比赛时间") controls.metadata.matchTime = "";
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  if (problem === "目录") {
+    await click("选择文件");
+    await click("解析 Demo");
+    await choosePlayer(0);
+  } else {
+    await demoAndDirectories();
+  }
+  await click("全选");
+  await next();
+  expect(button("开始录制").disabled).toBe(true);
+  expect(container.textContent).toContain(message);
+  expect(allByRole("button", "返回选择")).toHaveLength(0);
+  await click("去设置");
+  expect(document.activeElement).toBe(getByRole("heading", "输出"));
 });
 
 it("仅到达过的步骤可点击，来回切换保留玩家、选择、逐段 X 光和录制选项", async () => {
@@ -1364,7 +1429,14 @@ it("结果页再录一次保留选择，更换 Demo 会清空并回到导入", a
   expect(demo().textContent).toContain("拖入 Demo 或压缩包");
 });
 
-it("设置支持返回及 Esc，未保存的准星输入阻止 Esc 返回", async () => {
+const pressSettingsEscape = () =>
+  act(async () => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+
+it("准星草稿失去输入焦点后仍拦截 Esc 和返回按钮，无草稿时照常返回", async () => {
   const { api } = fixture();
   await act(async () => root.render(<Cs2Workbench api={api} />));
   await readSettings();
@@ -1372,21 +1444,140 @@ it("设置支持返回及 Esc，未保存的准星输入阻止 Esc 返回", asyn
   await click("设置准星分享码");
   const label = "我的准星分享码";
   await editInput(label, "合成未保存输入");
-  const pressEscape = () =>
-    act(async () => {
-      document.activeElement?.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-      );
-    });
-  await pressEscape();
+  button("取消编辑").focus();
+  expect(document.activeElement).not.toBe(input(label));
+  await pressSettingsEscape();
   expect(getByRole("heading", "设置")).toBeTruthy();
+  expect(getByRole("alert").textContent).toContain("未保存的修改");
+  expect(input(label).value).toBe("合成未保存输入");
   expect(api.saveCrosshairCode).not.toHaveBeenCalled();
+  await returnFromSettings();
+  expect(input(label).value).toBe("合成未保存输入");
   await editInput(label, "");
-  await pressEscape();
+  await pressSettingsEscape();
   expect(button("导入", steps()).getAttribute("aria-current")).toBe("step");
   await readSettings();
   await returnFromSettings();
   expect(button("导入", steps()).getAttribute("aria-current")).toBe("step");
+});
+
+it("数字和命名时间的未完成草稿拦截 Esc 与返回，撤销后恢复原值", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  await next();
+  await toggleSwitch("录制受害者视角与合集");
+  await readSettings();
+
+  const seconds = "受害者死亡后的秒数";
+  await editInput(seconds, "-2");
+  await editTime("");
+  button("返回 CS2 高光").focus();
+  await pressSettingsEscape();
+  expect(input(seconds).value).toBe("-2");
+  expect(input("用于命名的时间").value).toBe("");
+  await click("还原秒数");
+  expect(input(seconds).value).toBe("1");
+
+  await returnFromSettings();
+  expect(input("用于命名的时间").value).toBe("");
+  await click("还原命名时间");
+  expect(input("用于命名的时间").value).toBe("2026-12-01T21:30");
+
+  await returnFromSettings();
+  expect(button("录制", steps()).getAttribute("aria-current")).toBe("step");
+});
+
+it("秒数在自动保存完成前受保护，旧保存的回执晚到时不会再次拦截", async () => {
+  vi.useFakeTimers();
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  await next();
+  await toggleSwitch("录制受害者视角与合集");
+  await readSettings();
+  let finishFirstSave: (() => void) | undefined;
+  api.saveSettings.mockImplementationOnce(
+    () => new Promise((resolve) => (finishFirstSave = () => resolve(null))),
+  );
+
+  const seconds = "受害者死亡后的秒数";
+  await editInput(seconds, "2");
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  await editInput(seconds, "3");
+  await returnFromSettings();
+  expect(input(seconds).value).toBe("3");
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  expect(api.saveSettings.mock.lastCall?.[0].victimAfter).toBe("3");
+  expect(finishFirstSave).toBeTypeOf("function");
+  await act(async () => finishFirstSave?.());
+
+  await returnFromSettings();
+  expect(button("录制", steps()).getAttribute("aria-current")).toBe("step");
+});
+
+it("有设置草稿时暂缓加载拖入的 Demo，处理草稿并返回后才读取", async () => {
+  const { api, drop } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await readSettings();
+  const label = "我的准星分享码";
+  await click("设置准星分享码");
+  await editInput(label, "合成未保存输入");
+  button("取消编辑").focus();
+
+  const dropped = { handle: "settings-drop", name: "设置中拖入的合成回放.dem" };
+  await act(async () => drop(dropped));
+  expect(input(label).value).toBe("合成未保存输入");
+  expect(getByRole("alert").textContent).toContain("未保存的修改");
+  expect(container.textContent).toContain("待导入的 Demo 将在返回后打开");
+  expect(api.start).not.toHaveBeenCalledWith(
+    { operation: "demo_metadata" },
+    [dropped.handle],
+    undefined,
+  );
+  await click("取消编辑");
+  await returnFromSettings();
+  expect(demo().textContent).toContain(dropped.name);
+  expect(api.start).toHaveBeenLastCalledWith(
+    { operation: "demo_metadata" },
+    [dropped.handle],
+    undefined,
+  );
+});
+
+it("没有草稿时拖入 Demo 仍立即关闭设置并导入", async () => {
+  const { api, drop } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await readSettings();
+  const dropped = { handle: "clean-settings-drop", name: "合成回放.dem" };
+  await act(async () => drop(dropped));
+  expect(demo().textContent).toContain(dropped.name);
+  expect(api.start).toHaveBeenLastCalledWith(
+    { operation: "demo_metadata" },
+    [dropped.handle],
+    undefined,
+  );
+});
+
+it("受害者死亡后秒数通过 aria-describedby 说明禁用原因", async () => {
+  const { api } = fixture();
+  await act(async () => root.render(<Cs2Workbench api={api} />));
+  await demoAndDirectories();
+  await click("全选");
+  await next();
+  await readSettings();
+  const seconds = () => input("受害者死亡后的秒数");
+  const help = () =>
+    document.getElementById(seconds().getAttribute("aria-describedby") ?? "")?.textContent;
+  expect(seconds().disabled).toBe(true);
+  expect(help()).toBe("需先在录制步骤开启受害者视角");
+  await returnFromSettings();
+  await toggleSwitch("录制受害者视角与合集");
+  await readSettings();
+  expect(seconds().disabled).toBe(false);
+  expect(help()).toBe("死亡前固定为 3 秒。");
 });
 
 it("录制选项仍在修改后保存，重新打开恢复原值", async () => {

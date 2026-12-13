@@ -8,6 +8,7 @@ const contentChoices = [
   { key: "snipers", label: "全部狙杀" },
   { key: "kills", label: "全部击杀" },
 ] as const;
+const xrayOverrideDescription = "已单独设置，与全局 X 光不同";
 
 function rowTitle(row: Highlight) {
   const kind = row.types.includes("sniper") ? "狙杀" : row.types.includes("kill") ? "击杀" : "高光";
@@ -127,8 +128,8 @@ export function SelectStep({
       {rows.length ? (
         <ul className="cs2-clip-list" aria-label="片段列表">
           {rows.map((row) => {
-            const override = xrayOverrides.get(row.id);
-            const effectiveXray = override ?? xray;
+            const effectiveXray = xrayOverrides.get(row.id) ?? xray;
+            const differsFromGlobalXray = effectiveXray !== xray;
             const label = rowTitle(row);
             return (
               <li className="cs2-clip-row" key={row.id} data-checked={selected.has(row.id)}>
@@ -151,9 +152,14 @@ export function SelectStep({
                   )}
                 </div>
                 <span className="cs2-clip-duration">{row.duration_s.toFixed(1)} 秒</span>
-                <div className="cs2-clip-xray" data-override={override !== undefined}>
+                <div className="cs2-clip-xray" data-override={differsFromGlobalXray}>
+                  {differsFromGlobalXray && (
+                    <span className="cs2-xray-override" aria-hidden="true">
+                      单独设置
+                    </span>
+                  )}
                   <Tooltip
-                    content={override === undefined ? "X 光跟随全局设置" : "X 光已单独设置"}
+                    content={differsFromGlobalXray ? xrayOverrideDescription : "X 光与全局设置相同"}
                     side="left"
                   >
                     <IconButton
@@ -161,15 +167,13 @@ export function SelectStep({
                       variant="outline"
                       role="switch"
                       aria-checked={effectiveXray}
+                      aria-description={differsFromGlobalXray ? xrayOverrideDescription : undefined}
                       disabled={busy}
                       onClick={() => onXray(row.id, !effectiveXray)}
                     >
                       <WizardIcon name={effectiveXray ? "eye" : "eye-off"} />
                     </IconButton>
                   </Tooltip>
-                  {override !== undefined && (
-                    <span className="cs2-xray-override" aria-hidden="true" />
-                  )}
                 </div>
               </li>
             );

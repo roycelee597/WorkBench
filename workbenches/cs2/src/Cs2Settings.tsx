@@ -1,9 +1,20 @@
 import { Button, IconButton, PageHeader } from "@workbench/ui";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import {
   demoPlatforms,
   normalizeCrosshairCode,
   tools,
+  validMatchTime,
   type Candidates,
   type DemoNaming,
   type PathRole,
@@ -16,20 +27,25 @@ import { hideShareCodes } from "./cs2-display";
 import "./cs2-settings.css";
 
 export type Cs2ToolCheck = { ok: boolean; label: string };
+export type Cs2SettingsGuard = { tryLeave: () => boolean };
 
 interface Cs2SettingsProps {
+  ref: Ref<Cs2SettingsGuard>;
   paths: SelectedPaths;
   candidates: Candidates;
   verified: Partial<Record<Tool, Cs2ToolCheck>>;
   available: boolean;
   busy: boolean;
   settings: Settings;
+  savedVictimAfter: string;
   naming: DemoNaming | null;
   crosshairSaved: boolean;
   focusEnvironment?: boolean;
   focusOutput?: boolean;
+  focusAdvanced?: boolean;
   error?: string | null;
   archiveProgress: ReactNode;
+  queuedDemo: boolean;
   onBack: () => void;
   onDetect: () => void;
   onPick: (role: PathRole, source?: PathSource) => void;
@@ -47,18 +63,22 @@ const timeSourceLabels = {
 };
 
 export function Cs2Settings({
+  ref,
   paths,
   candidates,
   verified,
   available,
   busy,
   settings,
+  savedVictimAfter,
   naming,
   crosshairSaved,
   focusEnvironment,
   focusOutput,
+  focusAdvanced,
   error,
   archiveProgress,
+  queuedDemo,
   onBack,
   onDetect,
   onPick,
@@ -70,19 +90,47 @@ export function Cs2Settings({
   const body = useRef<HTMLDivElement>(null);
   const environment = useRef<HTMLHeadingElement>(null);
   const output = useRef<HTMLHeadingElement>(null);
+  const advanced = useRef<HTMLHeadingElement>(null);
   const crosshairInput = useRef<HTMLInputElement>(null);
   const crosshairHelp = useId();
+  const victimAfterHelp = useId();
+  const [secondsDraft, setSecondsDraft] = useState<string | null>(null);
+  const [timeDraft, setTimeDraft] = useState<string | null>(null);
   const [editingCrosshair, setEditingCrosshair] = useState(false);
   const [draft, setDraft] = useState<"empty" | "blank" | "valid" | "invalid">("empty");
   const [savingCrosshair, setSavingCrosshair] = useState(false);
   const [crosshairSaveFailed, setCrosshairSaveFailed] = useState(false);
+  const [leaveBlocked, setLeaveBlocked] = useState(false);
+  const secondsSaving = Number(settings.victimAfter) !== Number(savedVictimAfter);
+  const hasDraft =
+    draft !== "empty" ||
+    savingCrosshair ||
+    secondsDraft !== null ||
+    secondsSaving ||
+    timeDraft !== null;
+  const tryLeave = useCallback(() => {
+    if (hasDraft) setLeaveBlocked(true);
+    return !hasDraft;
+  }, [hasDraft]);
+
+  useImperativeHandle(ref, () => ({ tryLeave }), [tryLeave]);
+
+  const returnFromSettings = useCallback(() => {
+    if (tryLeave()) onBack();
+  }, [tryLeave, onBack]);
 
   useEffect(() => {
     if (editingCrosshair) crosshairInput.current?.focus();
   }, [editingCrosshair]);
 
   useLayoutEffect(() => {
-    const target = focusOutput ? output.current : focusEnvironment ? environment.current : null;
+    const target = focusAdvanced
+      ? advanced.current
+      : focusOutput
+        ? output.current
+        : focusEnvironment
+          ? environment.current
+          : null;
     if (target && body.current) {
       const pane = body.current;
       const top = target.getBoundingClientRect().top - pane.getBoundingClientRect().top;
@@ -91,25 +139,17 @@ export function Cs2Settings({
     } else {
       back.current?.focus({ preventScroll: true });
     }
-  }, [focusEnvironment, focusOutput]);
+  }, [focusAdvanced, focusEnvironment, focusOutput]);
 
   useEffect(() => {
     function returnOnEscape(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      const target = event.target;
-      if (
-        target instanceof HTMLInputElement &&
-        ((target === crosshairInput.current && target.value !== "") ||
-          ((target.type === "number" || target.type === "datetime-local") &&
-            (!target.value || !target.validity.valid)))
-      )
-        return;
       event.preventDefault();
-      onBack();
+      returnFromSettings();
     }
     window.addEventListener("keydown", returnOnEscape);
     return () => window.removeEventListener("keydown", returnOnEscape);
-  }, [onBack]);
+  }, [returnFromSettings]);
 
   async function saveCrosshair(clear: boolean) {
     const input = crosshairInput.current;
@@ -135,7 +175,7 @@ export function Cs2Settings({
         className="cs2-settings-header"
         title="设置"
         titleIcon={
-          <IconButton ref={back} label="返回 CS2 高光" onClick={onBack}>
+          <IconButton ref={back} label="返回 CS2 高光" onClick={returnFromSettings}>
             <span className="cs2-back-icon" aria-hidden="true">
               ←
             </span>
@@ -151,7 +191,21 @@ export function Cs2Settings({
         }
       />
 
-      {archiveProgress && <div className="cs2-settings-archive">{archiveProgress}</div>}
+      {(archiveProgress || (leaveBlocked && hasDraft) || queuedDemo) && (
+        <div className="cs2-settings-archive">
+          {archiveProgress}
+          {leaveBlocked && hasDraft && (
+            <p className="cs2-problem" role="alert">
+              请先完成或撤销未保存的修改。
+            </p>
+          )}
+          {queuedDemo && (
+            <p className="cs2-quiet" role="status">
+              待导入的 Demo 将在返回后打开。
+            </p>
+          )}
+        </div>
+      )}
       <div className="cs2-settings-body" ref={body}>
         {error && (
           <div className="cs2-error" role="alert">
@@ -275,24 +329,45 @@ export function Cs2Settings({
                       ))}
                     </select>
                   </label>
-                  <label className="cs2-field">
-                    <span>用于命名的时间</span>
-                    <input
-                      type="datetime-local"
-                      min="0001-01-01T00:00"
-                      max="9999-12-31T23:59"
-                      value={naming.matchTime.replace(/_(\d{2})(\d{2})$/u, "T$1:$2")}
-                      onChange={(event) =>
-                        onNamingChange({
-                          matchTime: event.currentTarget.value.replace("T", "_").replace(":", ""),
-                          timeSource: null,
-                        })
-                      }
-                    />
-                    <small className="cs2-quiet">
-                      {naming.timeSource ? timeSourceLabels[naming.timeSource] : "手动填写"}
-                    </small>
-                  </label>
+                  <div className="cs2-field">
+                    <label className="cs2-field">
+                      <span>用于命名的时间</span>
+                      <input
+                        type="datetime-local"
+                        min="0001-01-01T00:00"
+                        max="9999-12-31T23:59"
+                        value={timeDraft ?? naming.matchTime.replace(/_(\d{2})(\d{2})$/u, "T$1:$2")}
+                        aria-invalid={timeDraft !== null || undefined}
+                        onChange={(event) => {
+                          const { value, validity } = event.currentTarget;
+                          const matchTime = value.replace("T", "_").replace(":", "");
+                          if (!validity.valid || !validMatchTime(matchTime)) {
+                            setTimeDraft(value);
+                            return;
+                          }
+                          setTimeDraft(null);
+                          onNamingChange({ matchTime, timeSource: null });
+                        }}
+                      />
+                      <small className="cs2-quiet">
+                        {timeDraft !== null
+                          ? "请填写有效的比赛时间。"
+                          : naming.timeSource
+                            ? timeSourceLabels[naming.timeSource]
+                            : "手动填写"}
+                      </small>
+                    </label>
+                    {timeDraft !== null && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="justify-self-start"
+                        onClick={() => setTimeDraft(null)}
+                      >
+                        还原命名时间
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </>
             ) : (
@@ -302,7 +377,9 @@ export function Cs2Settings({
         </section>
 
         <section className="cs2-settings-group" aria-labelledby="cs2-settings-advanced">
-          <h2 id="cs2-settings-advanced">高级</h2>
+          <h2 id="cs2-settings-advanced" ref={advanced} tabIndex={-1}>
+            高级
+          </h2>
           <fieldset disabled={busy} className="cs2-fields cs2-settings-fields">
             <legend className="sr-only">高级选项</legend>
             <div className="cs2-field">
@@ -369,6 +446,20 @@ export function Cs2Settings({
                 >
                   清除分享码
                 </Button>
+                {editingCrosshair && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={savingCrosshair}
+                    onClick={() => {
+                      setDraft("empty");
+                      setEditingCrosshair(false);
+                      setCrosshairSaveFailed(false);
+                    }}
+                  >
+                    取消编辑
+                  </Button>
+                )}
               </div>
               {crosshairSaveFailed && (
                 <small className="cs2-problem" role="alert">
@@ -376,18 +467,49 @@ export function Cs2Settings({
                 </small>
               )}
             </div>
-            <label className="cs2-field">
-              <span>受害者死亡后的秒数</span>
-              <input
-                type="number"
-                min={0}
-                step="any"
-                value={settings.victimAfter}
-                disabled={!settings.victimCompilation}
-                onChange={(event) => onChange({ victimAfter: event.currentTarget.value })}
-              />
-              <small className="cs2-quiet">死亡前固定为 3 秒。</small>
-            </label>
+            <div className="cs2-field">
+              <label className="cs2-field">
+                <span>受害者死亡后的秒数</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={secondsDraft ?? settings.victimAfter}
+                  disabled={!settings.victimCompilation}
+                  aria-describedby={victimAfterHelp}
+                  aria-invalid={secondsDraft !== null || undefined}
+                  onChange={(event) => {
+                    const { value, validity } = event.currentTarget;
+                    if (!validity.valid || value === "") {
+                      setSecondsDraft(value);
+                      return;
+                    }
+                    setSecondsDraft(null);
+                    onChange({ victimAfter: value });
+                  }}
+                />
+                <small id={victimAfterHelp} className="cs2-quiet">
+                  {settings.victimCompilation
+                    ? secondsDraft !== null
+                      ? "请填写非负秒数。"
+                      : "死亡前固定为 3 秒。"
+                    : "需先在录制步骤开启受害者视角"}
+                </small>
+              </label>
+              {(secondsDraft !== null || secondsSaving) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="justify-self-start"
+                  onClick={() => {
+                    setSecondsDraft(null);
+                    onChange({ victimAfter: savedVictimAfter });
+                  }}
+                >
+                  还原秒数
+                </Button>
+              )}
+            </div>
             <label className="cs2-check-row">
               <input
                 type="checkbox"

@@ -38,9 +38,9 @@ import {
   type Tool,
 } from "./api";
 import { DemoArchiveDialog } from "./DemoArchiveDialog";
-import { Cs2Settings } from "./Cs2Settings";
+import { Cs2Settings, type Cs2SettingsGuard } from "./Cs2Settings";
 import { ArchiveExtractionProgress, ImportStep } from "./ImportStep";
-import { DiskSpaceDetails, RecordingOptions } from "./RecordingOptions";
+import { DiskSpaceDetails, RecordingOptions, type RecordingBlocker } from "./RecordingOptions";
 import { RecordingOutputs } from "./RecordingOutputs";
 import { RecordingProgress } from "./RecordingProgress";
 import { SelectStep } from "./SelectStep";
@@ -172,9 +172,12 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const [available, setAvailable] = useState(false);
   const [step, setStep] = useState<WizardStep>(0);
   const [reached, setReached] = useState<WizardStep>(0);
-  const [settingsPage, setSettingsPage] = useState<"root" | "environment" | "output" | null>(null);
+  const [settingsPage, setSettingsPage] = useState<
+    "root" | Exclude<RecordingBlocker["destination"], "select"> | null
+  >(null);
   const [settings, setSettings] = useState<Settings>(defaults);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [savedVictimAfter, setSavedVictimAfter] = useState(defaults.victimAfter);
   const [myCrosshairCode, setMyCrosshairCode] = useState<string | null>(null);
   const [players, setPlayers] = useState<Player[] | null>(null);
   const [playerId, setPlayerId] = useState("");
@@ -201,6 +204,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const working = useRef(false);
   const extracting = useRef(false);
   const pendingDemo = useRef<Cs2DemoHandle | null>(null);
+  const settingsGuard = useRef<Cs2SettingsGuard>(null);
 
   function reachStep(next: WizardStep) {
     setStep(next);
@@ -209,6 +213,8 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
 
   function loadPendingDemo() {
     if (working.current || !pendingDemo.current) return;
+    // 文件授权早于拖放事件，保留新句柄，等用户处理设置草稿后再打开。
+    if (settingsGuard.current?.tryLeave() === false) return;
     const demo = pendingDemo.current;
     pendingDemo.current = null;
     setPendingDemoName(null);
@@ -391,6 +397,7 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     signal.throwIfAborted();
     if (preferences.status === "fulfilled") {
       setSettings(preferences.value);
+      setSavedVictimAfter(preferences.value.victimAfter);
       setSettingsLoaded(true);
     } else {
       setError(displayError(preferences.reason));
@@ -442,8 +449,8 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
         return;
       }
       pendingDemo.current = demo;
-      if (working.current) setPendingDemoName(demo.name);
-      else loadPendingDemo();
+      setPendingDemoName(demo.name);
+      loadPendingDemo();
     });
     return () => {
       unsubscribe();
@@ -457,12 +464,21 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   useEffect(() => {
     if (!settingsLoaded || !validSeconds(settings.victimAfter)) return;
     const signal = lifecycle.current?.signal;
+    let current = true;
     const timer = setTimeout(() => {
-      void api.saveSettings(settings).catch((caught: unknown) => {
-        if (!signal?.aborted) setError(displayError(caught));
-      });
+      void api
+        .saveSettings(settings)
+        .then(() => {
+          if (current && !signal?.aborted) setSavedVictimAfter(settings.victimAfter);
+        })
+        .catch((caught: unknown) => {
+          if (!signal?.aborted) setError(displayError(caught));
+        });
     }, 300);
-    return () => clearTimeout(timer);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
   }, [api, settings, settingsLoaded]);
 
   function pick(role: PathRole, source?: PathSource) {
@@ -578,22 +594,25 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
   const highlightXray = (id: number) => xrayOverrides.get(id) ?? settings.xray;
   const naming = demoNaming?.handle === paths.demo?.handle ? demoNaming : null;
 
-  const environmentBlocked = !available
-    ? "请先确认引擎可用。"
-    : toolCount !== tools.length
-      ? "请先确认 CS2、HLAE 和 FFmpeg 路径。"
-      : !selected.size
-        ? highlightsOnly
-          ? "请选择至少一个高光。"
-          : "请选择至少一个片段。"
-        : !paths.output || !paths.work
-          ? "请确认成品目录和工作目录。"
-          : !naming || !validMatchTime(naming.matchTime)
-            ? "请填写有效的比赛时间。"
-            : settings.victimCompilation && !validSeconds(settings.victimAfter)
-              ? "受害者死亡后的时长须为非负秒数。"
-              : null;
-  const blocked = hasContent ? environmentBlocked : "请至少选择一种录制内容";
+  let blocked: RecordingBlocker | null = null;
+  if (!hasContent) {
+    blocked = { message: "请至少选择一种录制内容", destination: "select" };
+  } else if (!available) {
+    blocked = { message: "请先确认引擎可用。", destination: "environment" };
+  } else if (toolCount !== tools.length) {
+    blocked = { message: "请先确认 CS2、HLAE 和 FFmpeg 路径。", destination: "environment" };
+  } else if (!selected.size) {
+    blocked = {
+      message: highlightsOnly ? "请选择至少一个高光。" : "请选择至少一个片段。",
+      destination: "select",
+    };
+  } else if (!paths.output || !paths.work) {
+    blocked = { message: "请确认成品目录和工作目录。", destination: "output" };
+  } else if (!naming || !validMatchTime(naming.matchTime)) {
+    blocked = { message: "请填写有效的比赛时间。", destination: "output" };
+  } else if (settings.victimCompilation && !validSeconds(settings.victimAfter)) {
+    blocked = { message: "受害者死亡后的时长须为非负秒数。", destination: "advanced" };
+  }
 
   let plan: Plan | null = null;
   if (!blocked && paths.demo && paths.output && paths.work && playerId && naming) {
@@ -759,19 +778,26 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
     return (
       <>
         <Cs2Settings
+          ref={settingsGuard}
           paths={paths}
           candidates={candidates}
           verified={verified}
           available={available}
           busy={busy}
           settings={settings}
-          naming={naming}
+          savedVictimAfter={savedVictimAfter}
+          naming={pendingDemoName ? demoNaming : naming}
           crosshairSaved={myCrosshairCode !== null}
           focusEnvironment={settingsPage === "environment"}
           focusOutput={settingsPage === "output"}
+          focusAdvanced={settingsPage === "advanced"}
           error={error ? hideShareCodes(error) : null}
           archiveProgress={archiveProgress}
-          onBack={() => setSettingsPage(null)}
+          queuedDemo={pendingDemoName !== null}
+          onBack={() => {
+            setSettingsPage(null);
+            loadPendingDemo();
+          }}
           onDetect={detect}
           onPick={pick}
           onChange={updateSettings}
@@ -882,9 +908,10 @@ export function Cs2Workbench({ api = cs2Api }: { api?: Cs2Api }) {
               preflighting={action === "preflight"}
               blocked={blocked}
               onChange={updateSettings}
-              onSettings={() =>
-                setSettingsPage(toolCount !== tools.length || !available ? "environment" : "output")
-              }
+              onResolve={(destination) => {
+                if (destination === "select") setStep(1);
+                else setSettingsPage(destination);
+              }}
             />
           ))}
         {displayStep === 3 && output && (

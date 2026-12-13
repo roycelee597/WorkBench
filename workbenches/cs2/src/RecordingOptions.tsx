@@ -13,6 +13,11 @@ const switches = [
   { key: "victimCompilation", label: "录制受害者视角与合集" },
 ] as const;
 
+export type RecordingBlocker = {
+  message: string;
+  destination: "select" | "environment" | "output" | "advanced";
+};
+
 export function RecordingOptions({
   settings,
   output,
@@ -20,15 +25,15 @@ export function RecordingOptions({
   preflighting,
   blocked,
   onChange,
-  onSettings,
+  onResolve,
 }: {
   settings: Settings;
   output: SelectedPath | undefined;
   busy: boolean;
   preflighting: boolean;
-  blocked: string | null;
+  blocked: RecordingBlocker | null;
   onChange: (patch: Partial<Settings>) => void;
-  onSettings: () => void;
+  onResolve: (destination: RecordingBlocker["destination"]) => void;
 }) {
   return (
     <section className="cs2-record-step" aria-labelledby="cs2-record-title">
@@ -75,9 +80,14 @@ export function RecordingOptions({
       {blocked && (
         <div className="cs2-inline-alert">
           <WizardIcon name="alert" />
-          <p>{blocked}</p>
-          <Button variant="outline" size="sm" disabled={busy} onClick={onSettings}>
-            去设置
+          <p>{blocked.message}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => onResolve(blocked.destination)}
+          >
+            {blocked.destination === "select" ? "返回选择" : "去设置"}
           </Button>
         </div>
       )}
