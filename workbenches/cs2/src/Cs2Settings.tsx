@@ -93,6 +93,7 @@ export function Cs2Settings({
   const advanced = useRef<HTMLHeadingElement>(null);
   const crosshairInput = useRef<HTMLInputElement>(null);
   const crosshairHelp = useId();
+  const victimAfterId = useId();
   const victimAfterHelp = useId();
   const [secondsDraft, setSecondsDraft] = useState<string | null>(null);
   const [timeDraft, setTimeDraft] = useState<string | null>(null);
@@ -468,9 +469,10 @@ export function Cs2Settings({
               )}
             </div>
             <div className="cs2-field">
-              <label className="cs2-field">
-                <span>受害者死亡后的秒数</span>
+              <div className="cs2-field">
+                <label htmlFor={victimAfterId}>受害者死亡后的秒数</label>
                 <input
+                  id={victimAfterId}
                   type="number"
                   min={0}
                   step="any"
@@ -495,7 +497,7 @@ export function Cs2Settings({
                       : "死亡前固定为 3 秒。"
                     : "需先在录制步骤开启受害者视角"}
                 </small>
-              </label>
+              </div>
               {(secondsDraft !== null || secondsSaving) && (
                 <Button
                   size="sm"

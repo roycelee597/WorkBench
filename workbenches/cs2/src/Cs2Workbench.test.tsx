@@ -1571,6 +1571,9 @@ it("受害者死亡后秒数通过 aria-describedby 说明禁用原因", async (
   const seconds = () => input("受害者死亡后的秒数");
   const help = () =>
     document.getElementById(seconds().getAttribute("aria-describedby") ?? "")?.textContent;
+  expect(Array.from(seconds().labels ?? [], (label) => label.textContent)).toEqual([
+    "受害者死亡后的秒数",
+  ]);
   expect(seconds().disabled).toBe(true);
   expect(help()).toBe("需先在录制步骤开启受害者视角");
   await returnFromSettings();
