@@ -93,8 +93,10 @@ const metadata: FinanceIndicator[] = [
       },
     ]),
     description_md:
-      "**口径**：截至当日，滚动窗口内不高于当日估值的有效天数占比。\n" +
-      "**解读**：至少有 36 个月历史才显示分位。达到该指数的历史要求后，短于所选窗口时以全部已有数据计算。",
+      "**口径**：截至当日，所选窗口中不高于当日估值的有效天数占比。只使用当天及之前的数据。\n" +
+      "**历史不足**：已有历史足够计算但未覆盖所选年数时，用已有数据计算，起始时间显示在数值下方。" +
+      "历史太短时暂不显示分位。\n" +
+      "**解读**：PE-TTM 十年分位低于 20% 提示便宜，高于 80% 提示偏贵。",
   },
 ];
 
@@ -159,7 +161,9 @@ function points(key: string): FinancePoint[] {
       else if (key === "new_high_60d_share") value = previous ? 8.7 : 11.2;
       else if (meta?.window === "raw") value = meta.metric === "pb" ? 1.8 : 14.82;
       else if (
-        (scenario === "valuation-other-index" && key === "valuation.399006.SZ.pe_ttm.pct_10y") ||
+        (scenario === "valuation-other-index" &&
+          (key === "valuation.399006.SZ.pe_ttm.pct_10y" ||
+            key === "valuation.000905.SH.pb.pct_all")) ||
         (scenario === "valuation-5y-thresholds" && key === "valuation.000300.SH.pe_ttm.pct_10y")
       )
         value = previous ? 82.4 : 88.6;
@@ -170,7 +174,10 @@ function points(key: string): FinancePoint[] {
 }
 
 const valuation = scenario?.startsWith("valuation");
-const techIndex = scenario === "valuation-short" || scenario === "valuation-star-all";
+const techIndex =
+  scenario === "valuation-short" ||
+  scenario === "valuation-star-all" ||
+  scenario === "valuation-description";
 let preferences = readPreferences({
   indicator: valuation
     ? "index_valuation"
@@ -192,13 +199,31 @@ let thresholds: FinanceModuleThreshold[] = metadata.flatMap((indicator) =>
     enabled: true,
   })),
 );
+if (scenario === "valuation-other-index") {
+  thresholds.push({
+    id: "index_valuation:custom",
+    indicator_id: "index_valuation",
+    series_key: "valuation.000905.SH.pb.pct_all",
+    direction: "above",
+    level: 80,
+    label: "中证500估值偏贵",
+    hysteresis: 0,
+    enabled: true,
+  });
+}
 const update: FinanceUpdateSnapshot =
   scenario === "updating"
     ? {
         status: "running",
-        stage: "backfill",
+        stage: "backfill_valuation",
         revision: 1,
-        progress: { done: 72, total: 120, current: "20261106", eta_seconds: 35 },
+        progress: {
+          done: 2,
+          total: 3,
+          current: "20261104",
+          eta_seconds: 35,
+          index: "000852.SH",
+        },
       }
     : scenario === "partial"
       ? {
