@@ -94,7 +94,7 @@ const metadata: FinanceIndicator[] = [
     ]),
     description_md:
       "**口径**：截至当日，滚动窗口内不高于当日估值的有效天数占比。\n" +
-      "**解读**：当实际历史短于所选窗口时，以全部已有数据计算。",
+      "**解读**：至少有 36 个月历史才显示分位。达到该指数的历史要求后，短于所选窗口时以全部已有数据计算。",
   },
 ];
 
@@ -103,13 +103,23 @@ const dates = Array.from({ length: 1140 }, (_, index) => {
   const date = new Date(Date.UTC(2005, 0, 4 + index * 7));
   return date.getUTCFullYear() * 10000 + (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
 }).filter((date) => date < 20261105);
-dates.push(20261105, latestDate);
+dates.push(20200723, 20230724, 20261105, latestDate);
+dates.sort((a, b) => a - b);
 const origins: Partial<Record<(typeof indices)[number]["value"], number>> = {
   "000905.SH": 20070115,
   "000852.SH": 20141017,
   "399006.SZ": 20100601,
   "000688.SH": 20200723,
 };
+const legacyIndices = new Set(["000300.SH", "000001.SH", "399006.SZ"]);
+
+function afterMonths(day: number, months: number) {
+  const offset = Math.floor(day / 10000) * 12 + (Math.floor(day / 100) % 100) - 1 + months;
+  const year = Math.floor(offset / 12);
+  const month = (offset % 12) + 1;
+  const monthDay = Math.min(day % 100, new Date(Date.UTC(year, month, 0)).getUTCDate());
+  return year * 10000 + month * 100 + monthDay;
+}
 
 function points(key: string): FinancePoint[] {
   const meta = valuationSeries.find((series) => series.key === key);
@@ -117,6 +127,16 @@ function points(key: string): FinancePoint[] {
   const datesForSeries = dates.filter((day) => day >= start);
   const shift = meta?.window === "pct_5y" ? 1.2 : meta?.window === "pct_all" ? 2.2 : 0;
   return datesForSeries.map((trade_date, index) => {
+    if (meta && meta.window !== "raw") {
+      const minimum =
+        legacyIndices.has(meta.index) && meta.window !== "pct_all"
+          ? meta.window === "pct_5y"
+            ? 54
+            : 108
+          : 36;
+      if (trade_date < afterMonths(datesForSeries[0] ?? start, minimum))
+        return { trade_date, value: null, extra_json: null };
+    }
     const wave =
       Math.sin(index / 13 + shift) +
       0.55 * Math.cos(index / 4) +
@@ -138,22 +158,28 @@ function points(key: string): FinancePoint[] {
         value = scenario === "top5-breach" ? (previous ? 47.1 : 49.6) : previous ? 39.9 : 41.7;
       else if (key === "new_high_60d_share") value = previous ? 8.7 : 11.2;
       else if (meta?.window === "raw") value = meta.metric === "pb" ? 1.8 : 14.82;
+      else if (
+        (scenario === "valuation-other-index" && key === "valuation.399006.SZ.pe_ttm.pct_10y") ||
+        (scenario === "valuation-5y-thresholds" && key === "valuation.000300.SH.pe_ttm.pct_10y")
+      )
+        value = previous ? 82.4 : 88.6;
       else value = previous ? 63.2 : 65.4;
     }
     return { trade_date, value, extra_json: null };
   });
 }
 
-const valuation =
-  scenario === "valuation" || scenario === "valuation-short" || scenario === "valuation-more";
+const valuation = scenario?.startsWith("valuation");
+const techIndex = scenario === "valuation-short" || scenario === "valuation-star-all";
 let preferences = readPreferences({
   indicator: valuation
     ? "index_valuation"
     : scenario === "new-high"
       ? "new_high_60d_share"
       : "top5_turnover_share",
-  valuationIndex: scenario === "valuation-short" ? "000688.SH" : "000300.SH",
-  range: scenario === "valuation-short" ? "all" : "3y",
+  valuationIndex: techIndex ? "000688.SH" : "000300.SH",
+  valuationWindow: scenario === "valuation-star-all" ? "all" : "10y",
+  range: techIndex ? "all" : "3y",
   overlay: true,
   ...Object.fromEntries(params),
 });
@@ -172,7 +198,7 @@ const update: FinanceUpdateSnapshot =
         status: "running",
         stage: "backfill",
         revision: 1,
-        progress: { done: 72, total: 120, current: "中证1000", eta_seconds: 35 },
+        progress: { done: 72, total: 120, current: "20261106", eta_seconds: 35 },
       }
     : scenario === "partial"
       ? {

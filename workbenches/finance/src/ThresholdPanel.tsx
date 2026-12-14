@@ -3,13 +3,15 @@ import { useState, type FormEvent } from "react";
 import type {
   FinanceIndicator as IndicatorMeta,
   FinanceModuleThreshold as FinanceThreshold,
+  FinancePoint,
   FinanceThresholdInput as ThresholdInput,
 } from "@workbench/sdk";
-import { breachedThresholds } from "./series-view";
+import { valuationSeries } from "./valuation-series";
 
 const directionLabels = { above: "高于", below: "低于" };
 type Draft = {
   id?: string;
+  seriesKey: string;
   direction: ThresholdInput["direction"];
   level: string;
   hysteresis: number;
@@ -21,14 +23,16 @@ export function ThresholdPanel({
   indicator,
   seriesKey,
   thresholds,
-  value,
+  currentBySeries,
+  breached,
   save,
   remove,
 }: {
   indicator: IndicatorMeta;
   seriesKey: string;
   thresholds: FinanceThreshold[];
-  value: number | null | undefined;
+  currentBySeries: ReadonlyMap<string, FinancePoint | undefined>;
+  breached: ReadonlySet<string>;
   save: (input: ThresholdInput, id?: string) => Promise<void>;
   remove: (id: string) => Promise<void>;
 }) {
@@ -53,15 +57,11 @@ export function ThresholdPanel({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!draft || busy) return;
-    const { id, level, ...rest } = draft;
+    const { id, level, seriesKey: target, ...rest } = draft;
     void run(() =>
-      save(
-        { ...rest, series_key: seriesKey, indicator_id: indicator.id, level: Number(level) },
-        id,
-      ),
+      save({ ...rest, series_key: target, indicator_id: indicator.id, level: Number(level) }, id),
     );
   }
-  const unit = indicator.unit === "percent" && !seriesKey.endsWith(".raw") ? "%" : "";
   return (
     <section className="finance-card finance-thresholds" aria-label="阈值">
       <h2>
@@ -77,14 +77,20 @@ export function ThresholdPanel({
       </h2>
       <div id="finance-threshold-list" hidden={!open}>
         <div className="finance-section-heading">
-          <p className="text-sm text-muted-foreground">越线状态随当前值更新。</p>
           <Button
             size="sm"
             variant="outline"
             disabled={busy}
             onClick={() => {
               setError(undefined);
-              setDraft({ direction: "above", level: "", hysteresis: 0, label: "", enabled: true });
+              setDraft({
+                seriesKey,
+                direction: "above",
+                level: "",
+                hysteresis: 0,
+                label: "",
+                enabled: true,
+              });
             }}
           >
             新增阈值
@@ -99,7 +105,10 @@ export function ThresholdPanel({
         {thresholds.map((item) => {
           const { id, indicator_id, series_key, direction, level, hysteresis, enabled, label } =
             item;
-          const breached = breachedThresholds([item], value).length > 0;
+          const hasBreach = breached.has(id);
+          const value = currentBySeries.get(series_key)?.value;
+          const valuation = valuationSeries(series_key);
+          const unit = (valuation?.percent ?? indicator.unit === "percent") ? "%" : "";
           return (
             <div
               key={id}
@@ -107,17 +116,28 @@ export function ThresholdPanel({
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-sm font-medium">
-                  {label || "阈值"} · {directionLabels[direction]} {level}
+                  {label || "阈值"} · {valuation ? `${valuation.label} ` : ""}
+                  {directionLabels[direction]} {level}
                   {unit}
                 </span>
-                <Badge variant={breached ? "destructive" : "muted"}>
-                  {breached
-                    ? "已越线"
-                    : enabled
-                      ? value == null
-                        ? "等待数据"
-                        : "未越线"
-                      : "已停用"}
+                <Badge
+                  variant={hasBreach ? "destructive" : "muted"}
+                  className={hasBreach ? "finance-breach-badge gap-1" : undefined}
+                >
+                  {hasBreach ? (
+                    <>
+                      <span aria-hidden="true">!</span>
+                      <span>已越线</span>
+                    </>
+                  ) : enabled ? (
+                    value == null ? (
+                      "等待数据"
+                    ) : (
+                      "未越线"
+                    )
+                  ) : (
+                    "已停用"
+                  )}
                 </Badge>
               </div>
               <div className="flex flex-wrap gap-1">
@@ -128,7 +148,15 @@ export function ThresholdPanel({
                   aria-label={`编辑 ${label || level}`}
                   onClick={() => {
                     setError(undefined);
-                    setDraft({ id, direction, level: String(level), hysteresis, enabled, label });
+                    setDraft({
+                      id,
+                      seriesKey: series_key,
+                      direction,
+                      level: String(level),
+                      hysteresis,
+                      enabled,
+                      label,
+                    });
                   }}
                 >
                   编辑
@@ -179,6 +207,11 @@ export function ThresholdPanel({
             className="space-y-3 rounded-lg border border-border p-3"
             aria-label={draft.id ? "编辑阈值" : "新增阈值"}
           >
+            {valuationSeries(draft.seriesKey) && (
+              <p className="text-sm text-muted-foreground">
+                {valuationSeries(draft.seriesKey)?.label}
+              </p>
+            )}
             <div className="grid gap-3 text-sm sm:grid-cols-2">
               <label className="finance-field">
                 方向

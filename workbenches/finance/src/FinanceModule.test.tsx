@@ -11,9 +11,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { financeApi, useFinanceState } from "./api";
 import { FinanceModule } from "./FinanceModule";
 import { readPreferences } from "./preferences";
+import type { FinanceChartOption } from "./chart-option";
 
 vi.mock("./components/Chart", () => ({
-  Chart: ({ label }: { label: string }) => <div role="img" aria-label={label} />,
+  Chart: ({ label, option }: { label: string; option: FinanceChartOption }) => {
+    const primary = Array.isArray(option.series) ? option.series[0] : option.series;
+    const lines = primary?.markLine?.data ?? [];
+    return <div role="img" aria-label={label} data-lines={JSON.stringify(lines)} />;
+  },
 }));
 
 const top5: FinanceIndicator = {
@@ -61,13 +66,22 @@ function threshold(
   };
 }
 
-function fixture(preferences: Partial<FinancePreferences> = {}) {
+function fixture(
+  preferences: Partial<FinancePreferences> = {},
+  latestBySeries: Record<string, number | null> = {},
+) {
   let prefs = readPreferences(preferences);
   const thresholds = [
     threshold("top", top5.id, "交易拥挤"),
     threshold("hs-pe", "valuation.000300.SH.pe_ttm.pct_10y", "沪深300 偏贵", 80),
     threshold("hs-pb", "valuation.000300.SH.pb.pct_10y", "沪深300 PB 偏贵", 75),
     threshold("other", "valuation.000905.SH.pe_ttm.pct_10y", "中证500 偏贵", 80),
+    threshold("cy-pe", "valuation.399006.SZ.pe_ttm.pct_all", "创业板指偏贵", 80),
+    {
+      ...threshold("sz-pb", "valuation.000001.SH.pb.raw", "上证 PB 原始值", 1),
+      enabled: false,
+    },
+    threshold("hs-raw", "valuation.000300.SH.pe_ttm.raw", "沪深300 PE 原始值", 70),
   ];
   const rows = (keys: string[], history = false) =>
     keys.map((key) => ({
@@ -83,7 +97,15 @@ function fixture(preferences: Partial<FinancePreferences> = {}) {
             ]
           : []),
         { trade_date: 20261105, value: 43, extra_json: null },
-        { trade_date: 20261106, value: key === top5.id ? 50 : 61, extra_json: null },
+        {
+          trade_date: 20261106,
+          value: Object.hasOwn(latestBySeries, key)
+            ? latestBySeries[key]!
+            : key === top5.id
+              ? 50
+              : 61,
+          extra_json: null,
+        },
       ],
     }));
   const api = {
@@ -180,6 +202,23 @@ describe("金融指标向导", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "更多" }));
   });
 
+  it("选中沪深300时，目录汇总创业板指其他窗口的越线并标在下拉选项", async () => {
+    const cyKey = "valuation.399006.SZ.pe_ttm.pct_all";
+    const api = fixture({ indicator: valuation.id }, { [cyKey]: 85 });
+    const nav = screen.getByRole("navigation", { name: "指标目录" });
+    const valuationButton = await within(nav).findByRole("button", { name: /指数估值/ });
+    await within(valuationButton).findByRole("img", { name: "阈值越线" });
+    expect(api.getRecent.mock.calls.some(([keys]) => keys.includes(cyKey))).toBe(true);
+    expect(
+      api.getRecent.mock.calls.some(([keys]) => keys.includes("valuation.000001.SH.pb.raw")),
+    ).toBe(false);
+    const selector = screen.getByRole("combobox", { name: "选择指数" });
+    expect(selector.textContent).toBe("沪深300");
+    fireEvent.keyDown(selector, { key: "Enter" });
+    expect(await screen.findByRole("option", { name: /创业板指.*越线/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "上证指数" })).toBeTruthy();
+  });
+
   it("显示越线徽章、目录标记和一致的列表状态，编辑保留旧回差", async () => {
     const api = fixture();
     const value = await screen.findByRole("region", { name: "当前值" });
@@ -204,12 +243,59 @@ describe("金融指标向导", () => {
     );
   });
 
-  it("阈值折叠区只计入当前指数、指标和显示序列", async () => {
-    fixture({ indicator: valuation.id });
-    const fold = await screen.findByRole("button", { name: "阈值（1）" });
+  it("阈值按当前指数和估值指标汇总，图线仅使用当前窗口和口径", async () => {
+    const api = fixture({ indicator: valuation.id }, { "valuation.000300.SH.pe_ttm.pct_10y": 85 });
+    const value = await screen.findByRole("region", { name: "当前值" });
+    await within(value).findByRole("heading", { name: "沪深300 · PE-TTM · 10年分位" });
+    const fold = await screen.findByRole("button", { name: "阈值（2）" });
     fireEvent.click(fold);
-    expect(screen.getByText(/沪深300 偏贵/)).toBeTruthy();
+    expect(screen.getByText(/沪深300 偏贵 · 10年分位 高于 80%/)).toBeTruthy();
+    expect(screen.getByText(/沪深300 PE 原始值 · 原始值 高于 70/)).toBeTruthy();
     expect(screen.queryByText(/中证500 偏贵|沪深300 PB 偏贵/)).toBeNull();
+    expect(await within(value).findByText("高于 80%")).toBeTruthy();
+    expect(within(value).queryByText("高于 70")).toBeNull();
+    const chart = await screen.findByRole("img", { name: /10年分位的历史折线图/ });
+    expect(chart.getAttribute("data-lines")).toContain('"yAxis":80');
+    expect(chart.getAttribute("data-lines")).not.toContain('"yAxis":70');
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.mouseDown(
+      within(screen.getByRole("tablist", { name: "分位窗口" })).getByRole("tab", { name: "5 年" }),
+      { button: 0 },
+    );
+    const short = await screen.findByRole("img", { name: /5年分位的历史折线图/ });
+    expect(short.getAttribute("data-lines")).toBe("[]");
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(within(value).getByText("高于 80%")).toBeTruthy();
+    expect(screen.getByText(/沪深300 偏贵 · 10年分位/)).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "原始值" }), { button: 0 });
+    const raw = await screen.findByRole("img", { name: /原始值的历史折线图/ });
+    expect(raw.getAttribute("data-lines")).toContain('"yAxis":70');
+    expect(raw.getAttribute("data-lines")).not.toContain('"yAxis":80');
+    expect(within(value).getByText("高于 80%")).toBeTruthy();
+    expect(screen.getByText(/沪深300 偏贵 · 10年分位/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "编辑 沪深300 偏贵" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "阈值数值" }), {
+      target: { value: "79" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存阈值" }));
+    await waitFor(() =>
+      expect(api.saveThreshold).toHaveBeenCalledWith(
+        expect.objectContaining({ series_key: "valuation.000300.SH.pe_ttm.pct_10y", level: 79 }),
+        "hs-pe",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "新增阈值" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "阈值数值" }), {
+      target: { value: "55" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存阈值" }));
+    await waitFor(() =>
+      expect(api.saveThreshold).toHaveBeenCalledWith(
+        expect.objectContaining({ series_key: "valuation.000300.SH.pe_ttm.raw", level: 55 }),
+        undefined,
+      ),
+    );
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "分位" }), { button: 0 });
     fireEvent.mouseDown(screen.getByRole("tab", { name: "PB" }), { button: 0 });
     fireEvent.click(await screen.findByRole("button", { name: "阈值（1）" }));
     expect(screen.getByText(/沪深300 PB 偏贵/)).toBeTruthy();
@@ -267,7 +353,7 @@ describe("顶部更新状态", () => {
         status,
         revision: 0,
         stage: "backfill",
-        progress: { done: 2, total: 8, current: "合成指数", eta_seconds: 12 },
+        progress: { done: 2, total: 8, current: "20261106", eta_seconds: 12 },
       },
     });
     const api = fixture();
@@ -298,7 +384,7 @@ describe("顶部更新状态", () => {
   });
 
   it.each(["NETWORK", "TOKEN_INVALID", "TOKEN_MISSING"] as const)(
-    "状态 %s 可重试或聚焦凭据设置",
+    "仅网络失败可重试，%s 可以聚焦凭据设置",
     async (code) => {
       useFinanceState.setState({
         ...(code === "TOKEN_MISSING" ? { token: { configured: false, tail: null } } : {}),
@@ -306,8 +392,13 @@ describe("顶部更新状态", () => {
       });
       const api = fixture();
       const alert = await screen.findByRole("alert");
-      fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
-      expect(api.requestUpdate).toHaveBeenCalled();
+      if (code === "NETWORK") {
+        fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
+        expect(api.requestUpdate).toHaveBeenCalledOnce();
+      } else {
+        expect(within(alert).queryByRole("button", { name: "重试" })).toBeNull();
+        expect(api.requestUpdate).not.toHaveBeenCalled();
+      }
       fireEvent.click(within(alert).getByRole("button", { name: "去设置" }));
       expect(document.activeElement).toBe(screen.getByLabelText("Tushare token"));
       await screen.findByText(/最早/);

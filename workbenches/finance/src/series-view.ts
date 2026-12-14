@@ -40,7 +40,6 @@ export function resolveSeries(meta: IndicatorMeta, prefs: FinancePreferences) {
       view: undefined,
       percent: meta.unit === "percent",
       decimals: meta.decimals ?? 1,
-      start: 20150101,
     };
   }
   const index =
@@ -74,7 +73,6 @@ export function resolveSeries(meta: IndicatorMeta, prefs: FinancePreferences) {
     view,
     percent: view !== "raw",
     decimals: view === "raw" ? 2 : (meta.decimals ?? 1),
-    start: 20050101,
   };
 }
 

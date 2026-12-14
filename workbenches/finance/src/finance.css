@@ -17,10 +17,14 @@
 
 :root {
   color-scheme: light;
+  --finance-breach-background: #8c2a25;
+  --finance-breach-foreground: #fff;
 }
 
 :root.dark {
   color-scheme: dark;
+  --finance-breach-background: #ffb1a5;
+  --finance-breach-foreground: #351713;
 }
 
 html,
@@ -211,6 +215,13 @@ button:enabled {
   font-weight: var(--weight-semibold);
 }
 
+.finance-breach-badge,
+.finance-nav-marker {
+  background: var(--finance-breach-background);
+  color: var(--finance-breach-foreground);
+  font-weight: var(--weight-semibold);
+}
+
 .finance-nav-marker {
   display: inline-grid;
   place-items: center;
@@ -218,10 +229,7 @@ button:enabled {
   height: var(--space-4);
   flex: none;
   border-radius: var(--corner-full);
-  background: var(--destructive-subtle);
-  color: var(--destructive);
   font-size: var(--type-12);
-  font-weight: var(--weight-semibold);
 }
 
 .finance-detail {

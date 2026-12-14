@@ -42,6 +42,7 @@ export function FinanceWorkbench({
   const partial = update.status === "partial";
   const diagnostic = update.diagnostic;
   const missingToken = diagnostic?.code === "TOKEN_MISSING" || token?.configured === false;
+  const tokenProblem = missingToken || diagnostic?.code === "TOKEN_INVALID";
   const failure =
     actionError ??
     (!busy &&
@@ -122,9 +123,11 @@ export function FinanceWorkbench({
         <div className="finance-status-error" role="alert">
           <span>{failure}</span>
           <div className="flex flex-wrap gap-2">
-            <Button variant="destructive" size="sm" onClick={retry}>
-              重试
-            </Button>
+            {!tokenProblem && (
+              <Button variant="destructive" size="sm" onClick={retry}>
+                重试
+              </Button>
+            )}
             <Button variant="outline" size="sm" onClick={() => openSettings("token")}>
               去设置
             </Button>

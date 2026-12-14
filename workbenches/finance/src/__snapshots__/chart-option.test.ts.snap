@@ -1,5 +1,147 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`估值全部区间以该序列的首个有效点为横轴起点 1`] = `
+{
+  "animation": false,
+  "darkMode": true,
+  "dataZoom": [
+    {
+      "endValue": 1793923200000,
+      "filterMode": "none",
+      "startValue": 1690156800000,
+      "type": "inside",
+      "xAxisIndex": 0,
+    },
+    {
+      "borderColor": "#344052",
+      "bottom": 12,
+      "endValue": 1793923200000,
+      "fillerColor": "#1c392d",
+      "filterMode": "none",
+      "height": 26,
+      "startValue": 1690156800000,
+      "textStyle": {
+        "color": "#ecf1fa",
+      },
+      "type": "slider",
+      "xAxisIndex": 0,
+    },
+  ],
+  "grid": {
+    "bottom": 72,
+    "left": 56,
+    "right": 24,
+    "top": 46,
+  },
+  "legend": {
+    "data": [
+      "科创50 PE-TTM 原始值",
+    ],
+    "textStyle": {
+      "color": "#ecf1fa",
+    },
+    "top": 4,
+  },
+  "series": [
+    {
+      "connectNulls": false,
+      "data": [
+        [
+          1595462400000,
+          null,
+        ],
+        [
+          1690156800000,
+          13.59,
+        ],
+      ],
+      "itemStyle": {
+        "color": "#90dfa9",
+      },
+      "lineStyle": {
+        "color": "#90dfa9",
+        "width": 2,
+      },
+      "markArea": {
+        "data": [],
+        "itemStyle": {
+          "color": "#452532",
+          "opacity": 0.34,
+        },
+        "label": {
+          "show": false,
+        },
+        "silent": true,
+      },
+      "markLine": {
+        "data": [],
+        "label": {
+          "color": "#ffacb6",
+          "distance": 8,
+          "formatter": "{b}",
+          "overflow": "truncate",
+          "position": "end",
+          "width": 104,
+        },
+        "lineStyle": {
+          "color": "#ffacb6",
+          "type": "dashed",
+        },
+        "silent": true,
+        "symbol": "none",
+      },
+      "name": "科创50 PE-TTM 原始值",
+      "showSymbol": true,
+      "symbol": "circle",
+      "tooltip": {
+        "valueFormatter": [Function],
+      },
+      "type": "line",
+    },
+  ],
+  "tooltip": {
+    "backgroundColor": "#191f2c",
+    "borderColor": "#344052",
+    "confine": true,
+    "renderMode": "richText",
+    "textStyle": {
+      "color": "#ecf1fa",
+    },
+    "trigger": "axis",
+  },
+  "useUTC": true,
+  "xAxis": {
+    "axisLabel": {
+      "color": "#ecf1fa",
+      "hideOverlap": true,
+    },
+    "axisLine": {
+      "lineStyle": {
+        "color": "#9eacc1",
+      },
+    },
+    "max": 1793923200000,
+    "min": 1690156800000,
+    "type": "time",
+  },
+  "yAxis": [
+    {
+      "axisLabel": {
+        "color": "#ecf1fa",
+        "formatter": "{value}",
+      },
+      "scale": true,
+      "splitLine": {
+        "lineStyle": {
+          "color": "#344052",
+        },
+      },
+      "type": "value",
+    },
+  ],
+}
+`;
+
 exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1`] = `
 {
   "animation": false,
@@ -30,7 +172,7 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
   "grid": {
     "bottom": 72,
     "left": 56,
-    "right": 62,
+    "right": 163,
     "top": 46,
   },
   "legend": {
@@ -47,6 +189,10 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
     {
       "connectNulls": false,
       "data": [
+        [
+          1420416000000,
+          40,
+        ],
         [
           1793750400000,
           40,
@@ -68,14 +214,7 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
         "width": 2,
       },
       "markArea": {
-        "data": [
-          [
-            {
-              "yAxis": 45,
-            },
-            {},
-          ],
-        ],
+        "data": [],
         "itemStyle": {
           "color": "#fdecef",
           "opacity": 0.55,
@@ -94,8 +233,11 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
         ],
         "label": {
           "color": "#ad2436",
+          "distance": 51,
           "formatter": "{b}",
-          "position": "insideEndTop",
+          "overflow": "truncate",
+          "position": "end",
+          "width": 104,
         },
         "lineStyle": {
           "color": "#ad2436",
@@ -158,7 +300,7 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
       },
     },
     "max": 1793923200000,
-    "min": 1420070400000,
+    "min": 1420416000000,
     "type": "time",
   },
   "yAxis": [
@@ -189,141 +331,6 @@ exports[`保留缺值，叠加副轴并显示默认阈值与三年缩放范围 1
       "scale": true,
       "splitLine": {
         "show": false,
-      },
-      "type": "value",
-    },
-  ],
-}
-`;
-
-exports[`原始估值没有百分比轴，全部从 2005 年开始 1`] = `
-{
-  "animation": false,
-  "darkMode": true,
-  "dataZoom": [
-    {
-      "endValue": 1793923200000,
-      "filterMode": "none",
-      "startValue": 1104537600000,
-      "type": "inside",
-      "xAxisIndex": 0,
-    },
-    {
-      "borderColor": "#344052",
-      "bottom": 12,
-      "endValue": 1793923200000,
-      "fillerColor": "#1c392d",
-      "filterMode": "none",
-      "height": 26,
-      "startValue": 1104537600000,
-      "textStyle": {
-        "color": "#ecf1fa",
-      },
-      "type": "slider",
-      "xAxisIndex": 0,
-    },
-  ],
-  "grid": {
-    "bottom": 72,
-    "left": 56,
-    "right": 24,
-    "top": 46,
-  },
-  "legend": {
-    "data": [
-      "沪深300 PE-TTM 原始值",
-    ],
-    "textStyle": {
-      "color": "#ecf1fa",
-    },
-    "top": 4,
-  },
-  "series": [
-    {
-      "connectNulls": false,
-      "data": [
-        [
-          1793923200000,
-          13.59,
-        ],
-      ],
-      "itemStyle": {
-        "color": "#90dfa9",
-      },
-      "lineStyle": {
-        "color": "#90dfa9",
-        "width": 2,
-      },
-      "markArea": {
-        "data": [],
-        "itemStyle": {
-          "color": "#452532",
-          "opacity": 0.55,
-        },
-        "label": {
-          "show": false,
-        },
-        "silent": true,
-      },
-      "markLine": {
-        "data": [],
-        "label": {
-          "color": "#ffacb6",
-          "formatter": "{b}",
-          "position": "insideEndTop",
-        },
-        "lineStyle": {
-          "color": "#ffacb6",
-          "type": "dashed",
-        },
-        "silent": true,
-        "symbol": "none",
-      },
-      "name": "沪深300 PE-TTM 原始值",
-      "showSymbol": true,
-      "symbol": "circle",
-      "tooltip": {
-        "valueFormatter": [Function],
-      },
-      "type": "line",
-    },
-  ],
-  "tooltip": {
-    "backgroundColor": "#191f2c",
-    "borderColor": "#344052",
-    "confine": true,
-    "renderMode": "richText",
-    "textStyle": {
-      "color": "#ecf1fa",
-    },
-    "trigger": "axis",
-  },
-  "useUTC": true,
-  "xAxis": {
-    "axisLabel": {
-      "color": "#ecf1fa",
-      "hideOverlap": true,
-    },
-    "axisLine": {
-      "lineStyle": {
-        "color": "#9eacc1",
-      },
-    },
-    "max": 1793923200000,
-    "min": 1104537600000,
-    "type": "time",
-  },
-  "yAxis": [
-    {
-      "axisLabel": {
-        "color": "#ecf1fa",
-        "formatter": "{value}",
-      },
-      "scale": true,
-      "splitLine": {
-        "lineStyle": {
-          "color": "#344052",
-        },
       },
       "type": "value",
     },

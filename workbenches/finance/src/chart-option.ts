@@ -6,7 +6,7 @@ import type {
   LegendComponentOption,
   TooltipComponentOption,
 } from "echarts/components";
-import type { FinancePoint } from "@workbench/sdk";
+import { outsideFinanceThreshold, type FinancePoint } from "@workbench/sdk";
 import type { MonthlyPoint } from "./monthly";
 import { dayTime, displayValue, rangeStart } from "./series-view";
 import type { FinanceRange } from "./preferences";
@@ -41,7 +41,6 @@ type ChartView = {
   decimals: number;
   dark: boolean;
   range: FinanceRange;
-  first: number;
   last: number;
 };
 
@@ -61,6 +60,37 @@ export function readFinanceChartColors(
   ) as ChartColors;
 }
 
+function breachPeriods(points: FinancePoint[], threshold: Threshold): [number, number][] {
+  const periods: [number, number][] = [];
+  let start: number | undefined;
+  let previous: FinancePoint | undefined;
+  for (const point of points) {
+    const time = dayTime(point.trade_date);
+    const breached = point.value != null && outsideFinanceThreshold(point.value, threshold);
+    if (breached !== (start !== undefined)) {
+      let edge = time;
+      if (previous?.value != null) {
+        const earlier = dayTime(previous.trade_date);
+        // 折线跨过阈值时在交点处切换着色，缺值处在最后一个有效点断开。
+        edge =
+          point.value == null
+            ? earlier
+            : earlier +
+              ((threshold.level - previous.value) / (point.value - previous.value)) *
+                (time - earlier);
+      }
+      if (start !== undefined && edge > start) periods.push([start, edge]);
+      start = breached ? edge : undefined;
+    }
+    previous = point;
+  }
+  if (start !== undefined && previous) {
+    const end = dayTime(previous.trade_date);
+    if (end > start) periods.push([start, end]);
+  }
+  return periods;
+}
+
 export function buildChartOption(
   series: (FinancePoint | MonthlyPoint)[],
   overlay: FinancePoint[],
@@ -70,8 +100,11 @@ export function buildChartOption(
 ): FinanceChartOption {
   const { ink, grid, primary, muted, threshold, thresholdArea, backup, surface, selection } =
     colors;
-  const startValue = rangeStart(view.range, view.first, view.last);
-  const endValue = dayTime(view.last);
+  const first = series.find((point) => point.value != null)?.trade_date ?? view.last;
+  const startValue = rangeStart(view.range, first, view.last);
+  const endValue = dayTime(view.last) + (first === view.last ? 24 * 60 * 60 * 1_000 : 0);
+  const thresholdLabelWidth = 104;
+  const thresholdLabelDistance = overlay.length ? 51 : 8;
   const share = view.percent && !view.percentile;
   const thresholdLevels = thresholds.map(({ level }) => level);
   const filterMode = share ? "filter" : "none";
@@ -101,7 +134,16 @@ export function buildChartOption(
     useUTC: true,
     darkMode: view.dark,
     animation: false,
-    grid: { left: 56, right: overlay.length ? 62 : 24, top: 46, bottom: 72 },
+    grid: {
+      left: 56,
+      right: thresholds.length
+        ? thresholdLabelWidth + thresholdLabelDistance + 8
+        : overlay.length
+          ? 62
+          : 24,
+      top: 46,
+      bottom: 72,
+    },
     legend: {
       data: overlay.length ? [view.name, overlayName] : [view.name],
       textStyle: { color: ink },
@@ -117,7 +159,7 @@ export function buildChartOption(
     },
     xAxis: {
       type: "time",
-      min: dayTime(view.first),
+      min: dayTime(first),
       max: endValue,
       axisLine: { lineStyle: { color: muted } },
       axisLabel: { color: ink, hideOverlap: true },
@@ -182,7 +224,14 @@ export function buildChartOption(
           silent: true,
           symbol: "none",
           lineStyle: { type: "dashed", color: threshold },
-          label: { position: "insideEndTop", color: threshold, formatter: "{b}" },
+          label: {
+            position: "end",
+            distance: thresholdLabelDistance,
+            width: thresholdLabelWidth,
+            overflow: "truncate",
+            color: threshold,
+            formatter: "{b}",
+          },
           data: thresholds.map(({ level, label, direction }) => ({
             yAxis: level,
             name: `${label} ${direction === "above" ? ">" : "<"} ${displayValue(level, view.percent, view.decimals)}`,
@@ -191,10 +240,17 @@ export function buildChartOption(
         markArea: {
           silent: true,
           label: { show: false },
-          itemStyle: { color: thresholdArea, opacity: 0.55 },
-          // 留空的一侧沿对应坐标轴延伸，缩放后仍显示阈值外的区域。
-          data: thresholds.map(({ level, direction }) =>
-            direction === "above" ? [{ yAxis: level }, {}] : [{}, { yAxis: level }],
+          itemStyle: { color: thresholdArea, opacity: view.dark ? 0.34 : 0.55 },
+          data: thresholds.flatMap((limit) =>
+            breachPeriods(series, limit).map(
+              ([start, end]): [
+                { xAxis: number; yAxis?: number },
+                { xAxis: number; yAxis?: number },
+              ] =>
+                limit.direction === "above"
+                  ? [{ xAxis: start, yAxis: limit.level }, { xAxis: end }]
+                  : [{ xAxis: start }, { xAxis: end, yAxis: limit.level }],
+            ),
           ),
         },
       },

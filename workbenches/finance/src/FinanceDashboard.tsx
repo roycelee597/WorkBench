@@ -15,6 +15,7 @@ import { Chart } from "./components/Chart";
 import { ThresholdPanel } from "./ThresholdPanel";
 import { beijingDay, monthlyAverage } from "./monthly";
 import { isAkshare } from "./data-source";
+import { valuationSeries } from "./valuation-series";
 import { readPreferences, type FinancePreferences, type FinanceRange } from "./preferences";
 import {
   breachedThresholds,
@@ -163,10 +164,12 @@ function Description({ text }: { text: string }) {
 function ValuationOptions({
   preferences,
   choice,
+  indicesWithBreaches,
   setPreference,
 }: {
   preferences: FinancePreferences;
   choice: ReturnType<typeof resolveSeries>;
+  indicesWithBreaches: ReadonlySet<string>;
   setPreference: <K extends keyof FinancePreferences>(
     field: K,
     value: FinancePreferences[K],
@@ -178,7 +181,10 @@ function ValuationOptions({
     <div className="finance-chart-toolbar" aria-label="估值选项" role="group">
       <Select
         aria-label="选择指数"
-        options={FINANCE_VALUATION_INDICES}
+        options={FINANCE_VALUATION_INDICES.map(({ value, label }) => ({
+          value,
+          label: indicesWithBreaches.has(value) ? `${label} · ⚠ 越线` : label,
+        }))}
         value={choice.index?.value}
         onValueChange={(value) => setPreference("valuationIndex", value)}
       />
@@ -262,6 +268,15 @@ export function FinanceDashboard({
     useCallback(() => api.loadThresholds(), [api, revision, thresholdRevision]),
   );
   const allThresholds = savedThresholds.value ?? emptyThresholds;
+  const valuationThresholds = useMemo(
+    () =>
+      allThresholds.flatMap((threshold) => {
+        const valuation =
+          threshold.indicator_id === "index_valuation" && valuationSeries(threshold.series_key);
+        return valuation ? [{ threshold, ...valuation }] : [];
+      }),
+    [allThresholds],
+  );
   const rows = Object.entries(indicators).flatMap(([id, label]) => {
     const indicator = catalog.value?.find((item) => item.id === id);
     return indicator ? [{ id, label, indicator, choice: resolveSeries(indicator, prefs) }] : [];
@@ -273,9 +288,13 @@ export function FinanceDashboard({
   const rawKey = choice?.raw?.key;
   const recentKeys = JSON.stringify([
     ...new Set(
-      [...rows.map((row) => row.choice.series?.key), rawKey].filter((item): item is string =>
-        Boolean(item),
-      ),
+      [
+        ...rows.map((row) => row.choice.series?.key),
+        rawKey,
+        ...valuationThresholds
+          .filter(({ threshold }) => threshold.enabled)
+          .map(({ threshold }) => threshold.series_key),
+      ].filter((item): item is string => Boolean(item)),
     ),
   ]);
   const recent = useRequest(
@@ -283,6 +302,28 @@ export function FinanceDashboard({
       () => api.getRecent(JSON.parse(recentKeys) as string[]),
       [api, recentKeys, revision],
     ),
+  );
+  const currentBySeries = useMemo(
+    () => new Map(recent.value?.map(({ key, points }) => [key, latestPoints(points).latest])),
+    [recent.value],
+  );
+  const breached = useMemo(
+    () =>
+      new Set(
+        allThresholds
+          .filter(
+            (threshold) =>
+              breachedThresholds([threshold], currentBySeries.get(threshold.series_key)?.value)
+                .length > 0,
+          )
+          .map(({ id }) => id),
+      ),
+    [allThresholds, currentBySeries],
+  );
+  const indicesWithBreaches = new Set(
+    valuationThresholds
+      .filter(({ threshold }) => breached.has(threshold.id))
+      .map(({ index }) => index),
   );
   const series = useRequest(
     useCallback(
@@ -314,18 +355,22 @@ export function FinanceDashboard({
   );
   const title =
     choice?.index && choice.metric
-      ? `${choice.index.label} · ${metricLabels[choice.metric]} ${choice.view === "raw" ? "原始值" : "分位"}`
+      ? [choice.index.label, metricLabels[choice.metric], valuationSeries(key)?.label]
+          .filter(Boolean)
+          .join(" · ")
       : (selected?.label ?? "金融指标");
   const last = points.at(-1)?.trade_date;
-  const panelThresholds = useMemo(
-    () => allThresholds.filter((entry) => entry.series_key === key),
+  const currentIndex = choice?.index?.value;
+  const currentMetric = choice?.metric;
+  const panelThresholds = currentIndex
+    ? valuationThresholds
+        .filter(({ index, metric }) => index === currentIndex && metric === currentMetric)
+        .map(({ threshold }) => threshold)
+    : allThresholds.filter((entry) => entry.series_key === key);
+  const chartThresholds = useMemo(
+    () => allThresholds.filter((entry) => entry.series_key === key && entry.enabled),
     [allThresholds, key],
   );
-  const chartThresholds = useMemo(
-    () => panelThresholds.filter((entry) => entry.enabled),
-    [panelThresholds],
-  );
-  const first = choice?.start ?? 20150101;
   const percent = choice?.percent ?? false;
   const percentile = choice?.view === "percentile";
   const decimals = choice?.decimals ?? 1;
@@ -340,7 +385,6 @@ export function FinanceDashboard({
             decimals,
             dark,
             range: prefs.range,
-            first,
             last,
           })
         : undefined,
@@ -355,7 +399,6 @@ export function FinanceDashboard({
       decimals,
       dark,
       prefs.range,
-      first,
       last,
     ],
   );
@@ -383,7 +426,10 @@ export function FinanceDashboard({
   const value = latest.latest?.value;
   const prior = latest.previous?.value;
   const delta = value != null && prior != null ? value - prior : null;
-  const shortage = percentile && choice?.window ? historyShortage(rawPoints, choice.window) : null;
+  const shortage =
+    value != null && percentile && choice?.window
+      ? historyShortage(rawPoints, choice.window)
+      : null;
 
   return (
     <div className="finance-layout">
@@ -391,14 +437,10 @@ export function FinanceDashboard({
         <h2>指标目录</h2>
         {rows.map((row) => {
           const rowKey = row.choice.series?.key;
-          const point = latestPoints(
-            recent.value?.find((entry) => entry.key === rowKey)?.points ?? emptyPoints,
-          ).latest;
           const hasBreach =
-            breachedThresholds(
-              allThresholds.filter((item) => item.series_key === rowKey),
-              point?.value,
-            ).length > 0;
+            row.id === "index_valuation"
+              ? indicesWithBreaches.size > 0
+              : allThresholds.some((item) => item.series_key === rowKey && breached.has(item.id));
           return (
             <button
               key={row.id}
@@ -432,19 +474,34 @@ export function FinanceDashboard({
                   <ValuationOptions
                     preferences={prefs}
                     choice={choice}
+                    indicesWithBreaches={indicesWithBreaches}
                     setPreference={setPreference}
                   />
                 )}
               </div>
               <div className="finance-value-number">
                 <strong>{displayValue(value, percent, decimals)}</strong>
-                {breachedThresholds(panelThresholds, value).map((threshold) => (
-                  <Badge key={threshold.id} variant="destructive" className="gap-1">
-                    <span aria-hidden="true">{threshold.direction === "above" ? "↑" : "↓"}</span>
-                    {threshold.direction === "above" ? "高于" : "低于"} {threshold.level}
-                    {percent ? "%" : ""}
-                  </Badge>
-                ))}
+                {panelThresholds
+                  .filter(({ id }) => breached.has(id))
+                  .map((threshold) => {
+                    const valuation = valuationSeries(threshold.series_key);
+                    return (
+                      <Badge
+                        key={threshold.id}
+                        variant="destructive"
+                        className="finance-breach-badge gap-1"
+                      >
+                        <span aria-hidden="true">
+                          {threshold.direction === "above" ? "↑" : "↓"}
+                        </span>
+                        {valuation && <span>{valuation.label}</span>}
+                        <span>
+                          {threshold.direction === "above" ? "高于" : "低于"} {threshold.level}
+                          {(valuation?.percent ?? percent) ? "%" : ""}
+                        </span>
+                      </Badge>
+                    );
+                  })}
               </div>
               <div className="finance-value-meta">
                 <span>
@@ -518,11 +575,14 @@ export function FinanceDashboard({
             )}
             {key && (
               <ThresholdPanel
-                key={`thresholds:${key}`}
+                key={
+                  currentIndex ? `thresholds:${currentIndex}:${currentMetric}` : `thresholds:${key}`
+                }
                 indicator={meta}
                 seriesKey={key}
                 thresholds={panelThresholds}
-                value={value}
+                currentBySeries={currentBySeries}
+                breached={breached}
                 save={async (fields, id) => {
                   await api.saveThreshold(fields, id);
                   setThresholdRevision((count) => count + 1);
