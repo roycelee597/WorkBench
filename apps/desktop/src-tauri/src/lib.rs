@@ -78,6 +78,14 @@ pub fn run() {
                             sql: include_str!("../migrations/0006_close_finance_reminders.sql"),
                             kind: tauri_plugin_sql::MigrationKind::Up,
                         },
+                        tauri_plugin_sql::Migration {
+                            version: 7,
+                            description: "清除旧金融提醒跳转索引",
+                            sql: include_str!(
+                                "../migrations/0007_remove_finance_reminder_targets.sql"
+                            ),
+                            kind: tauri_plugin_sql::MigrationKind::Up,
+                        },
                     ],
                 )
                 .build(),

@@ -10,6 +10,10 @@ const cleanupSql = readFileSync(
   new NodeURL("../src-tauri/migrations/0006_close_finance_reminders.sql", import.meta.url),
   "utf8",
 );
+const removeLegacyTargetsSql = readFileSync(
+  new NodeURL("../src-tauri/migrations/0007_remove_finance_reminder_targets.sql", import.meta.url),
+  "utf8",
+);
 
 it("升级只完成未完成的金融提醒和实例，并断开其遗留评估引用", async () => {
   const { data, db, clock } = await fixture();
@@ -109,13 +113,14 @@ it("升级只完成未完成的金融提醒和实例，并断开其遗留评估�
       expect(await data.occurrences.get(item.id)).toEqual(item);
     expect(await data.financeThresholds.get(threshold.id)).toEqual(threshold);
 
-    const states = await data.financeAlertStates.list();
+    const readStates = () => db.select("SELECT * FROM finance_alert_states");
+    const states = await readStates();
     expect(states).toMatchObject([
       {
         id: "synthetic-state",
         threshold_id: threshold.id,
         last_reminder_id: null,
-        breached: true,
+        breached: 1,
         evaluated_through: 20261102,
         last_crossed_date: 20261102,
       },
@@ -125,7 +130,75 @@ it("升级只完成未完成的金融提醒和实例，并断开其遗留评估�
     db.connection.exec(cleanupSql);
     expect(await data.reminders.get(finance.id)).toEqual(closed);
     expect(await data.occurrences.get(occurrence.id)).toEqual(closedOccurrence);
-    expect(await data.financeAlertStates.list()).toEqual(states);
+    expect(await readStates()).toEqual(states);
+  } finally {
+    db.close();
+  }
+});
+
+it("清理已完成金融提醒的旧跳转索引，保留未完成与其他来源的记录，重复执行无副作用", async () => {
+  const { data, db, clock } = await fixture();
+  try {
+    const autoClosed = await data.reminders.create({
+      title: "迁移后关闭",
+      source_workbench: FINANCE_WORKBENCH,
+    });
+    const archived = await data.reminders.create({
+      title: "早已完成",
+      source_workbench: FINANCE_WORKBENCH,
+      completed_at: clock.now,
+    });
+    // 模拟已应用第 6 号迁移但尚未应用第 7 号迁移的升级库。
+    db.connection.exec(cleanupSql);
+    const open = await data.reminders.create({
+      title: "未完成",
+      source_workbench: FINANCE_WORKBENCH,
+    });
+    const general = await data.reminders.create({ title: "综合提醒", completed_at: clock.now });
+    const other = await data.reminders.create({
+      title: "其他模块",
+      source_workbench: "com.example.module",
+      completed_at: clock.now,
+    });
+    const removedKeys = [
+      { workbench_id: FINANCE_WORKBENCH, key: `reminder:${autoClosed.id}` },
+      { workbench_id: FINANCE_WORKBENCH, key: `reminder:${archived.id}` },
+    ];
+    const keptKeys = [
+      { workbench_id: FINANCE_WORKBENCH, key: `reminder:${open.id}` },
+      { workbench_id: FINANCE_WORKBENCH, key: `reminder:${general.id}` },
+      { workbench_id: FINANCE_WORKBENCH, key: `reminder:${other.id}` },
+      { workbench_id: FINANCE_WORKBENCH, key: `reminder:${autoClosed.id}:extra` },
+      { workbench_id: FINANCE_WORKBENCH, key: "reminder:orphan" },
+      { workbench_id: FINANCE_WORKBENCH, key: "preference" },
+      { workbench_id: "com.example.module", key: `reminder:${autoClosed.id}` },
+      { workbench_id: "com.example.module", key: `reminder:${other.id}` },
+    ];
+    await db.batch(
+      [...removedKeys, ...keptKeys].map(({ workbench_id, key }, index) => ({
+        query: `INSERT INTO workbench_kv (id, created_at, updated_at, device_id, workbench_id, key, value)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        values: [
+          `synthetic-kv-${index}`,
+          clock.now,
+          clock.now,
+          data.deviceId,
+          workbench_id,
+          key,
+          "{}",
+        ],
+      })),
+    );
+    const reminders = await db.select("SELECT * FROM reminders ORDER BY id");
+
+    for (let run = 0; run < 2; run++) {
+      db.connection.exec(removeLegacyTargetsSql);
+      expect(await db.select("SELECT workbench_id,key FROM workbench_kv ORDER BY rowid")).toEqual(
+        keptKeys,
+      );
+      expect(await db.select("SELECT * FROM reminders ORDER BY id")).toEqual(reminders);
+      expect(await db.select("PRAGMA foreign_key_check")).toEqual([]);
+    }
   } finally {
     db.close();
   }

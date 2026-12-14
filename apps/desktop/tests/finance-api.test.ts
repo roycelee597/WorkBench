@@ -137,7 +137,7 @@ describe("金融宿主更新和阈值管理", () => {
       expect(bridge.recent).not.toHaveBeenCalled();
       expect(bridge.series).not.toHaveBeenCalled();
       expect(await f.data.reminders.list()).toEqual([reminder]);
-      expect(await f.data.financeAlertStates.list()).toEqual([]);
+      expect(await f.db.select("SELECT id FROM finance_alert_states")).toEqual([]);
     },
   );
 

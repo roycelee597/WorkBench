@@ -34,7 +34,9 @@ async function check() {
   const thresholds = await data.financeThresholds.list();
   const custom = thresholds.find(({ label }) => label === "P0-2 旧版阈值");
   verify(custom?.level === 75, "升级保留旧阈值");
-  const states = await data.financeAlertStates.list();
+  const states = await db.select<{ threshold_id: string; evaluated_through: number }>(
+    "SELECT threshold_id,evaluated_through FROM finance_alert_states WHERE deleted_at IS NULL",
+  );
   verify(
     states.some(
       ({ threshold_id, evaluated_through }) =>

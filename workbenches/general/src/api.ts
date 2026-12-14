@@ -495,14 +495,11 @@ export function createGeneralApi(
       await hostServices.setAutostart(enabled);
       await (await getData()).settings.setValue("autostart", enabled);
     },
-    async reminderTarget(occurrenceId: string, includeSource = false) {
+    async reminderTarget(occurrenceId: string): Promise<ReminderTarget> {
       const data = await getData();
       const row = await data.occurrences.get(occurrenceId);
       if (!row) throw new Error("这条通知对应的提醒已删除");
-      const target = { reminderId: row.reminder_id, occurrenceId: row.id };
-      if (!includeSource) return target;
-      const reminder = await data.reminders.get(row.reminder_id);
-      return { ...target, sourceWorkbench: reminder?.source_workbench ?? null };
+      return { reminderId: row.reminder_id, occurrenceId: row.id };
     },
   };
 }

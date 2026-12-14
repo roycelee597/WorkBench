@@ -107,7 +107,7 @@ it("金融卸载原子清除私有状态并保留用户设置和共享提醒墓�
     "模拟事务失败",
   );
   expect(await data.financeThresholds.get(threshold.id)).not.toBeNull();
-  expect(await data.financeAlertStates.list()).toHaveLength(1);
+  expect(await db.select("SELECT id FROM finance_alert_states")).toHaveLength(1);
   expect(await data.settings.getValue("finance.overlay_hs300")).toBe(false);
 
   db.failAt = null;

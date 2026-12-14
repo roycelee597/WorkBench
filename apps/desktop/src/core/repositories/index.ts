@@ -9,7 +9,6 @@ import { TrashCleaner } from "./trash-cleaner";
 import { createChangeSignal } from "./change-signal";
 import { ReminderOccurrencesRepository } from "./reminder-occurrences";
 import { FinanceThresholdsRepository } from "./finance-thresholds";
-import { FinanceAlertStatesRepository } from "./finance-alert-states";
 import { AiMessagesRepository } from "./ai-messages";
 import { ModuleCleanupRepository } from "./module-cleanup";
 
@@ -52,7 +51,6 @@ export async function createDataLayer(
     reminders: new RemindersRepository(database, context),
     occurrences: new ReminderOccurrencesRepository(database, context),
     financeThresholds: new FinanceThresholdsRepository(database, context),
-    financeAlertStates: new FinanceAlertStatesRepository(database, context),
     // 对话记录变动不刷新日程页面，也不唤醒提醒调度。
     aiMessages: new AiMessagesRepository(db, context),
     moduleCleanup: new ModuleCleanupRepository(database, context),
