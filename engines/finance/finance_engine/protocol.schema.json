@@ -1,6 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "WorkBench 金融引擎 NDJSON 事件",
+  "$defs": {
+    "stage": {
+      "enum": [
+        "calendar",
+        "stock_basic",
+        "index",
+        "recent",
+        "backfill_valuation",
+        "backfill",
+        "compute"
+      ]
+    }
+  },
   "oneOf": [
     {
       "type": "object",
@@ -16,7 +29,7 @@
       "required": ["type", "stage"],
       "properties": {
         "type": { "const": "stage" },
-        "stage": { "enum": ["calendar", "stock_basic", "index", "recent", "backfill", "compute"] }
+        "stage": { "$ref": "#/$defs/stage" }
       }
     },
     {
@@ -24,11 +37,20 @@
       "required": ["type", "stage", "done", "total", "current", "eta_seconds"],
       "properties": {
         "type": { "const": "progress" },
-        "stage": { "type": "string" },
+        "stage": { "$ref": "#/$defs/stage" },
         "done": { "type": "integer" },
         "total": { "type": "integer" },
-        "current": { "type": "string", "pattern": "^[0-9]{8}$" },
+        "current": { "type": ["string", "null"], "pattern": "^[0-9]{8}$" },
+        "index": {
+          "enum": ["000300.SH", "000905.SH", "000852.SH", "000001.SH", "399006.SZ", "000688.SH"]
+        },
         "eta_seconds": { "type": "integer" }
+      },
+      "if": { "properties": { "stage": { "const": "backfill_valuation" } } },
+      "then": { "required": ["index"] },
+      "else": {
+        "properties": { "current": { "type": "string" } },
+        "not": { "required": ["index"] }
       }
     },
     {

@@ -325,6 +325,9 @@ export function FinanceDashboard({
       .filter(({ threshold }) => breached.has(threshold.id))
       .map(({ index }) => index),
   );
+  const breachedIndexNames = FINANCE_VALUATION_INDICES.filter(({ value }) =>
+    indicesWithBreaches.has(value),
+  ).map(({ label }) => label);
   const series = useRequest(
     useCallback(
       () =>
@@ -441,6 +444,10 @@ export function FinanceDashboard({
             row.id === "index_valuation"
               ? indicesWithBreaches.size > 0
               : allThresholds.some((item) => item.series_key === rowKey && breached.has(item.id));
+          const breachLabel =
+            row.id === "index_valuation"
+              ? `${row.label}：${breachedIndexNames.join("、")} 越线`
+              : `${row.label} 越线`;
           return (
             <button
               key={row.id}
@@ -451,7 +458,7 @@ export function FinanceDashboard({
             >
               <span>{row.label}</span>
               {hasBreach && (
-                <span className="finance-nav-marker" aria-label="阈值越线" role="img">
+                <span className="finance-nav-marker" aria-label={breachLabel} role="img">
                   !
                 </span>
               )}

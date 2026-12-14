@@ -41,9 +41,11 @@ function requiredTokens() {
   );
 }
 
+function hasSelector(rule: CSSStyleRule, selector: string) {
+  return rule.selectorText.split(",").some((part) => part.trim() === selector);
+}
+
 function rootTokens(rules: CSSStyleRule[], dark: boolean) {
-  const hasSelector = (rule: CSSStyleRule, selector: string) =>
-    rule.selectorText.split(",").some((part) => part.trim() === selector);
   // 单独核对深色配色块，避免浅色回退掩盖缺失的变量。
   const base = rules.filter(
     (rule) =>
@@ -118,12 +120,9 @@ describe("金融成品 CSS 的设计变量", () => {
     sheet.replaceSync(css.source);
   }, 30_000);
 
-  function themeTokens(dark: boolean) {
-    return rootTokens(
-      Array.from(sheet.cssRules).filter(
-        (rule): rule is CSSStyleRule => "style" in rule && "selectorText" in rule,
-      ),
-      dark,
+  function styleRules() {
+    return Array.from(sheet.cssRules).filter(
+      (rule): rule is CSSStyleRule => "style" in rule && "selectorText" in rule,
     );
   }
 
@@ -133,7 +132,7 @@ describe("金融成品 CSS 的设计变量", () => {
   ];
 
   it.each(themes)("$name模式解析共享组件和金融模块的所有设计变量", ({ dark }) => {
-    const values = themeTokens(dark);
+    const values = rootTokens(styleRules(), dark);
     for (const key of [
       "--input",
       "--divider",
@@ -141,6 +140,8 @@ describe("金融成品 CSS 的设计变量", () => {
       "--success",
       "--warning",
       "--destructive-subtle",
+      "--destructive-strong",
+      "--destructive-strong-foreground",
       "--selected-border",
     ]) {
       expect(values.get(key), key).toBeTruthy();
@@ -149,7 +150,7 @@ describe("金融成品 CSS 的设计变量", () => {
   });
 
   it.each(themes)("$name模式正文与控件文字达到 4.5:1", ({ dark }) => {
-    const values = themeTokens(dark);
+    const values = rootTokens(styleRules(), dark);
     const pairs = [
       ["--foreground", "--card"],
       ["--foreground", "--background"],
@@ -167,12 +168,26 @@ describe("金融成品 CSS 的设计变量", () => {
       ["--warning", "--warning-subtle"],
       ["--destructive", "--destructive-subtle"],
       ["--destructive", "--card"],
+      ["--destructive-strong-foreground", "--destructive-strong"],
     ] as const;
     for (const [foreground, background] of pairs) {
       const first = luminance(color(values, foreground));
       const second = luminance(color(values, background));
       const contrast = (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
       expect(contrast, `${foreground} / ${background}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("越线徽章和目录标记使用宿主的醒目危险色", () => {
+    const rules = styleRules();
+    for (const selector of [".finance-breach-badge", ".finance-nav-marker"]) {
+      const style = rules.find((rule) => hasSelector(rule, selector))?.style;
+      expect(style?.getPropertyValue("background").trim(), selector).toBe(
+        "var(--destructive-strong)",
+      );
+      expect(style?.getPropertyValue("color").trim(), selector).toBe(
+        "var(--destructive-strong-foreground)",
+      );
     }
   });
 });

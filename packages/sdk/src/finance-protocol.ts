@@ -16,7 +16,8 @@ export function isValuationIndex(value: unknown): value is ValuationIndex {
 }
 
 export type FinanceUpdateMode = "auto" | "full-rebuild";
-export type FinanceStage = "calendar" | "stock_basic" | "index" | "recent" | "backfill" | "compute";
+export type FinanceStage =
+  "calendar" | "stock_basic" | "index" | "recent" | "backfill_valuation" | "backfill" | "compute";
 export type FinanceRange = "1y" | "3y" | "5y" | "all";
 
 export type FinancePreferences = {
@@ -49,7 +50,8 @@ export interface FinanceUpdateSnapshot {
     | {
         done: number;
         total: number;
-        current: string;
+        current: string | null;
+        index?: ValuationIndex | undefined;
         eta_seconds: number;
       }
     | undefined;

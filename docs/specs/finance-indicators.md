@@ -235,8 +235,9 @@ finance-engine --version
 **进度和结果通过标准输出报告**，每行一条 JSON（NDJSON）。stderr 只写调试日志：
 
 ```json
-{"type":"hello","engine_version":"0.1.1","schema_version":1}
+{"type":"hello","engine_version":"0.1.2","schema_version":1}
 {"type":"stage","stage":"calendar"}
+{"type":"progress","stage":"backfill_valuation","done":2,"total":3,"current":"20210315","index":"000852.SH","eta_seconds":5}
 {"type":"progress","stage":"backfill","done":1523,"total":2876,"current":"20210315","eta_seconds":1080}
 {"type":"indicator_updated","indicator":"top5_turnover_share","through":"20261106"}
 {"type":"warning","code":"DATA_NOT_READY","dataset":"index_valuation","trade_date":"20261107"}
@@ -244,8 +245,8 @@ finance-engine --version
 {"type":"done","status":"ok|partial|failed","new_dates":{"top5_turnover_share":["20261106"]},"through":{"…":"20261106"}}
 ```
 
-- 阶段顺序：`calendar` → `stock_basic` → `index`（估值和沪深300，几次调用就完成）→ `recent`（最近 65 个交易日的个股数据，先让三个指标的**最新值**在几分钟内出来）→ `backfill`（从 2015 年起按日期升序补齐其余历史）→ `compute` → `done`。
-- `progress.current` 始终是 8 位 `YYYYMMDD` 交易日。估值回补按指数分批，以该批任务的最大交易日作为 `current`。
+- 阶段顺序：`calendar` → `stock_basic` → `index`（估值和沪深300，几次调用就完成）→ `recent`（最近 65 个交易日的个股数据，先让三个指标的**最新值**在几分钟内出来）→ `backfill_valuation`（按指数补齐缺失的历史估值）→ `backfill`（从 2015 年起按交易日补齐剩余个股历史）→ `compute` → `done`。有缺档时才进入相应的回填阶段。
+- `progress` 的 `done`、`total` 和剩余时间按各自阶段计算。估值回填的 `index` 标明本批指数，`current` 为该批实际返回的最大 `YYYYMMDD` 交易日，没有返回日期时为 `null`。个股进度的 `current` 为所处理交易日，格式仍为 8 位 `YYYYMMDD`。
 - 分阶段发布：`index` 和 `recent` 完成后立即计算并发布各自可用的最新结果；完整回补后再统一补算历史。按序列与交易日更新，不得让历史补算把最新值覆盖成更旧或错误的结果。
 - Rust 把每行转发为前端事件 `finance://event`，前端用 zod 校验后更新状态栏。`done.new_dates` 是本次运行的结果摘要。界面从已写入的缓存读取当前有效值并标注阈值。
 - 退出码：0 = 正常或部分完成（看 `done.status`）；2 = 参数错误；3 = 不可重试的错误（token 或权限）；4 = 可重试的错误（网络、限流）；其它 = 程序异常。

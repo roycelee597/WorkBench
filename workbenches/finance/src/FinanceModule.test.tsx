@@ -73,6 +73,7 @@ function fixture(
   let prefs = readPreferences(preferences);
   const thresholds = [
     threshold("top", top5.id, "交易拥挤"),
+    threshold("high", "new_high_60d_share", "新高过热", 65),
     threshold("hs-pe", "valuation.000300.SH.pe_ttm.pct_10y", "沪深300 偏贵", 80),
     threshold("hs-pb", "valuation.000300.SH.pb.pct_10y", "沪深300 PB 偏贵", 75),
     threshold("other", "valuation.000905.SH.pe_ttm.pct_10y", "中证500 偏贵", 80),
@@ -202,12 +203,15 @@ describe("金融指标向导", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "更多" }));
   });
 
-  it("选中沪深300时，目录汇总创业板指其他窗口的越线并标在下拉选项", async () => {
+  it("选中沪深300时，目录徽章读出其他越线指数，下拉选项各自标记", async () => {
     const cyKey = "valuation.399006.SZ.pe_ttm.pct_all";
-    const api = fixture({ indicator: valuation.id }, { [cyKey]: 85 });
+    const api = fixture(
+      { indicator: valuation.id },
+      { [cyKey]: 85, "valuation.000905.SH.pe_ttm.pct_10y": 85 },
+    );
     const nav = screen.getByRole("navigation", { name: "指标目录" });
     const valuationButton = await within(nav).findByRole("button", { name: /指数估值/ });
-    await within(valuationButton).findByRole("img", { name: "阈值越线" });
+    await within(valuationButton).findByRole("img", { name: "指数估值：中证500、创业板指 越线" });
     expect(api.getRecent.mock.calls.some(([keys]) => keys.includes(cyKey))).toBe(true);
     expect(
       api.getRecent.mock.calls.some(([keys]) => keys.includes("valuation.000001.SH.pb.raw")),
@@ -216,15 +220,17 @@ describe("金融指标向导", () => {
     expect(selector.textContent).toBe("沪深300");
     fireEvent.keyDown(selector, { key: "Enter" });
     expect(await screen.findByRole("option", { name: /创业板指.*越线/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /中证500.*越线/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: "上证指数" })).toBeTruthy();
   });
 
   it("显示越线徽章、目录标记和一致的列表状态，编辑保留旧回差", async () => {
-    const api = fixture();
+    const api = fixture({}, { new_high_60d_share: 70 });
     const value = await screen.findByRole("region", { name: "当前值" });
     await within(value).findByText("高于 45%");
     const nav = screen.getByRole("navigation", { name: "指标目录" });
-    expect(within(nav).getByRole("img", { name: "阈值越线" })).toBeTruthy();
+    expect(within(nav).getByRole("img", { name: "前5%成交额占比 越线" })).toBeTruthy();
+    expect(within(nav).getByRole("img", { name: "创60日新高占比 越线" })).toBeTruthy();
     const fold = screen.getByRole("button", { name: "阈值（1）" });
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(fold);
@@ -358,12 +364,36 @@ describe("顶部更新状态", () => {
     });
     const api = fixture();
     await screen.findByText("数据截至 11-06");
-    expect(screen.getByText("更新中…")).toBeTruthy();
+    expect(screen.getByText("回填个股 2/8")).toBeTruthy();
     expect(screen.getByRole("progressbar", { name: "更新进度" }).getAttribute("value")).toBe("2");
     expect(screen.queryByRole("button", { name: "停止更新" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "更新选项" }));
     fireEvent.click(screen.getByRole("button", { name: "停止更新" }));
     expect(api.cancelUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("估值回填显示独立计数及当前指数", async () => {
+    useFinanceState.setState({
+      update: {
+        status: "running",
+        revision: 0,
+        stage: "backfill_valuation",
+        progress: {
+          done: 2,
+          total: 3,
+          current: "20261106",
+          eta_seconds: 12,
+          index: "000852.SH",
+        },
+      },
+    });
+    fixture();
+    const label = await screen.findByText("回填估值 2/3");
+    expect(label.getAttribute("title")).toBe("中证1000");
+    const bar = screen.getByRole("progressbar", { name: "更新进度" });
+    expect(bar.getAttribute("value")).toBe("2");
+    expect(bar.getAttribute("max")).toBe("3");
+    expect(bar.getAttribute("aria-valuetext")).toBe("回填估值 2/3，中证1000");
   });
 
   it("部分完成可展开详情", async () => {

@@ -10,7 +10,8 @@ import pytest
 import respx
 
 from finance_engine import __version__
-from finance_engine.engine import update
+from finance_engine.datasets import stock_daily
+from finance_engine.engine import Update, update
 from finance_engine.protocol import Protocol
 from finance_engine.sources.tushare import URL
 
@@ -48,9 +49,7 @@ def valuation_quote(code, day):
 
 
 @respx.mock
-def test_update_existing_cache_fetches_new_index_histories_once(db, client, monkeypatch):
-    # 固定预计剩余秒数，让宿主测试使用本次引擎真实输出的可复现样例。
-    monkeypatch.setattr("finance_engine.engine.time", SimpleNamespace(monotonic=lambda: 0))
+def test_update_existing_cache_fetches_new_index_histories_once(db, client):
     with db.conn:
         db.conn.execute("UPDATE meta SET value='0.1.1' WHERE key='engine_version'")
         for code in ORIGINAL_CODES:
@@ -126,14 +125,11 @@ def test_update_existing_cache_fetches_new_index_histories_once(db, client, monk
         *ORIGINAL_CODES,
         *HISTORY_STARTS,
     }
-    assert [call for call in calls if call[0] == "backfill"] == [
-        ("backfill", code, MARKET_DAYS[0], MARKET_DAYS[-4]) for code in HISTORY_STARTS
+    assert [call for call in calls if call[0] == "backfill_valuation"] == [
+        ("backfill_valuation", code, MARKET_DAYS[0], MARKET_DAYS[-4]) for code in HISTORY_STARTS
     ]
     events = [json.loads(line) for line in output.getvalue().splitlines()]
     assert events[-1]["status"] == "ok"
-    assert [
-        event for event in events if event["type"] == "progress" and event["stage"] == "backfill"
-    ] == json.loads(PROGRESS_CONTRACT.read_text(encoding="utf-8"))
     assert db.conn.execute("SELECT value FROM meta WHERE key='engine_version'").fetchone()[0] == (
         __version__
     )
@@ -193,3 +189,54 @@ def test_update_existing_cache_fetches_new_index_histories_once(db, client, monk
             (kochuang50_percentiles, kochuang50_first),
         )
     ] == [None] * 6
+
+
+@respx.mock
+def test_progress_contract_reports_actual_index_dates_and_separate_stock_counts(
+    db, client, monkeypatch
+):
+    # 固定预计剩余秒数，让宿主测试使用本次引擎真实输出的可复现样例。
+    monkeypatch.setattr("finance_engine.engine.time", SimpleNamespace(monotonic=lambda: 0))
+    monkeypatch.setattr(stock_daily, "refresh", lambda *_args, **_kwargs: True)
+    returned = {
+        "000905.SH": (20220721, 20220718),
+        "000852.SH": (20220722, 20220719),
+        "000688.SH": (20220720, 20220718),
+    }
+
+    def handler(request):
+        body = request_body(request)
+        code = body["params"]["ts_code"]
+        assert body["params"]["end_date"] == "20220722"
+        return response(
+            body["fields"].split(","), [valuation_quote(code, day) for day in returned[code]]
+        )
+
+    respx.post(URL).mock(side_effect=handler)
+    output = io.StringIO()
+    job = Update(db, client, Protocol(output), datetime.fromisoformat("2026-07-28T20:00:00+08:00"))
+    common_dates = [20220718, 20220719, 20220720, 20220721, 20220722]
+    job.backfill([], [(code, common_dates) for code in returned], common_dates[:2])
+    events = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert [event for event in events if event["type"] in ("stage", "progress")] == json.loads(
+        PROGRESS_CONTRACT.read_text(encoding="utf-8")
+    )
+
+
+@respx.mock
+def test_empty_index_backfill_reports_no_date(db, client):
+    respx.post(URL).mock(
+        side_effect=lambda request: response(request_body(request)["fields"].split(","), [])
+    )
+    output = io.StringIO()
+    job = Update(db, client, Protocol(output), datetime.fromisoformat("2026-07-28T20:00:00+08:00"))
+    job.backfill([], [("000688.SH", [20220722])], [])
+    assert json.loads(output.getvalue().splitlines()[-1]) == {
+        "type": "progress",
+        "stage": "backfill_valuation",
+        "index": "000688.SH",
+        "done": 1,
+        "total": 1,
+        "current": None,
+        "eta_seconds": 0,
+    }

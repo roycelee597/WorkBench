@@ -51,14 +51,36 @@ describe("金融引擎协议和更新状态", () => {
     expect(parseEngineEvent("{失效")).toBeUndefined();
   });
 
-  it("接收 Python 引擎实际产出的估值回填进度", async () => {
+  it("仅估值回填可以携带指数和空日期", () => {
+    const progress = {
+      type: "progress",
+      stage: "backfill_valuation",
+      done: 1,
+      total: 1,
+      current: null,
+      eta_seconds: 0,
+      index: "000688.SH",
+    };
+    expect(parseEngineEvent(JSON.stringify(progress))).toEqual(progress);
+    expect(parseEngineEvent(JSON.stringify({ ...progress, index: "UNKNOWN" }))).toBeUndefined();
+    expect(parseEngineEvent(JSON.stringify({ ...progress, index: undefined }))).toBeUndefined();
+    expect(
+      parseEngineEvent(JSON.stringify({ ...progress, stage: "recent", index: undefined })),
+    ).toBeUndefined();
+    expect(
+      parseEngineEvent(JSON.stringify({ ...progress, stage: "backfill", current: "20261106" })),
+    ).toBeUndefined();
+  });
+
+  it("接收 Python 引擎实际产出的两阶段回填进度", async () => {
     // Python 更新测试校验真实 NDJSON 事件与这份离线样例一致。
     const { source, send } = harness();
     await source.requestUpdate();
     for (const event of valuationBackfillProgress) {
       expect(parseEngineEvent(JSON.stringify(event))).toEqual(event);
       send(event);
-      expect(source.getSnapshot().progress).toEqual(event);
+      expect(source.getSnapshot().stage).toEqual(event.stage);
+      expect(source.getSnapshot().progress).toEqual(event.type === "progress" ? event : undefined);
     }
   });
 

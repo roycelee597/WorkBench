@@ -1,3 +1,4 @@
+import { FINANCE_VALUATION_INDICES } from "@workbench/sdk";
 import { AppIcon, Button, IconButton } from "@workbench/ui";
 import { useState, type Ref } from "react";
 import {
@@ -15,7 +16,8 @@ const stages = {
   stock_basic: "证券目录",
   index: "指数数据",
   recent: "近期行情",
-  backfill: "历史数据",
+  backfill_valuation: "回填估值",
+  backfill: "回填个股",
   compute: "计算指标",
 };
 
@@ -55,6 +57,13 @@ export function FinanceWorkbench({
             : null));
   const progress = update.progress;
   const detail = update.stage ? stages[update.stage] : undefined;
+  const progressLabel =
+    detail && progress && progress.total > 0
+      ? `${detail} ${progress.done}/${progress.total}`
+      : detail;
+  const progressIndex = FINANCE_VALUATION_INDICES.find(
+    ({ value }) => value === progress?.index,
+  )?.label;
   const date = cache?.latestDate;
 
   function retry() {
@@ -81,11 +90,14 @@ export function FinanceWorkbench({
           </span>
           {busy && (
             <div className="finance-progress">
-              <span role="status" title={detail}>
-                更新中…
+              <span role="status" title={progressIndex}>
+                {progressLabel ?? "更新中…"}
               </span>
               <progress
                 aria-label="更新进度"
+                aria-valuetext={
+                  progressIndex ? `${progressLabel}，${progressIndex}` : progressLabel
+                }
                 {...(progress && progress.total > 0
                   ? { value: progress.done, max: progress.total }
                   : {})}
@@ -103,7 +115,6 @@ export function FinanceWorkbench({
                 </IconButton>
                 {updateMenuOpen && (
                   <div className="finance-menu-content">
-                    {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
                     <Button variant="ghost" size="sm" onClick={stop}>
                       停止更新
                     </Button>

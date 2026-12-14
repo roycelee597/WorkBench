@@ -1,7 +1,16 @@
+import { isValuationIndex, type ValuationIndex } from "@workbench/sdk";
 import { z } from "zod";
 
 const day = z.string().regex(/^\d{8}$/);
-const stage = z.enum(["calendar", "stock_basic", "index", "recent", "backfill", "compute"]);
+const stage = z.enum([
+  "calendar",
+  "stock_basic",
+  "index",
+  "recent",
+  "backfill_valuation",
+  "backfill",
+  "compute",
+]);
 const diagnostic = { code: z.string(), message: z.string(), retryable: z.boolean() };
 
 const eventSchema = z.discriminatedUnion("type", [
@@ -13,10 +22,17 @@ const eventSchema = z.discriminatedUnion("type", [
       stage,
       done: z.int().nonnegative(),
       total: z.int().nonnegative(),
-      current: day,
+      current: day.nullable(),
+      index: z.custom<ValuationIndex>(isValuationIndex).optional(),
       eta_seconds: z.int().nonnegative(),
     })
-    .refine((event) => event.done <= event.total),
+    .refine(
+      ({ done, total, stage, index, current }) =>
+        done <= total &&
+        (stage === "backfill_valuation"
+          ? index !== undefined
+          : index === undefined && current !== null),
+    ),
   z.object({ type: z.literal("indicator_updated"), indicator: z.string(), through: day }),
   z.object({
     type: z.literal("warning"),

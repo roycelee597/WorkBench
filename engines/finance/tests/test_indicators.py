@@ -196,6 +196,11 @@ def test_metadata_forty_eight_valuation_series_in_order_with_existing_defaults()
     assert sum(len(meta["default_thresholds"]) for meta in metadata) == 9
     assert metadata[0]["views"]["default"] == "daily"
     assert len(metadata[2]["series"]) == 48
+    description = metadata[2]["description_md"]
+    assert "起始时间显示在数值下方" in description
+    assert "历史太短时暂不显示分位" in description
+    assert "54个月" not in description.replace(" ", "")
+    assert "108个月" not in description.replace(" ", "")
     assert metadata[2]["dimensions"]["indices"] == [
         {"value": "000300.SH", "label": "沪深300"},
         {"value": "000905.SH", "label": "中证500"},

@@ -7,19 +7,21 @@ from ..sources.tushare import TushareClient
 FIELDS = ["ts_code", "trade_date", "pe", "pe_ttm", "pb"]
 
 
-def refresh(db: Database, client: TushareClient, code: str, dates: list[int], today: int) -> bool:
+def refresh(
+    db: Database, client: TushareClient, code: str, dates: list[int], today: int
+) -> tuple[bool, int | None]:
     if not dates:
-        return True
+        return True, None
+    start, end = min(dates), max(dates)
     rows = client.fetch(
         "index_dailybasic",
-        {"ts_code": code, "start_date": str(min(dates)), "end_date": str(max(dates))},
+        {"ts_code": code, "start_date": str(start), "end_date": str(end)},
         FIELDS,
         limit=3000,
     )
     mapped = {int(row["trade_date"]): row for row in rows}
     if len(mapped) != len(rows) or any(
-        row["ts_code"] != code or not min(dates) <= int(row["trade_date"]) <= max(dates)
-        for row in rows
+        row["ts_code"] != code or not start <= int(row["trade_date"]) <= end for row in rows
     ):
         raise EngineError("UPSTREAM_SCHEMA", "估值代码、日期或分页唯一性校验失败")
     first = min(mapped) if mapped else None
@@ -41,4 +43,4 @@ def refresh(db: Database, client: TushareClient, code: str, dates: list[int], to
                 )
             db.mark("index_valuation." + code, day, status, int(bool(row)))
         complete &= status != "pending"
-    return complete
+    return complete, max(mapped, default=None)

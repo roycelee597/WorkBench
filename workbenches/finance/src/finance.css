@@ -17,14 +17,10 @@
 
 :root {
   color-scheme: light;
-  --finance-breach-background: #8c2a25;
-  --finance-breach-foreground: #fff;
 }
 
 :root.dark {
   color-scheme: dark;
-  --finance-breach-background: #ffb1a5;
-  --finance-breach-foreground: #351713;
 }
 
 html,
@@ -217,8 +213,8 @@ button:enabled {
 
 .finance-breach-badge,
 .finance-nav-marker {
-  background: var(--finance-breach-background);
-  color: var(--finance-breach-foreground);
+  background: var(--destructive-strong);
+  color: var(--destructive-strong-foreground);
   font-weight: var(--weight-semibold);
 }
 
