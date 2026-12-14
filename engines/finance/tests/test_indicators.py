@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from finance_engine.indicators import INDICATORS
-from finance_engine.indicators.index_valuation import valuation_points
+from finance_engine.indicators.index_valuation import months_before, parse_day, valuation_points
 from finance_engine.indicators.new_high_60d import new_high_points
 from finance_engine.indicators.top5_turnover import top5_turnover
 
@@ -104,8 +104,113 @@ def test_valuation_windows_no_lookahead_invalid_pe_and_manual_rank():
     assert all(p.value is not None for p in invalid if ".pb." in p.key)
 
 
-def test_metadata_nine_defaults_and_24_valuation_series():
+@pytest.mark.parametrize("code", ["000905.SH", "000852.SH", "000688.SH"])
+def test_new_index_percentiles_wait_36_months_from_first_valid_metric(code):
+    rows = [
+        {"trade_date": 20200722, "pe_ttm": 0, "pb": None},
+        {"trade_date": 20200723, "pe_ttm": 20, "pb": 2},
+        {"trade_date": 20200724, "pe_ttm": 30, "pb": 3},
+        {"trade_date": 20230630, "pe_ttm": 25, "pb": 2.5},
+        {"trade_date": 20230721, "pe_ttm": 40, "pb": 4},
+        # 2023-07-23 三年整是休市日，使用下一交易日的有效估值。
+        {"trade_date": 20230724, "pe_ttm": 20, "pb": 3},
+    ]
+    points = valuation_points(code, rows)
+    percentiles = [point for point in points if ".pct_" in point.key]
+    assert all(point.value is None for point in percentiles if point.day <= 20230721)
+    first_values = [point for point in percentiles if point.day == 20230724]
+    assert len(first_values) == 6
+    for point in first_values:
+        assert point.extra == {"samples": 5}
+        assert point.value == (40 if ".pe_ttm." in point.key else 80)
+
+
+@pytest.mark.parametrize("window", ["5y", "10y", "all"])
+def test_new_percentile_can_start_on_exact_36_month_boundary(window):
+    rows = [
+        {"trade_date": 20200228, "pe_ttm": -1, "pb": 2},
+        {"trade_date": 20200302, "pe_ttm": 10, "pb": 2.5},
+        {"trade_date": 20230301, "pe_ttm": 20, "pb": 3},
+        {"trade_date": 20230302, "pe_ttm": 15, "pb": 3},
+    ]
+    points = valuation_points("000688.SH", rows)
+    values = {
+        (point.key.split(".")[-2], point.day): point.value
+        for point in points
+        if point.key.endswith(f"pct_{window}")
+    }
+    assert values["pe_ttm", 20230301] is None
+    assert values["pe_ttm", 20230302] == pytest.approx(200 / 3)
+    assert values["pb", 20230301] == 100
+
+
+def test_new_index_gap_does_not_count_as_coverage_in_fixed_window():
+    rows = [
+        {"trade_date": 20200723, "pe_ttm": 10},
+        {"trade_date": 20260728, "pe_ttm": 20},
+    ]
+    values = {
+        point.key.rsplit(".", 1)[-1]: point.value
+        for point in valuation_points("000688.SH", rows, {20260728})
+        if ".pe_ttm." in point.key
+    }
+    assert values == {"raw": 20, "pct_5y": None, "pct_10y": 100, "pct_all": 100}
+
+
+@pytest.mark.parametrize("code", ["000300.SH", "399006.SZ", "000001.SH"])
+def test_original_indices_preserve_pre_expansion_percentile_history(code):
+    # 由旧版 4ad22c0 的三个窗口口径逐日独立计算，覆盖热身、滚动、缺值和平值。
+    rows = [
+        {
+            "trade_date": int(day.strftime("%Y%m%d")),
+            "pe_ttm": None if index % 17 == 0 else index % 7 + 1,
+            "pb": None if index % 19 == 0 else index % 5 + 1,
+        }
+        for index, day in enumerate(pd.date_range("2005-01-03", "2020-01-03", freq="MS"))
+    ]
+    points = valuation_points(code, rows)
+    actual = {(point.key, point.day): point.value for point in points if ".pct_" in point.key}
+    for index, row in enumerate(rows):
+        day = parse_day(row["trade_date"])
+        for metric in ("pe_ttm", "pb"):
+            value = row[metric]
+            for window, length, minimum in (("5y", 60, 54), ("10y", 120, 108), ("all", 0, 36)):
+                cutoff = months_before(day, length) if length else None
+                threshold = months_before(day, minimum)
+                samples = [
+                    (parse_day(entry["trade_date"]), entry[metric])
+                    for entry in rows[: index + 1]
+                    if entry[metric] is not None
+                    and (cutoff is None or parse_day(entry["trade_date"]) >= cutoff)
+                ]
+                expected = None
+                if value is not None and samples and samples[0][0] <= threshold:
+                    expected = sum(sample <= value for _, sample in samples) / len(samples) * 100
+                assert (
+                    actual[f"valuation.{code}.{metric}.pct_{window}", row["trade_date"]] == expected
+                )
+
+
+def test_metadata_forty_eight_valuation_series_in_order_with_existing_defaults():
     metadata = [indicator.meta() for indicator in INDICATORS]
     assert sum(len(meta["default_thresholds"]) for meta in metadata) == 9
     assert metadata[0]["views"]["default"] == "daily"
-    assert len(metadata[2]["series"]) == 24
+    assert len(metadata[2]["series"]) == 48
+    description = metadata[2]["description_md"]
+    assert "起始时间显示在数值下方" in description
+    assert "历史太短时暂不显示分位" in description
+    assert "54个月" not in description.replace(" ", "")
+    assert "108个月" not in description.replace(" ", "")
+    assert metadata[2]["dimensions"]["indices"] == [
+        {"value": "000300.SH", "label": "沪深300"},
+        {"value": "000905.SH", "label": "中证500"},
+        {"value": "000852.SH", "label": "中证1000"},
+        {"value": "000001.SH", "label": "上证指数"},
+        {"value": "399006.SZ", "label": "创业板指"},
+        {"value": "000688.SH", "label": "科创50"},
+    ]
+    assert {threshold["series_key"] for threshold in metadata[2]["default_thresholds"]} == {
+        "valuation.000300.SH.pe_ttm.pct_10y",
+        "valuation.000001.SH.pe_ttm.pct_10y",
+        "valuation.399006.SZ.pe_ttm.pct_10y",
+    }

@@ -76,6 +76,7 @@ describe.each(palettes)("$name主题对比度", ({ selector }) => {
     for (const status of statuses) {
       expectContrast(status, `${status}-subtle`, 4.5);
     }
+    expectContrast("destructive-strong-foreground", "destructive-strong", 4.5);
   });
 
   it("输入框边界和焦点框至少为 3:1", () => {

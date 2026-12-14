@@ -76,21 +76,17 @@ function ensureWorkspaceNavigation() {
   if (error) throw new Error(error);
 }
 
-async function handleNotification(
-  action: NotificationAction,
-  navigation: { openFinance: (reminderId: string) => Promise<void>; showGeneral: () => void },
-) {
+async function handleNotification(action: NotificationAction, showGeneral: () => void) {
   await waitForWorkspace();
   async function openGeneral(open: () => Promise<unknown>) {
     await open();
     ensureWorkspaceNavigation();
-    navigation.showGeneral();
+    showGeneral();
   }
   return dispatchNotification(action, {
     resolve: generalApi.reminderTarget,
     complete: generalApi.completeReminder,
     snooze: generalApi.snoozeReminder,
-    openFinance: navigation.openFinance,
     openMissed: (count) => openGeneral(() => workspace.useWorkspace.getState().openMissed(count)),
     openReminder: (target) =>
       openGeneral(() => workspace.useWorkspace.getState().openReminder(target)),
@@ -466,20 +462,7 @@ export function AppShell() {
         )}
       </main>
       <ReminderNotices
-        onAction={(action) =>
-          handleNotification(action, {
-            showGeneral: () => setActiveWorkbench("general"),
-            async openFinance(reminderId) {
-              if (!financeEnabled) {
-                await openGeneral("settings");
-                reportNavigation(new Error("金融指标模块未安装或已停用。"));
-                return;
-              }
-              await financeHost.openReminder(reminderId);
-              await openModule(FINANCE_WORKBENCH);
-            },
-          })
-        }
+        onAction={(action) => handleNotification(action, () => setActiveWorkbench("general"))}
       />
       {financeEnabled && financeEngineEnabled && activeModule !== financeRecord && (
         <FinanceStartupPrompt />

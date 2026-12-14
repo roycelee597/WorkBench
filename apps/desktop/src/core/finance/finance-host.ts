@@ -1,15 +1,14 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isValuationIndex } from "@workbench/sdk";
 import type { FinanceModuleSnapshot, FinanceTokenStatus, FinancePreferences } from "@workbench/sdk";
 import { createStore } from "zustand/vanilla";
 import { sequenceModuleWrite, isModuleRemoving } from "../../runtime/module-api";
 import {
   preferenceKeys,
-  preferencesForTarget,
   readPreferences,
 } from "../../../../../workbenches/finance/src/preferences";
 import type { ThresholdInput } from "../repositories/finance-thresholds";
 import { FINANCE_WORKBENCH } from "./finance-target";
-import { FinanceAlerts } from "./finance-alerts";
 import {
   callFinanceEngine,
   financeDiagnostic,
@@ -28,7 +27,6 @@ async function financeData() {
 }
 
 const financeSettings = async () => (await financeData()).settings;
-const alerts = new FinanceAlerts(source, financeData, Date.now, reportError);
 const initialState = { token: null, confirmBackfill: false, error: null };
 export const financeState = createStore<Omit<FinanceModuleSnapshot, "update">>()(
   () => initialState,
@@ -57,8 +55,6 @@ async function requestUpdate(mode: UpdateMode = "auto"): Promise<void> {
       return;
     }
     if (mode === "full-rebuild" && !confirmed) await settings.setValue(confirmedKey, true);
-    // 旧缓存先建立静默基线，保留升级前游标，并避免吞掉首次增量中的越线。
-    await alerts.evaluate(mode).catch(reportError);
     await source.requestUpdate(mode, (await settings.getValue(fallbackKey)) !== false);
   } catch (error) {
     reportError(error);
@@ -104,9 +100,34 @@ export const financeOperations = {
   getRecent: (keys: string[]) => source.getRecent(keys),
   getSeries: (keys: string[]) => source.getSeries(keys),
   getOverlay: () => source.getOverlay(),
-  loadThresholds: () => alerts.list(),
-  saveThreshold: (fields: ThresholdInput, id?: string) => alerts.save(fields, id),
-  deleteThreshold: (id: string) => alerts.delete(id),
+  async loadThresholds() {
+    const { financeThresholds } = await financeData();
+    await financeThresholds.ensureDefaults(await source.listIndicators());
+    return financeThresholds.list();
+  },
+  async saveThreshold(fields: ThresholdInput, id?: string) {
+    const indicator = (await source.listIndicators()).find(({ id }) => id === fields.indicator_id);
+    const valuation =
+      fields.indicator_id === "index_valuation" &&
+      /^valuation\.([0-9]{6}\.(?:SH|SZ))\.(?:pe_ttm|pb)\.(?:raw|pct_5y|pct_10y|pct_all)$/.exec(
+        fields.series_key,
+      );
+    // 升级后首次更新前，旧缓存的元数据可能还没有列出所有指数。
+    if (
+      !indicator?.series.some(({ key }) => key === fields.series_key) &&
+      !isValuationIndex(valuation ? valuation[1] : null)
+    )
+      throw new Error("请选择当前指标下的有效序列");
+    const { financeThresholds } = await financeData();
+    if (id) await financeThresholds.update(id, fields);
+    else await financeThresholds.create(fields);
+    return financeThresholds.list();
+  },
+  async deleteThreshold(id: string) {
+    const { financeThresholds } = await financeData();
+    await financeThresholds.softDelete(id);
+    return financeThresholds.list();
+  },
   async loadFallback() {
     return (await (await financeSettings()).getValue(fallbackKey)) !== false;
   },
@@ -137,16 +158,6 @@ export const financeOperations = {
 };
 
 export const financeHost = {
-  async openReminder(reminderId: string) {
-    await financeWrite(async () => {
-      const { financeAlertStates, settings } = await financeData();
-      const target = await financeAlertStates.targetForReminder(reminderId);
-      if (!target) return;
-      const preferences = preferencesForTarget(target, await source.listIndicators());
-      for (const [field, value] of Object.entries(preferences))
-        await settings.setValue(preferenceKeys[field as keyof FinancePreferences], value);
-    });
-  },
   startRuntime(autoUpdate = true): () => void {
     if (!isTauri()) return () => undefined;
     let active = true;
@@ -156,13 +167,7 @@ export const financeHost = {
       }).catch((error: unknown) => {
         if (active) reportError(error);
       });
-    const unsubscribe = source.onExit((mode) => {
-      void schedule(() => alerts.evaluate(mode));
-    });
-    void schedule(async () => {
-      await alerts.evaluate().catch(reportError);
-      await refreshToken();
-    });
+    void schedule(refreshToken);
     void source.connect().catch(reportError);
     const stop = autoUpdate
       ? scheduleFinanceStartupUpdate(() => void schedule(requestUpdate))
@@ -170,7 +175,6 @@ export const financeHost = {
     return () => {
       active = false;
       stop();
-      unsubscribe();
     };
   },
   reset() {

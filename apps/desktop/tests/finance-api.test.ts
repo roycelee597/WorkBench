@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import { FINANCE_VALUATION_INDICES } from "@workbench/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DateRange, FinancePoint, IndicatorMeta } from "../src/core/finance/finance-reader";
+import type { FinancePoint, IndicatorMeta } from "../src/core/finance/finance-reader";
+import { FINANCE_WORKBENCH } from "../src/core/finance/finance-target";
 import { fixture } from "./memory-database";
 
 const bridge = vi.hoisted(() => ({
@@ -31,7 +33,7 @@ vi.mock("../src/core/finance/finance-reader", () => ({
 const key = "top5_turnover_share";
 const metadata: IndicatorMeta = {
   id: key,
-  name: "前 5% 成交额占比",
+  name: "前5%成交额占比",
   group: "交易拥挤",
   order: 1,
   unit: "percent",
@@ -48,18 +50,13 @@ const metadata: IndicatorMeta = {
   ],
 };
 
-describe("金融入口的持久游标与更新容错", () => {
+describe("金融宿主更新和阈值管理", () => {
   let f: Awaited<ReturnType<typeof fixture>>;
   let module: typeof import("../src/core/finance/finance-host");
   let prices: FinancePoint[];
-  let failing: boolean;
   let receive: (event: { payload: string }) => void;
   let stop: () => void;
   const send = (event: object) => receive({ payload: JSON.stringify(event) });
-  const engineStarts = () =>
-    bridge.invoke.mock.calls.filter(([name]) => name === "module_engine_call");
-  const cursor = async () => (await f.data.financeAlertStates.list())[0]?.evaluated_through;
-  const appendCrossing = () => prices.push({ trade_date: 20261103, value: 46, extra_json: null });
 
   beforeEach(async () => {
     vi.resetModules();
@@ -67,28 +64,13 @@ describe("金融入口的持久游标与更新容错", () => {
     f = await fixture();
     await f.data.settings.setValue("finance.initial_backfill_confirmed", true);
     prices = [{ trade_date: 20261102, value: 44, extra_json: null }];
-    failing = false;
     stop = () => undefined;
     bridge.data.mockResolvedValue(f.data);
     bridge.indicators.mockResolvedValue([metadata]);
-    bridge.recent.mockImplementation(async (keys: string[]) => {
-      if (failing) throw new Error("模拟评估持续失败");
-      return keys.map((seriesKey) => ({
-        key: seriesKey,
-        points: seriesKey === key ? prices.slice(-2) : [],
-      }));
-    });
-    bridge.series.mockImplementation(async (keys: string[], range?: DateRange) =>
-      keys.map((seriesKey) => ({
-        key: seriesKey,
-        points:
-          seriesKey === key
-            ? prices.filter(
-                ({ trade_date }) => !range || (trade_date >= range.from && trade_date <= range.to),
-              )
-            : [],
-      })),
+    bridge.recent.mockImplementation(async (keys: string[]) =>
+      keys.map((seriesKey) => ({ key: seriesKey, points: seriesKey === key ? prices : [] })),
     );
+    bridge.series.mockResolvedValue([]);
     bridge.invoke.mockImplementation(async (command: string) => {
       if (command === "finance_token_status") return { configured: true, tail: "test" };
       if (command === "module_engine_call") return { taskId: "synthetic-task" };
@@ -106,131 +88,119 @@ describe("金融入口的持久游标与更新容错", () => {
     f.db.close();
   });
 
-  async function start() {
-    stop = module.financeHost.startRuntime();
-    await vi.waitFor(async () => expect(await cursor()).toBe(20261102));
-  }
-
   it("备用源默认开启，保存后实际传给引擎，并跨入口重载保持", async () => {
     expect(await module.financeOperations.loadFallback()).toBe(true);
     await module.financeOperations.saveFallback(false);
     expect(await f.data.settings.getValue("finance.akshare_fallback")).toBe(false);
     await module.financeWrite(module.financeOperations.requestUpdate);
     expect(bridge.invoke).toHaveBeenCalledWith("module_engine_call", {
-      id: "com.royce.workbench.finance",
+      id: FINANCE_WORKBENCH,
       method: "start",
       params: { input: { operation: "update", mode: "auto", akshareFallback: false } },
     });
     send({ type: "engine_exit", code: 0, cancelled: false });
-    await module.financeWrite(module.financeOperations.loadThresholds);
     vi.resetModules();
     const restarted = await import("../src/core/finance/finance-host");
     expect(await restarted.financeOperations.loadFallback()).toBe(false);
     await restarted.financeOperations.saveFallback(true);
     await restarted.financeWrite(restarted.financeOperations.requestUpdate);
     expect(bridge.invoke).toHaveBeenLastCalledWith("module_engine_call", {
-      id: "com.royce.workbench.finance",
+      id: FINANCE_WORKBENCH,
       method: "start",
       params: { input: { operation: "update", mode: "auto", akshareFallback: true } },
     });
   });
 
   it.each([
-    { name: "失败", status: "failed", code: 4, cancelled: false },
-    { name: "取消", status: undefined, code: 130, cancelled: true },
-    { name: "没有 done", status: undefined, code: 1, cancelled: false },
-  ])("越线发布后$name，之后无新日期更新仍恰好一条提醒", async ({ status, code, cancelled }) => {
-    await start();
-    await module.financeWrite(module.financeOperations.requestUpdate);
-    appendCrossing();
-    if (status) send({ type: "done", status, new_dates: {}, through: {} });
-    send({ type: "engine_exit", code, cancelled });
-    await vi.waitFor(async () => expect(await f.data.reminders.list()).toHaveLength(1));
-    await module.financeWrite(module.financeOperations.requestUpdate);
-    send({ type: "done", status: "ok", new_dates: {}, through: { [key]: "20261103" } });
-    send({ type: "engine_exit", code: 0, cancelled: false });
-    await module.financeWrite(module.financeOperations.loadThresholds);
-    expect(await f.data.reminders.list()).toHaveLength(1);
-    expect(await cursor()).toBe(20261103);
-    expect(engineStarts()).toHaveLength(2);
-  });
-
-  it("App 启动直接补评估已发布的日子，不必等待启动更新", async () => {
-    await module.financeWrite(module.financeOperations.loadThresholds);
-    appendCrossing();
-    stop = module.financeHost.startRuntime();
-    await vi.waitFor(async () => expect(await f.data.reminders.list()).toHaveLength(1));
-    expect(await cursor()).toBe(20261103);
-    expect(engineStarts()).toHaveLength(0);
-  });
-
-  it.each([
-    { name: "失败", status: "failed", code: 4, cancelled: false },
-    { name: "取消", status: undefined, code: 130, cancelled: true },
+    { outcome: "ok", code: 0, cancelled: false, status: "complete" },
+    { outcome: "partial", code: 0, cancelled: false, status: "partial" },
+    { outcome: "failed", code: 4, cancelled: false, status: "failed" },
+    { outcome: undefined, code: 130, cancelled: true, status: "idle" },
+    { outcome: undefined, code: 1, cancelled: false, status: "failed" },
   ])(
-    "$name后评估失败，下次无新日期的正常更新仍补出一条提醒",
-    async ({ status, code, cancelled }) => {
-      await start();
+    "发布越线值后一轮更新为 $status，仍没有生成提醒",
+    async ({ outcome, code, cancelled, status }) => {
+      const reminder = await f.data.reminders.create({ title: "已有综合提醒" });
+      const [threshold] = await module.financeWrite(module.financeOperations.loadThresholds);
+      stop = module.financeHost.startRuntime(false);
+
       await module.financeWrite(module.financeOperations.requestUpdate);
-      appendCrossing();
-      failing = true;
-      if (status) send({ type: "done", status, new_dates: {}, through: {} });
+      prices.push({ trade_date: 20261103, value: 46, extra_json: null });
+      send({ type: "indicator_updated", indicator: key, through: "20261103" });
+      if (outcome) send({ type: "done", status: outcome, new_dates: {}, through: {} });
       send({ type: "engine_exit", code, cancelled });
-      await vi.waitFor(() => expect(module.financeState.getState().error).toBe("模拟评估持续失败"));
-      expect(await cursor()).toBe(20261102);
-      expect(await f.data.reminders.list()).toHaveLength(0);
-      failing = false;
-      await module.financeWrite(module.financeOperations.requestUpdate);
-      send({ type: "done", status: "ok", new_dates: {}, through: {} });
-      send({ type: "engine_exit", code: 0, cancelled: false });
-      await module.financeWrite(module.financeOperations.loadThresholds);
-      expect(await f.data.reminders.list()).toHaveLength(1);
-      expect(await cursor()).toBe(20261103);
+
+      await expect(module.financeWrite(module.financeOperations.loadThresholds)).resolves.toEqual([
+        threshold,
+      ]);
+      expect(module.financeOperations.snapshot().update.status).toBe(status);
+      expect(bridge.recent).not.toHaveBeenCalled();
+      expect(bridge.series).not.toHaveBeenCalled();
+      expect(await f.data.reminders.list()).toEqual([reminder]);
+      expect(await f.db.select("SELECT id FROM finance_alert_states")).toEqual([]);
     },
   );
 
-  it("评估持续失败仍启动更新，错误修复后自动从原游标补上", async () => {
-    await start();
-    appendCrossing();
-    failing = true;
-    for (let index = 0; index < 2; index++) {
-      await module.financeWrite(module.financeOperations.requestUpdate);
-      expect(engineStarts()).toHaveLength(index + 1);
-      expect(module.financeState.getState().error).toBe("模拟评估持续失败");
-      send({ type: "engine_exit", code: 130, cancelled: true });
-    }
-    expect(await cursor()).toBe(20261102);
-    expect(await f.data.reminders.list()).toHaveLength(0);
-    failing = false;
-    await module.financeWrite(module.financeOperations.requestUpdate);
-    send({ type: "done", status: "ok", new_dates: {}, through: {} });
-    send({ type: "engine_exit", code: 0, cancelled: false });
-    await module.financeWrite(module.financeOperations.loadThresholds);
-    expect(engineStarts()).toHaveLength(3);
-    expect(await f.data.reminders.list()).toHaveLength(1);
-    expect(await cursor()).toBe(20261103);
+  it("加载默认阈值幂等，保存与删除无需读取行情，并保留旧回差字段", async () => {
+    const [threshold] = await module.financeWrite(module.financeOperations.loadThresholds);
+    expect(await module.financeWrite(module.financeOperations.loadThresholds)).toEqual([threshold]);
+    const { indicator_id, series_key, direction, level, enabled, hysteresis } = threshold!;
+    const saved = await module.financeOperations.saveThreshold(
+      { indicator_id, series_key, direction, level, enabled, hysteresis, label: "可保存" },
+      threshold!.id,
+    );
+    expect(saved[0]).toMatchObject({ label: "可保存", hysteresis: 1 });
+    await expect(module.financeOperations.deleteThreshold(threshold!.id)).resolves.toEqual([]);
+    await expect(module.financeWrite(module.financeOperations.loadThresholds)).resolves.toEqual([]);
+    expect(bridge.recent).not.toHaveBeenCalled();
+    expect(bridge.series).not.toHaveBeenCalled();
+    expect(await f.data.reminders.list()).toEqual([]);
   });
 
-  it("行情评估失败仍能保存和删除阈值，并报告当前评估错误", async () => {
-    await start();
-    const [threshold] = await f.data.financeThresholds.list();
-    failing = true;
-    await expect(
-      module.financeOperations.saveThreshold(
-        {
-          indicator_id: key,
-          series_key: key,
+  it("六个指数均可保存偏好和阈值，旧缓存未补齐也允许已知估值序列", async () => {
+    const { financeMethods } = await import("../src/runtime/finance-methods");
+    const methods = financeMethods(FINANCE_WORKBENCH, {
+      active: () => true,
+      permissions: () => ["finance"],
+    });
+    const preference = methods["finance.savePreference"]!;
+    for (const { value } of FINANCE_VALUATION_INDICES) {
+      await preference.execute({ field: "valuationIndex", value });
+      expect(await f.data.settings.getValue("finance.valuation_index")).toBe(value);
+      const series_key = `valuation.${value}.pb.pct_10y`;
+      await expect(
+        module.financeOperations.saveThreshold({
+          indicator_id: "index_valuation",
+          series_key,
           direction: "above",
-          level: 45,
-          hysteresis: 1,
+          level: 80,
           enabled: true,
-          label: "可保存",
-        },
-        threshold!.id,
-      ),
-    ).resolves.toHaveLength(1);
-    expect((await f.data.financeThresholds.get(threshold!.id))?.label).toBe("可保存");
-    expect(module.financeState.getState().error).toBe("模拟评估持续失败");
-    await expect(module.financeOperations.deleteThreshold(threshold!.id)).resolves.toEqual([]);
+          hysteresis: 0,
+          label: "",
+        }),
+      ).resolves.toContainEqual(expect.objectContaining({ series_key }));
+    }
+    expect(FINANCE_VALUATION_INDICES.map(({ value }) => value)).toEqual([
+      "000300.SH",
+      "000905.SH",
+      "000852.SH",
+      "000001.SH",
+      "399006.SZ",
+      "000688.SH",
+    ]);
+    await expect(
+      preference.execute({ field: "valuationIndex", value: "999999.SH" }),
+    ).rejects.toThrow();
+    await expect(
+      module.financeOperations.saveThreshold({
+        indicator_id: "index_valuation",
+        series_key: "valuation.999999.SH.pb.pct_10y",
+        direction: "above",
+        level: 80,
+        enabled: true,
+        hysteresis: 0,
+        label: "",
+      }),
+    ).rejects.toThrow("有效序列");
   });
 });

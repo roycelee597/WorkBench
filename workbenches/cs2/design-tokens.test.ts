@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { appIconAccents } from "@workbench/ui";
 import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { extractDesignTokens } from "./vite.config";
+import { extractDesignTokens } from "../../tooling/workbench-design-tokens";
 
 it("按顺序保留拆分的顶层公共变量和两套配色", () => {
   const css = `

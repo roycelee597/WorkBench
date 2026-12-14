@@ -5,11 +5,12 @@ import {
   DataZoomComponent,
   GridComponent,
   LegendComponent,
+  MarkAreaComponent,
   MarkLineComponent,
   TooltipComponent,
 } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
-import { buildChartOption } from "./chart-option";
+import { buildChartOption as makeChartOption, readFinanceChartColors } from "./chart-option";
 import { monthlyAverage } from "./monthly";
 import { dayTime, rangeStart } from "./series-view";
 
@@ -18,10 +19,49 @@ use([
   GridComponent,
   DataZoomComponent,
   LegendComponent,
+  MarkAreaComponent,
   MarkLineComponent,
   TooltipComponent,
   SVGRenderer,
 ]);
+
+const palettes: Record<"light" | "dark", Record<string, string>> = {
+  light: {
+    "--foreground": "#161d2b",
+    "--border": "#dfe4eb",
+    "--primary": "#186843",
+    "--subtle-foreground": "#5b687a",
+    "--destructive": "#ad2436",
+    "--destructive-subtle": "#fdecef",
+    "--warning": "#854900",
+    "--card": "#ffffff",
+    "--primary-subtle": "#e2f5ea",
+  },
+  dark: {
+    "--foreground": "#ecf1fa",
+    "--border": "#344052",
+    "--primary": "#90dfa9",
+    "--subtle-foreground": "#9eacc1",
+    "--destructive": "#ffacb6",
+    "--destructive-subtle": "#452532",
+    "--warning": "#ffd085",
+    "--card": "#191f2c",
+    "--primary-subtle": "#1c392d",
+  },
+};
+
+function buildChartOption(
+  ...[series, overlay, thresholds, view]: Parameters<typeof makeChartOption>
+) {
+  const palette = palettes[view.dark ? "dark" : "light"];
+  return makeChartOption(
+    series,
+    overlay,
+    thresholds,
+    view,
+    readFinanceChartColors({ getPropertyValue: (name) => ` ${palette[name] ?? ""} ` }),
+  );
+}
 
 const points = [
   { trade_date: 20261104, value: 40 },
@@ -31,7 +71,7 @@ const points = [
 
 it("保留缺值，叠加副轴并显示默认阈值与三年缩放范围", () => {
   const option = buildChartOption(
-    points,
+    [{ trade_date: 20150105, value: 40, extra_json: null }, ...points],
     [{ trade_date: 20261106, value: 4500, extra_json: null }],
     [{ level: 45, label: "交易拥挤", direction: "above" }],
     {
@@ -40,7 +80,6 @@ it("保留缺值，叠加副轴并显示默认阈值与三年缩放范围", () =
       decimals: 1,
       dark: false,
       range: "3y",
-      first: 20150101,
       last: 20261106,
     },
   );
@@ -48,11 +87,13 @@ it("保留缺值，叠加副轴并显示默认阈值与三年缩放范围", () =
     {
       connectNulls: false,
       data: [
+        [dayTime(20150105), 40],
         [dayTime(20261104), 40],
         [dayTime(20261105), null],
         [dayTime(20261106), 44.2],
       ],
-      markLine: { data: [{ yAxis: 45 }] },
+      markLine: { data: [{ yAxis: 45 }], label: { position: "end" } },
+      markArea: { data: [] },
     },
     { yAxisIndex: 1 },
   ]);
@@ -60,6 +101,58 @@ it("保留缺值，叠加副轴并显示默认阈值与三年缩放范围", () =
   expect(option.yAxis).toMatchObject([{ scale: true, dataMin: 45, dataMax: 45 }, {}]);
   expect(option.yAxis).not.toMatchObject([{ min: 0, max: 100 }, {}]);
   expect(option).toMatchSnapshot();
+});
+
+it.each([false, true])("只给实际越线的区间着色，遇缺值断开（dark=%s）", (dark) => {
+  const theme = palettes[dark ? "dark" : "light"];
+  const days = [20261104, 20261105, 20261106, 20261109, 20261110, 20261111, 20261112];
+  const values = [70, 90, 90, null, 10, 10, 30];
+  const halfDay = 12 * 60 * 60 * 1_000;
+  const option = buildChartOption(
+    days.map((trade_date, index) => ({
+      trade_date,
+      value: values[index] ?? null,
+      extra_json: null,
+    })),
+    [],
+    [
+      { level: 80, label: "偏贵", direction: "above" },
+      { level: 20, label: "便宜", direction: "below" },
+    ],
+    {
+      name: "估值",
+      percent: true,
+      percentile: true,
+      decimals: 1,
+      dark,
+      range: "all",
+      last: 20261112,
+    },
+  );
+  expect(option.tooltip).toMatchObject({
+    backgroundColor: theme["--card"],
+    textStyle: { color: theme["--foreground"] },
+  });
+  expect(option.series).toMatchObject([
+    {
+      lineStyle: { color: theme["--primary"] },
+      markLine: { lineStyle: { color: theme["--destructive"] } },
+      markArea: {
+        itemStyle: { color: theme["--destructive-subtle"], opacity: dark ? 0.34 : 0.55 },
+        data: [
+          [{ xAxis: dayTime(20261104) + halfDay, yAxis: 80 }, { xAxis: dayTime(20261106) }],
+          [{ xAxis: dayTime(20261110) }, { xAxis: dayTime(20261111) + halfDay, yAxis: 20 }],
+        ],
+      },
+    },
+  ]);
+  const chart = init(null, undefined, { renderer: "svg", ssr: true, width: 500, height: 350 });
+  try {
+    chart.setOption(option);
+    expect(chart.renderToSVGString()).toContain(`fill="${theme["--destructive-subtle"]}"`);
+  } finally {
+    chart.dispose();
+  }
 });
 
 it("占比纵轴随缩放范围收紧，仍包含高于当前数据的阈值", () => {
@@ -76,7 +169,6 @@ it("占比纵轴随缩放范围收紧，仍包含高于当前数据的阈值", (
           decimals: 1,
           dark: false,
           range: "3y",
-          first: 20150101,
           last: 20261106,
         },
       ),
@@ -112,7 +204,6 @@ it.each(["日线", "月均"])("%s模式下叠加线按日期定位并在缺口�
       decimals: 1,
       dark: false,
       range: "all",
-      first: 20261029,
       last: 20261106,
     });
     expect(option.series).toMatchObject([
@@ -125,7 +216,7 @@ it.each(["日线", "月均"])("%s模式下叠加线按日期定位并在缺口�
     ]);
     chart.setOption(option);
     const svg = chart.renderToSVGString();
-    const overlayPath = svg.match(/<path d="([^"]+)"[^>]*stroke="#75867f"[^>]*>/g);
+    const overlayPath = svg.match(/<path d="([^"]+)"[^>]*stroke="#5b687a"[^>]*>/g);
     expect(overlayPath?.some((path) => (path.match(/M-?\d/g) ?? []).length === 2)).toBe(true);
   } finally {
     chart.dispose();
@@ -140,28 +231,30 @@ it("估值分位纵轴保持 0 到 100", () => {
     decimals: 1,
     dark: false,
     range: "all",
-    first: 20050101,
     last: 20261106,
   });
   expect(option.yAxis).toMatchObject([{ min: 0, max: 100, scale: false }]);
 });
 
-it("原始估值没有百分比轴，全部从 2005 年开始", () => {
+it("估值全部区间以该序列的首个有效点为横轴起点", () => {
   const option = buildChartOption(
-    [{ trade_date: 20261106, value: 13.59, extra_json: null }],
+    [
+      { trade_date: 20200723, value: null, extra_json: null },
+      { trade_date: 20230724, value: 13.59, extra_json: null },
+    ],
     [],
     [],
     {
-      name: "沪深300 PE-TTM 原始值",
+      name: "科创50 PE-TTM 原始值",
       percent: false,
       decimals: 2,
       dark: true,
       range: "all",
-      first: 20050101,
       last: 20261106,
     },
   );
-  expect(option.xAxis).toMatchObject({ min: dayTime(20050101) });
+  expect(option.xAxis).toMatchObject({ min: dayTime(20230724) });
+  expect(option.dataZoom).toMatchObject([{ startValue: dayTime(20230724) }, { type: "slider" }]);
   expect(option.yAxis).toEqual([expect.not.objectContaining({ max: 100 })]);
   expect(option).toMatchSnapshot();
   expect(rangeStart("1y", 20050101, 20240229)).toBe(dayTime(20230228));
@@ -179,7 +272,6 @@ it.each([false, true])("备用点的日线／月均和叠加线保留来源标�
     decimals: 1,
     dark: true,
     range: "all",
-    first: 20261112,
     last: 20261113,
   });
   const lines = option.series as {
@@ -197,7 +289,7 @@ it.each([false, true])("备用点的日线／月均和叠加线保留来源标�
   const chart = init(null, undefined, { renderer: "svg", ssr: true, width: 500, height: 350 });
   try {
     chart.setOption(option);
-    expect(chart.renderToSVGString().match(/fill="#f0c477"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(chart.renderToSVGString().match(/fill="#ffd085"/g)?.length).toBeGreaterThanOrEqual(2);
   } finally {
     chart.dispose();
   }

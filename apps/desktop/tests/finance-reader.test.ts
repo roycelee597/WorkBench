@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { DatabaseSync } from "node:sqlite";
+import { FINANCE_VALUATION_INDICES } from "@workbench/sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FinanceReader } from "../src/core/finance/finance-reader";
 
@@ -93,6 +94,24 @@ it("查询范围只有缺失交易日时仍返回空点", async () => {
     { key: "share", points: [{ trade_date: 20261109, value: null, extra_json: null }] },
   ]);
 });
+
+it.each(["getSeries", "getRecent"] as const)(
+  "旧缓存对六指数 %s 返回已有历史和待回填的空序列",
+  async (read) => {
+    const existing = new Set(["000300.SH", "000001.SH", "399006.SZ"]);
+    const keys = FINANCE_VALUATION_INDICES.map(({ value }) => `valuation.${value}.pe_ttm.pct_10y`);
+    setCache(`INSERT INTO trade_calendar VALUES (20261106,1);
+    INSERT INTO indicator_values VALUES
+      ('valuation.000300.SH.pe_ttm.pct_10y',20261106,80,NULL),
+      ('valuation.000001.SH.pe_ttm.pct_10y',20261106,70,NULL),
+      ('valuation.399006.SZ.pe_ttm.pct_10y',20261106,60,NULL);`);
+    const rows = await new FinanceReader()[read](keys);
+    expect(rows.map(({ key }) => key)).toEqual(keys);
+    expect(rows.map(({ points }) => points.length)).toEqual(
+      FINANCE_VALUATION_INDICES.map(({ value }) => Number(existing.has(value))),
+    );
+  },
+);
 
 it("沪深300按自身覆盖区间补开市日，忽略休市日和其他指数", async () => {
   setCache(`CREATE TABLE index_daily (

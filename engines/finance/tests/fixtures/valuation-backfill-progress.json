@@ -1,0 +1,47 @@
+[
+  { "type": "stage", "stage": "backfill_valuation" },
+  {
+    "type": "progress",
+    "stage": "backfill_valuation",
+    "done": 1,
+    "total": 3,
+    "current": "20220721",
+    "eta_seconds": 0,
+    "index": "000905.SH"
+  },
+  {
+    "type": "progress",
+    "stage": "backfill_valuation",
+    "done": 2,
+    "total": 3,
+    "current": "20220722",
+    "eta_seconds": 0,
+    "index": "000852.SH"
+  },
+  {
+    "type": "progress",
+    "stage": "backfill_valuation",
+    "done": 3,
+    "total": 3,
+    "current": "20220720",
+    "eta_seconds": 0,
+    "index": "000688.SH"
+  },
+  { "type": "stage", "stage": "backfill" },
+  {
+    "type": "progress",
+    "stage": "backfill",
+    "done": 1,
+    "total": 2,
+    "current": "20220718",
+    "eta_seconds": 0
+  },
+  {
+    "type": "progress",
+    "stage": "backfill",
+    "done": 2,
+    "total": 2,
+    "current": "20220719",
+    "eta_seconds": 0
+  }
+]

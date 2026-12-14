@@ -6,7 +6,7 @@ import type {
   LegendComponentOption,
   TooltipComponentOption,
 } from "echarts/components";
-import type { FinancePoint } from "@workbench/sdk";
+import { outsideFinanceThreshold, type FinancePoint } from "@workbench/sdk";
 import type { MonthlyPoint } from "./monthly";
 import { dayTime, displayValue, rangeStart } from "./series-view";
 import type { FinanceRange } from "./preferences";
@@ -21,6 +21,18 @@ export type FinanceChartOption = ComposeOption<
 >;
 
 export const overlayName = "沪深300 收盘";
+export const financeChartTokens = {
+  ink: "--foreground",
+  grid: "--border",
+  primary: "--primary",
+  muted: "--subtle-foreground",
+  threshold: "--destructive",
+  thresholdArea: "--destructive-subtle",
+  backup: "--warning",
+  surface: "--card",
+  selection: "--primary-subtle",
+} as const;
+type ChartColors = Record<keyof typeof financeChartTokens, string>;
 type Threshold = { level: number; label: string; direction: "above" | "below" };
 type ChartView = {
   name: string;
@@ -29,7 +41,6 @@ type ChartView = {
   decimals: number;
   dark: boolean;
   range: FinanceRange;
-  first: number;
   last: number;
 };
 
@@ -38,20 +49,62 @@ function formatTip(value: unknown, percent: boolean, decimals: number): string {
   return displayValue(typeof last === "number" ? last : undefined, percent, decimals);
 }
 
+export function readFinanceChartColors(
+  style: Pick<CSSStyleDeclaration, "getPropertyValue"> = getComputedStyle(document.documentElement),
+): ChartColors {
+  return Object.fromEntries(
+    Object.entries(financeChartTokens).map(([key, name]) => [
+      key,
+      style.getPropertyValue(name).trim(),
+    ]),
+  ) as ChartColors;
+}
+
+function breachPeriods(points: FinancePoint[], threshold: Threshold): [number, number][] {
+  const periods: [number, number][] = [];
+  let start: number | undefined;
+  let previous: FinancePoint | undefined;
+  for (const point of points) {
+    const time = dayTime(point.trade_date);
+    const breached = point.value != null && outsideFinanceThreshold(point.value, threshold);
+    if (breached !== (start !== undefined)) {
+      let edge = time;
+      if (previous?.value != null) {
+        const earlier = dayTime(previous.trade_date);
+        // 折线跨过阈值时在交点处切换着色，缺值处在最后一个有效点断开。
+        edge =
+          point.value == null
+            ? earlier
+            : earlier +
+              ((threshold.level - previous.value) / (point.value - previous.value)) *
+                (time - earlier);
+      }
+      if (start !== undefined && edge > start) periods.push([start, edge]);
+      start = breached ? edge : undefined;
+    }
+    previous = point;
+  }
+  if (start !== undefined && previous) {
+    const end = dayTime(previous.trade_date);
+    if (end > start) periods.push([start, end]);
+  }
+  return periods;
+}
+
 export function buildChartOption(
   series: (FinancePoint | MonthlyPoint)[],
   overlay: FinancePoint[],
   thresholds: Threshold[],
   view: ChartView,
+  colors = readFinanceChartColors(),
 ): FinanceChartOption {
-  const ink = view.dark ? "#d8e4dc" : "#34443a";
-  const grid = view.dark ? "#334238" : "#e2eae4";
-  const primary = view.dark ? "#8bd5b2" : "#27785b";
-  const muted = view.dark ? "#a1b1aa" : "#75867f";
-  const warning = view.dark ? "#ffad9f" : "#a84236";
-  const backup = view.dark ? "#f0c477" : "#8a5d13";
-  const startValue = rangeStart(view.range, view.first, view.last);
-  const endValue = dayTime(view.last);
+  const { ink, grid, primary, muted, threshold, thresholdArea, backup, surface, selection } =
+    colors;
+  const first = series.find((point) => point.value != null)?.trade_date ?? view.last;
+  const startValue = rangeStart(view.range, first, view.last);
+  const endValue = dayTime(view.last) + (first === view.last ? 24 * 60 * 60 * 1_000 : 0);
+  const thresholdLabelWidth = 104;
+  const thresholdLabelDistance = overlay.length ? 51 : 8;
   const share = view.percent && !view.percentile;
   const thresholdLevels = thresholds.map(({ level }) => level);
   const filterMode = share ? "filter" : "none";
@@ -79,8 +132,18 @@ export function buildChartOption(
   const pointData = series.map(plotPoint);
   return {
     useUTC: true,
+    darkMode: view.dark,
     animation: false,
-    grid: { left: 56, right: overlay.length ? 62 : 24, top: 46, bottom: 72 },
+    grid: {
+      left: 56,
+      right: thresholds.length
+        ? thresholdLabelWidth + thresholdLabelDistance + 8
+        : overlay.length
+          ? 62
+          : 24,
+      top: 46,
+      bottom: 72,
+    },
     legend: {
       data: overlay.length ? [view.name, overlayName] : [view.name],
       textStyle: { color: ink },
@@ -90,13 +153,13 @@ export function buildChartOption(
       trigger: "axis",
       renderMode: "richText",
       confine: true,
-      backgroundColor: view.dark ? "#233029" : "#ffffff",
+      backgroundColor: surface,
       borderColor: grid,
       textStyle: { color: ink },
     },
     xAxis: {
       type: "time",
-      min: dayTime(view.first),
+      min: dayTime(first),
       max: endValue,
       axisLine: { lineStyle: { color: muted } },
       axisLabel: { color: ink, hideOverlap: true },
@@ -140,7 +203,7 @@ export function buildChartOption(
         height: 26,
         borderColor: grid,
         textStyle: { color: ink },
-        fillerColor: view.dark ? "#8bd5b240" : "#27785b26",
+        fillerColor: selection,
       },
     ],
     series: [
@@ -160,12 +223,35 @@ export function buildChartOption(
         markLine: {
           silent: true,
           symbol: "none",
-          lineStyle: { type: "dashed", color: warning },
-          label: { position: "insideEndTop", color: warning, formatter: "{b}" },
+          lineStyle: { type: "dashed", color: threshold },
+          label: {
+            position: "end",
+            distance: thresholdLabelDistance,
+            width: thresholdLabelWidth,
+            overflow: "truncate",
+            color: threshold,
+            formatter: "{b}",
+          },
           data: thresholds.map(({ level, label, direction }) => ({
             yAxis: level,
             name: `${label} ${direction === "above" ? ">" : "<"} ${displayValue(level, view.percent, view.decimals)}`,
           })),
+        },
+        markArea: {
+          silent: true,
+          label: { show: false },
+          itemStyle: { color: thresholdArea, opacity: view.dark ? 0.34 : 0.55 },
+          data: thresholds.flatMap((limit) =>
+            breachPeriods(series, limit).map(
+              ([start, end]): [
+                { xAxis: number; yAxis?: number },
+                { xAxis: number; yAxis?: number },
+              ] =>
+                limit.direction === "above"
+                  ? [{ xAxis: start, yAxis: limit.level }, { xAxis: end }]
+                  : [{ xAxis: start }, { xAxis: end, yAxis: limit.level }],
+            ),
+          ),
         },
       },
       ...(overlay.length

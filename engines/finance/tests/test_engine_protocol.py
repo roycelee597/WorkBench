@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import re
 import runpy
 import subprocess
 import sys
@@ -774,8 +775,12 @@ def test_registering_an_indicator_is_enough_to_compute_and_publish_it(
     db.close()
 
 
-def validate_schema(value, schema):
+def validate_schema(value, schema, definitions=None):
     # 标准库检查本协议 JSON Schema 使用的关键字，不增加规格外依赖。
+    if definitions is None:
+        definitions = schema.get("$defs", {})
+    if "$ref" in schema:
+        validate_schema(value, definitions[schema["$ref"].removeprefix("#/$defs/")], definitions)
     if "oneOf" in schema:
         options = [
             option
@@ -783,23 +788,45 @@ def validate_schema(value, schema):
             if option["properties"]["type"]["const"] == value["type"]
         ]
         assert len(options) == 1
-        validate_schema(value, options[0])
+        validate_schema(value, options[0], definitions)
         return
-    types = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
+    types = {
+        "object": dict,
+        "array": list,
+        "string": str,
+        "integer": int,
+        "boolean": bool,
+        "null": type(None),
+    }
     if "type" in schema:
-        assert isinstance(value, types[schema["type"]])
+        allowed = schema["type"]
+        assert type(value) in tuple(
+            types[name] for name in (allowed if isinstance(allowed, list) else [allowed])
+        )
     if "const" in schema:
         assert value == schema["const"]
     if "enum" in schema:
         assert value in schema["enum"]
+    if "pattern" in schema and isinstance(value, str):
+        assert re.search(schema["pattern"], value)
     if isinstance(value, dict):
         assert set(schema.get("required", [])).issubset(value)
         for key, child in schema.get("properties", {}).items():
             if key in value:
-                validate_schema(value[key], child)
+                validate_schema(value[key], child, definitions)
     if isinstance(value, list) and "items" in schema:
         for child in value:
-            validate_schema(child, schema["items"])
+            validate_schema(child, schema["items"], definitions)
+    if "if" in schema:
+        try:
+            validate_schema(value, schema["if"], definitions)
+        except AssertionError:
+            validate_schema(value, schema["else"], definitions)
+        else:
+            validate_schema(value, schema["then"], definitions)
+    if "not" in schema:
+        with pytest.raises(AssertionError):
+            validate_schema(value, schema["not"], definitions)
 
 
 @respx.mock
@@ -816,7 +843,10 @@ def test_output_events_match_json_schema(client, tmp_path):
     schema = json.loads(
         (Path(__file__).parents[1] / "finance_engine" / "protocol.schema.json").read_text("utf8")
     )
-    for event in events(output):
+    valuation_backfill_events = json.loads(
+        (Path(__file__).parent / "fixtures" / "valuation-backfill-progress.json").read_text("utf8")
+    )
+    for event in [*events(output), *valuation_backfill_events]:
         validate_schema(event, schema)
     tools = runpy.run_path(str(Path(__file__).parents[1] / "scripts" / "live_validation.py"))
     summary = tools["report"](tmp_path / "finance.db")

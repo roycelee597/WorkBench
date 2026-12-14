@@ -136,8 +136,8 @@ CI 增加独立 Windows Python job，使用 Python 3.12、锁定 uv 依赖、ruf
 1. 执行环境和自动检查命令，确认 `--version` 返回 hello JSON，全部自动检查通过。
 2. 不提供 stdin 运行 `update`，应返回 TOKEN_MISSING；不应开始取数。
 3. 按本节设置 token，运行 `verify`；应返回 done/ok，且不创建或修改缓存。
-4. 首次运行 update，观察 calendar → stock_basic → index → recent → backfill → compute。应在 backfill 结束前看到最新指标的 indicator_updated 事件。
-5. 在 backfill 中按 Ctrl+C，再执行同一 update。已成功的历史天数应跳过（最近三日会按规定重新拉取）；最后结果应无重复记录。
+4. 首次运行 `update`，观察 `calendar` → `stock_basic` → `index` → `recent` → `backfill_valuation` → `backfill` → `compute`。应在回填前看到已就绪近期指标的 `indicator_updated` 事件。估值回填以指数为单位，`current` 为每批实际返回的最大交易日，空批次为 `null`。进入个股回填后，进度按个股交易日重新计数。
+5. 在 `backfill` 中按 Ctrl+C，再执行同一 `update`。已成功的历史天数应跳过（最近三日会按规定重新拉取），最后结果应无重复记录。
 6. 再运行一次 update，检查 run_log 调用量。没有新缺口时正常应不超过 20 次，`done.new_dates` 为空。
 7. 19:00 前运行时，指数数据应截至上一交易日；周末不应请求不存在的未来交易日。
 8. 断网运行，等待有限重试后应出现 NETWORK。行情、指标和完成标记保持原样，只有 run_log 增加失败记录。

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Button, Dialog } from "@workbench/ui";
+import { useEffect, useRef, useState } from "react";
+import { Button, Dialog, IconButton, Input, PageHeader, Switch } from "@workbench/ui";
 import {
   displayFinanceError,
   financeApi,
@@ -9,22 +9,32 @@ import {
 } from "./api";
 import { financeDate } from "./series-view";
 
-export function FinanceSettings() {
+export function FinanceSettings({
+  api = financeApi,
+  focusToken = false,
+  onBack,
+}: {
+  api?: typeof financeApi;
+  focusToken?: boolean;
+  onBack?: () => void;
+}) {
   const [value, setValue] = useState("");
   const [message, setMessage] = useState("");
   const [failure, setFailure] = useState("");
   const [working, setWorking] = useState(false);
   const [rebuild, setRebuild] = useState(false);
   const [fallback, setFallback] = useState<boolean | null>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const tokenInput = useRef<HTMLInputElement>(null);
   const token = useFinanceState((state) => state.token);
   const runtimeError = useFinanceState((state) => state.error);
-  const { status, error } = useFinanceCache();
+  const { status, error } = useFinanceCache(api.cacheStatus);
   const update = useFinanceUpdate();
   const busy = working || update.status === "running" || update.status === "already_running";
 
   useEffect(() => {
     let live = true;
-    void financeApi.loadFallback().then(
+    void api.loadFallback().then(
       (enabled) => {
         if (live) setFallback(enabled);
       },
@@ -35,7 +45,22 @@ export function FinanceSettings() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [api]);
+
+  useEffect(() => {
+    (focusToken ? tokenInput.current : back.current)?.focus({ preventScroll: !focusToken });
+  }, [focusToken]);
+
+  useEffect(() => {
+    if (!onBack || rebuild) return;
+    function returnOnEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      onBack?.();
+    }
+    window.addEventListener("keydown", returnOnEscape);
+    return () => window.removeEventListener("keydown", returnOnEscape);
+  }, [onBack, rebuild]);
 
   async function act(action: () => Promise<void>, success = "") {
     setWorking(true);
@@ -52,25 +77,43 @@ export function FinanceSettings() {
   }
 
   return (
-    <section className="settings-section space-y-4" aria-labelledby="finance-settings-heading">
-      <div>
-        <h2 id="finance-settings-heading">金融指标</h2>
-        <p>使用本机系统凭据保存 Tushare token。</p>
-      </div>
+    <main className="finance-settings-page">
+      <PageHeader
+        className="finance-settings-header"
+        title="设置"
+        titleIcon={
+          onBack && (
+            <IconButton ref={back} label="返回金融指标" onClick={onBack}>
+              <span aria-hidden="true">←</span>
+            </IconButton>
+          )
+        }
+        breadcrumb={
+          <nav className="finance-settings-breadcrumb" aria-label="当前路径">
+            <ol>
+              <li>金融指标</li>
+              <li aria-current="page">设置</li>
+            </ol>
+          </nav>
+        }
+      />
       <form
-        className="space-y-3"
+        className="finance-settings-section space-y-3"
         onSubmit={(event) => {
           event.preventDefault();
           if (!busy && value.trim())
             void act(async () => {
-              await financeApi.saveToken(value);
+              await api.saveToken(value);
               setValue("");
             }, "已保存凭据");
         }}
       >
-        <label className="event-field">
+        <h2 className="font-semibold">数据来源</h2>
+        <p className="text-sm text-muted-foreground">Tushare 凭据由 Windows 凭据管理器保存。</p>
+        <label className="finance-field">
           Tushare token
-          <input
+          <Input
+            ref={tokenInput}
             type="password"
             autoComplete="off"
             spellCheck={false}
@@ -94,7 +137,7 @@ export function FinanceSettings() {
             type="button"
             variant="outline"
             disabled={busy || !token?.configured}
-            onClick={() => void act(financeApi.verify, "连接正常，积分满足要求")}
+            onClick={() => void act(api.verify, "连接正常，积分满足要求")}
           >
             测试连接
           </Button>
@@ -104,7 +147,7 @@ export function FinanceSettings() {
             disabled={busy || !token?.configured}
             onClick={() =>
               void act(async () => {
-                await financeApi.clearToken();
+                await api.clearToken();
                 setValue("");
               }, "已清除凭据")
             }
@@ -113,38 +156,41 @@ export function FinanceSettings() {
           </Button>
         </div>
       </form>
-      <div className="space-y-2 border-t border-border pt-3">
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
+      <section className="finance-settings-section space-y-2">
+        <div className="finance-section-heading">
+          <label htmlFor="finance-fallback" className="font-medium">
+            Tushare 失败时使用 AKShare 备用源
+          </label>
+          <Switch
+            id="finance-fallback"
             checked={fallback ?? true}
             disabled={busy || fallback === null}
-            onChange={(event) => {
-              const enabled = event.target.checked;
+            onCheckedChange={(enabled) => {
               void act(async () => {
-                await financeApi.saveFallback(enabled);
+                await api.saveFallback(enabled);
                 setFallback(enabled);
               });
             }}
           />
-          Tushare 失败时使用 AKShare 备用源
-        </label>
-        <p className="text-muted-foreground">
+        </div>
+        <p className="text-sm text-muted-foreground">
           仅补交易日历、沪深300收盘和当天成交额。默认安装包不含该组件，未安装时会自动跳过。
         </p>
-      </div>
-      <div className="space-y-2 border-t border-border pt-3">
-        <h3 className="font-medium">数据状态</h3>
+      </section>
+      <section className="finance-settings-section space-y-2">
+        <h2 className="font-medium">数据状态</h2>
         <p>
           最早 {financeDate(status?.firstDate)} · 最新 {financeDate(status?.latestDate)} ·{" "}
           {((status?.bytes ?? 0) / 1024 / 1024).toFixed(1)} MiB
         </p>
         <div className="flex flex-wrap gap-2">
           <Button
-            variant="outline"
-            disabled={working}
-            onClick={() => void act(financeApi.openDirectory)}
+            disabled={busy || !token?.configured}
+            onClick={() => void act(() => api.requestUpdate())}
           >
+            立即更新
+          </Button>
+          <Button variant="outline" disabled={working} onClick={() => void act(api.openDirectory)}>
             打开数据文件夹
           </Button>
           <Button
@@ -155,7 +201,7 @@ export function FinanceSettings() {
             重建金融数据
           </Button>
         </div>
-      </div>
+      </section>
       {message && <p role="status">{message}</p>}
       {(failure || runtimeError || error || update.diagnostic?.message) && (
         <p className="text-destructive" role="alert">
@@ -176,7 +222,7 @@ export function FinanceSettings() {
               variant="destructive"
               onClick={() => {
                 setRebuild(false);
-                void act(() => financeApi.requestUpdate("full-rebuild"));
+                void act(() => api.requestUpdate("full-rebuild"));
               }}
             >
               确认重建
@@ -184,6 +230,6 @@ export function FinanceSettings() {
           </>
         }
       />
-    </section>
+    </main>
   );
 }

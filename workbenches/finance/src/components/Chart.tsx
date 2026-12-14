@@ -5,6 +5,7 @@ import {
   DataZoomComponent,
   GridComponent,
   LegendComponent,
+  MarkAreaComponent,
   MarkLineComponent,
   TooltipComponent,
 } from "echarts/components";
@@ -16,6 +17,7 @@ use([
   GridComponent,
   TooltipComponent,
   DataZoomComponent,
+  MarkAreaComponent,
   MarkLineComponent,
   LegendComponent,
   CanvasRenderer,
@@ -69,5 +71,5 @@ export function Chart({
       if (!instance.isDisposed()) instance.off("legendselectchanged", selected);
     };
   }, [onOverlay]);
-  return <div ref={container} role="img" aria-label={label} className="h-[360px] w-full min-w-0" />;
+  return <div ref={container} role="img" aria-label={label} className="finance-chart" />;
 }

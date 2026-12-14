@@ -1,24 +1,6 @@
-import type { FinanceIndicator as IndicatorMeta, FinancePreferences } from "@workbench/sdk";
+import { isValuationIndex, type FinancePreferences } from "@workbench/sdk";
 
 export type { FinancePreferences, FinanceRange } from "@workbench/sdk";
-
-export function preferencesForTarget(
-  target: { indicatorId: string; seriesKey: string },
-  indicators: IndicatorMeta[],
-): Partial<FinancePreferences> {
-  const indicator = indicators.find(({ id }) => id === target.indicatorId);
-  const series = indicator?.series.find(({ key }) => key === target.seriesKey);
-  const result: Partial<FinancePreferences> = { indicator: target.indicatorId };
-  if (series?.index) result.valuationIndex = series.index;
-  if (series?.metric) result.valuationMetric = series.metric;
-  if (series?.window) {
-    result.valuationView = series.window === "raw" ? "raw" : "percentile";
-    if (series.window === "pct_5y") result.valuationWindow = "5y";
-    if (series.window === "pct_10y") result.valuationWindow = "10y";
-    if (series.window === "pct_all") result.valuationWindow = "all";
-  }
-  return result;
-}
 
 export const preferenceKeys = {
   range: "finance.default_range",
@@ -47,7 +29,7 @@ export function readPreferences(
         : "10y",
     valuationMetric: values.valuationMetric === "pb" ? "pb" : "pe_ttm",
     valuationView: values.valuationView === "raw" ? "raw" : "percentile",
-    valuationIndex: typeof values.valuationIndex === "string" ? values.valuationIndex : "",
+    valuationIndex: isValuationIndex(values.valuationIndex) ? values.valuationIndex : "000300.SH",
     indicator: typeof values.indicator === "string" ? values.indicator : "",
   };
 }

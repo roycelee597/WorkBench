@@ -281,7 +281,7 @@ CREATE TABLE settings (
 - 数据库使用 SQL 插件预加载和版本迁移；Windows 路径为 `%APPDATA%/com.royce.workbench/workbench.db`。联动写入通过插件连接池的通用事务适配执行，业务逻辑仍在 TypeScript。
 - 改表结构只能**新增迁移文件**（`0002_xxx.sql`），不能改已发布的旧迁移。
 - 所有读写都通过 `core/repositories/*`，界面和工作台不直接写 SQL。
-- 上条的金融缓存例外：`finance.db` 是可整库重建、不参与同步的行情缓存，保留全部原始日线，不要求 UUID 与墓碑同步字段，由 Python 自行迁移并开启 WAL；App 仅通过 `core/finance/finance-reader.ts` 读取。用户阈值、金融提醒及评估状态保存在 `workbench.db`，继续遵循仓库、同步元数据和软删除规则。
+- 上条的金融缓存例外：`finance.db` 是可整库重建、不参与同步的行情缓存，保留全部原始日线，不要求 UUID 与墓碑同步字段，由 Python 自行迁移并开启 WAL；App 仅通过 `core/finance/finance-reader.ts` 读取。用户阈值、旧版金融提醒及评估状态保存在 `workbench.db`，继续遵循仓库、同步元数据和软删除规则。越线状态显示在金融模块内。
 - 单个工作台的 kv 设上限（如 10 MB），防止滥用。
 
 ---
