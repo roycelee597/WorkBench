@@ -3,6 +3,8 @@
 import io
 import json
 from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import respx
@@ -26,11 +28,13 @@ MARKET_DAYS = (
     20200722,
     20200723,
     20200724,
+    20220722,
     20260724,
     20260727,
     20260728,
 )
 TODAY = MARKET_DAYS[-1]
+PROGRESS_CONTRACT = Path(__file__).with_name("fixtures") / "valuation-backfill-progress.json"
 
 
 def valuation_quote(code, day):
@@ -44,7 +48,9 @@ def valuation_quote(code, day):
 
 
 @respx.mock
-def test_update_existing_cache_fetches_new_index_histories_once(db, client):
+def test_update_existing_cache_fetches_new_index_histories_once(db, client, monkeypatch):
+    # 固定预计剩余秒数，让宿主测试使用本次引擎真实输出的可复现样例。
+    monkeypatch.setattr("finance_engine.engine.time", SimpleNamespace(monotonic=lambda: 0))
     with db.conn:
         db.conn.execute("UPDATE meta SET value='0.1.1' WHERE key='engine_version'")
         for code in ORIGINAL_CODES:
@@ -126,10 +132,8 @@ def test_update_existing_cache_fetches_new_index_histories_once(db, client):
     events = [json.loads(line) for line in output.getvalue().splitlines()]
     assert events[-1]["status"] == "ok"
     assert [
-        (event["done"], event["total"])
-        for event in events
-        if event["type"] == "progress" and event["stage"] == "backfill"
-    ] == [(1, 3), (2, 3), (3, 3)]
+        event for event in events if event["type"] == "progress" and event["stage"] == "backfill"
+    ] == json.loads(PROGRESS_CONTRACT.read_text(encoding="utf-8"))
     assert db.conn.execute("SELECT value FROM meta WHERE key='engine_version'").fetchone()[0] == (
         __version__
     )
@@ -161,9 +165,19 @@ def test_update_existing_cache_fetches_new_index_histories_once(db, client):
     )
     assert latest["valuation.000688.SH.pe_ttm.raw"] == 15
     assert latest["valuation.000688.SH.pb.raw"] == 1.5
-    assert latest["valuation.000688.SH.pe_ttm.pct_10y"] == pytest.approx(20)
-    assert latest["valuation.000688.SH.pb.pct_10y"] == pytest.approx(80)
-    assert latest["valuation.000688.SH.pe_ttm.pct_5y"] == pytest.approx(100 / 3)
+    assert latest["valuation.000688.SH.pe_ttm.pct_10y"] == pytest.approx(100 / 6)
+    assert latest["valuation.000688.SH.pb.pct_10y"] == pytest.approx(500 / 6)
+    assert latest["valuation.000688.SH.pe_ttm.pct_5y"] == 25
+
+    # 模拟早先构建已写入不满三年的分位，且历史已有完成记录。正常更新会校正缓存。
+    kochuang50_first = HISTORY_STARTS["000688.SH"]
+    kochuang50_percentiles = "valuation.000688.SH.*.pct_*"
+    with db.conn:
+        updated = db.conn.execute(
+            "UPDATE indicator_values SET value=100 WHERE series_key GLOB ? AND trade_date=?",
+            (kochuang50_percentiles, kochuang50_first),
+        ).rowcount
+        assert updated == 6
 
     calls.clear()
     output.seek(0)
@@ -172,3 +186,10 @@ def test_update_existing_cache_fetches_new_index_histories_once(db, client):
     assert len(calls) == 6
     assert all(stage == "index" and first == MARKET_DAYS[-3] for stage, _, first, _ in calls)
     assert json.loads(output.getvalue().splitlines()[-1])["new_dates"] == {}
+    assert [
+        row[0]
+        for row in db.conn.execute(
+            "SELECT value FROM indicator_values WHERE series_key GLOB ? AND trade_date=?",
+            (kochuang50_percentiles, kochuang50_first),
+        )
+    ] == [None] * 6

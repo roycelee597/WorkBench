@@ -16,7 +16,11 @@ INDICES = {
     "399006.SZ": "创业板指",
     "000688.SH": "科创50",
 }
-DEFAULT_THRESHOLD_INDICES = ("000300.SH", "399006.SZ", "000001.SH")
+ORIGINAL_INDICES = ("000300.SH", "399006.SZ", "000001.SH")
+VALUATION_WINDOWS = (("5y", 60), ("10y", 120), ("all", 0))
+MIN_HISTORY_MONTHS = 36
+# 原有指数沿用已发布历史的固定窗口门槛，避免给原来的空白日期补出分位。
+LEGACY_MIN_HISTORY_MONTHS = {"5y": 54, "10y": 108}
 
 
 def parse_day(day: int) -> date:
@@ -33,8 +37,9 @@ def valuation_points(
     code: str, rows: list[dict], dates: set[int] | None = None
 ) -> list[SeriesPoint]:
     points = []
+    minimums = LEGACY_MIN_HISTORY_MONTHS if code in ORIGINAL_INDICES else {}
     for metric in ("pe_ttm", "pb"):
-        values = {window: [] for window in ("5y", "10y", "all")}
+        values = {window: [] for window, _ in VALUATION_WINDOWS}
         queues = {window: deque() for window in values}
         for row in sorted(rows, key=lambda item: item["trade_date"]):
             number = row.get(metric)
@@ -48,7 +53,7 @@ def valuation_points(
             prefix = f"valuation.{code}.{metric}"
             if dates is None or day in dates:
                 points.append(SeriesPoint(prefix + ".raw", day, value))
-            for window, months in (("5y", 60), ("10y", 120), ("all", 0)):
+            for window, months in VALUATION_WINDOWS:
                 ordered, queue = values[window], queues[window]
                 cutoff = months_before(current, months) if months else date.min
                 while queue and queue[0][0] < cutoff:
@@ -57,11 +62,8 @@ def valuation_points(
                 if value is not None:
                     bisect.insort(ordered, value)
                     queue.append((current, value))
-                # 固定窗口历史不足时直接用当时已有的全部有效数据。
-                # 保留全历史分位原有的三年起算门槛。
-                sufficient = bool(queue) and (
-                    months > 0 or queue[0][0] <= months_before(current, 36)
-                )
+                minimum = minimums.get(window, MIN_HISTORY_MONTHS)
+                sufficient = bool(queue) and queue[0][0] <= months_before(current, minimum)
                 percentile = (
                     bisect.bisect_right(ordered, value) / len(ordered) * 100
                     if value is not None and sufficient
@@ -95,7 +97,7 @@ class IndexValuation:
                             "label": name,
                         }
                     )
-        for code in DEFAULT_THRESHOLD_INDICES:
+        for code in ORIGINAL_INDICES:
             for direction, level, label in (("below", 20, "估值便宜"), ("above", 80, "估值偏贵")):
                 thresholds.append(
                     {
@@ -127,7 +129,8 @@ class IndexValuation:
             "views": {"overlay_hs300": True},
             "default_thresholds": thresholds,
             "description_md": "**口径**：截至当日，窗口中小于等于当日估值的有效天数占比。"
-            "5 年或 10 年窗口不足时用已有历史计算；全部分位从至少三年历史开始计算。"
+            "分位至少需要 36 个月历史。沪深300、上证指数和创业板指的 5 年、10 年分位"
+            "延续 54 个月和 108 个月的历史门槛。达到门槛后，窗口不足时用已有历史计算。"
             "只使用当天及之前的数据。\n"
             "**解读**：PE-TTM 十年分位低于 20% 提示便宜，高于 80% 提示偏贵。",
         }

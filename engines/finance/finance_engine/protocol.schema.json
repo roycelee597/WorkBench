@@ -27,7 +27,7 @@
         "stage": { "type": "string" },
         "done": { "type": "integer" },
         "total": { "type": "integer" },
-        "current": { "type": "string" },
+        "current": { "type": "string", "pattern": "^[0-9]{8}$" },
         "eta_seconds": { "type": "integer" }
       }
     },

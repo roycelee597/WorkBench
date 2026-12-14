@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
+import valuationBackfillProgress from "../../../../../engines/finance/tests/fixtures/valuation-backfill-progress.json";
 import { parseEngineEvent } from "./engine-events";
 import { FinanceReader } from "./finance-reader";
 import { LocalSidecarSource } from "./local-sidecar-source";
@@ -48,6 +49,17 @@ describe("金融引擎协议和更新状态", () => {
       parseEngineEvent(JSON.stringify({ ...progress, current: "2026-11-06" })),
     ).toBeUndefined();
     expect(parseEngineEvent("{失效")).toBeUndefined();
+  });
+
+  it("接收 Python 引擎实际产出的估值回填进度", async () => {
+    // Python 更新测试校验真实 NDJSON 事件与这份离线样例一致。
+    const { source, send } = harness();
+    await source.requestUpdate();
+    for (const event of valuationBackfillProgress) {
+      expect(parseEngineEvent(JSON.stringify(event))).toEqual(event);
+      send(event);
+      expect(source.getSnapshot().progress).toEqual(event);
+    }
   });
 
   it.each([

@@ -1,0 +1,26 @@
+[
+  {
+    "type": "progress",
+    "stage": "backfill",
+    "done": 1,
+    "total": 3,
+    "current": "20220722",
+    "eta_seconds": 0
+  },
+  {
+    "type": "progress",
+    "stage": "backfill",
+    "done": 2,
+    "total": 3,
+    "current": "20220722",
+    "eta_seconds": 0
+  },
+  {
+    "type": "progress",
+    "stage": "backfill",
+    "done": 3,
+    "total": 3,
+    "current": "20220722",
+    "eta_seconds": 0
+  }
+]

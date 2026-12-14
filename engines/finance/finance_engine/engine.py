@@ -220,7 +220,7 @@ class Update:
         for done, (code, dates) in enumerate(valuations, 1):
             self.client.check_cancelled()
             self.refresh_valuation(code, dates, day_number(self.now))
-            self.report_progress("backfill", done, total, INDICES[code], started)
+            self.report_progress("backfill", done, total, str(max(dates)), started)
         if valuations:
             self.publish_indices(index_days)
         self.stocks("backfill", stocks, completed=len(valuations), started=started)
