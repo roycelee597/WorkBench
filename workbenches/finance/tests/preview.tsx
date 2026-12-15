@@ -165,7 +165,8 @@ function points(key: string): FinancePoint[] {
           (key === "valuation.399006.SZ.pe_ttm.pct_10y" ||
             key === "valuation.000905.SH.pb.pct_all")) ||
         ((scenario === "valuation-5y-thresholds" || scenario === "valuation-drawer") &&
-          key === "valuation.000300.SH.pe_ttm.pct_10y")
+          key === "valuation.000300.SH.pe_ttm.pct_10y") ||
+        (scenario === "valuation-drawer" && key === "valuation.000300.SH.pe_ttm.pct_5y")
       )
         value = previous ? 82.4 : 88.6;
       else value = previous ? 63.2 : 65.4;
@@ -213,13 +214,18 @@ if (scenario === "valuation-other-index") {
   });
 }
 if (scenario === "valuation-drawer") {
+  thresholds = thresholds.map((threshold) =>
+    threshold.series_key === "valuation.000300.SH.pe_ttm.pct_10y" && threshold.direction === "below"
+      ? { ...threshold, enabled: false }
+      : threshold,
+  );
   thresholds.push({
     id: "index_valuation:five-year",
     indicator_id: "index_valuation",
     series_key: "valuation.000300.SH.pe_ttm.pct_5y",
     direction: "above",
-    level: 95,
-    label: "短窗口偏贵",
+    level: 80,
+    label: "",
     hysteresis: 0,
     enabled: true,
   });
