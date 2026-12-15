@@ -1,0 +1,105 @@
+.finance-threshold-drawer {
+  inset: 0 0 0 auto;
+  translate: none;
+  width: min(360px, 90vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  border-radius: var(--corner-md) 0 0 var(--corner-md);
+}
+
+.finance-threshold-drawer[data-state="open"] {
+  animation: finance-threshold-slide 180ms ease-out;
+}
+
+@keyframes finance-threshold-slide {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .finance-threshold-drawer[data-state="open"] {
+    animation: none;
+  }
+}
+
+.finance-threshold-drawer [data-slot="dialog-body"] {
+  flex: 1;
+  overscroll-behavior: contain;
+}
+
+.finance-threshold-add {
+  width: 100%;
+}
+
+.finance-threshold-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.finance-threshold-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-1);
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--divider);
+}
+
+.finance-threshold-row-actions {
+  display: flex;
+  align-items: center;
+}
+
+.finance-threshold-row-actions button {
+  width: var(--space-8);
+  height: var(--space-8);
+}
+
+.finance-threshold-rule {
+  overflow: hidden;
+  font-size: var(--type-13);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finance-threshold-toggle {
+  border-radius: var(--corner-full);
+}
+
+.finance-threshold-toggle:enabled {
+  cursor: pointer;
+}
+
+.finance-threshold-toggle:enabled:hover {
+  text-decoration: underline;
+}
+
+.finance-threshold-form p {
+  overflow-wrap: anywhere;
+}
+
+.finance-threshold-form {
+  display: grid;
+  gap: var(--space-3);
+  font-size: var(--type-14);
+}
+
+.finance-threshold-form h3 {
+  font-weight: var(--weight-semibold);
+}
+
+.finance-threshold-empty {
+  color: var(--muted-foreground);
+  font-size: var(--type-14);
+}
+
+.finance-threshold-error {
+  color: var(--destructive);
+  font-size: var(--type-13);
+}

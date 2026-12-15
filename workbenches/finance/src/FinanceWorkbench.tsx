@@ -80,14 +80,7 @@ export function FinanceWorkbench({
   return (
     <main className="finance-workbench" aria-label="金融指标工作台">
       <header className="finance-header">
-        <div className="finance-heading">
-          <AppIcon icon="line-chart" accent="green" />
-          <h1>金融指标</h1>
-        </div>
-        <div className="finance-update-status">
-          <span className="text-sm text-muted-foreground">
-            数据截至 {date ? financeDate(date).slice(5) : "—"}
-          </span>
+        <div className="finance-toolbar">
           {busy && (
             <div className="finance-progress">
               <span role="status" title={progressIndex}>
@@ -123,40 +116,43 @@ export function FinanceWorkbench({
               </div>
             </div>
           )}
-        </div>
-        <div className="finance-header-actions">
-          <IconButton ref={settingsButton} label="金融设置" onClick={() => openSettings()}>
-            <AppIcon icon="settings" accent="slate" />
-          </IconButton>
-        </div>
-      </header>
-      {failure ? (
-        <div className="finance-status-error" role="alert">
-          <span>{failure}</span>
-          <div className="flex flex-wrap gap-2">
-            {!tokenProblem && (
-              <Button variant="destructive" size="sm" onClick={retry}>
-                重试
-              </Button>
-            )}
-            <Button variant="outline" size="sm" onClick={() => openSettings("token")}>
-              去设置
-            </Button>
+          <div className="finance-header-actions">
+            <span className="finance-data-through">
+              数据截至 {date ? financeDate(date).slice(5) : "—"}
+            </span>
+            <IconButton ref={settingsButton} label="金融设置" onClick={() => openSettings()}>
+              <AppIcon icon="settings" accent="slate" />
+            </IconButton>
           </div>
         </div>
-      ) : partial ? (
-        <div className="finance-status-partial">
-          <button
-            type="button"
-            aria-expanded={partialOpen}
-            onClick={() => setPartialOpen((value) => !value)}
-          >
-            部分数据待补齐
-            <span aria-hidden="true">{partialOpen ? " ▴" : " ▾"}</span>
-          </button>
-          {partialOpen && <p>{diagnostic?.message ?? "下次更新会继续补齐缺失的交易日。"}</p>}
-        </div>
-      ) : null}
+        {failure ? (
+          <div className="finance-status-error" role="alert">
+            <span>{failure}</span>
+            <div className="flex flex-wrap gap-2">
+              {!tokenProblem && (
+                <Button variant="destructive" size="sm" onClick={retry}>
+                  重试
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={() => openSettings("token")}>
+                去设置
+              </Button>
+            </div>
+          </div>
+        ) : partial ? (
+          <div className="finance-status-partial">
+            <button
+              type="button"
+              aria-expanded={partialOpen}
+              onClick={() => setPartialOpen((value) => !value)}
+            >
+              部分数据待补齐
+              <span aria-hidden="true">{partialOpen ? " ▴" : " ▾"}</span>
+            </button>
+            {partialOpen && <p>{diagnostic?.message ?? "下次更新会继续补齐缺失的交易日。"}</p>}
+          </div>
+        ) : null}
+      </header>
       <FinanceDashboard api={api} revision={update.revision} busy={busy} />
     </main>
   );
