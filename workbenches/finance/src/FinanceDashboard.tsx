@@ -418,14 +418,18 @@ export function FinanceDashboard({
       className="finance-threshold-trigger"
       aria-haspopup="dialog"
       aria-expanded={thresholdsOpen}
-      aria-description={activeBreaches.length > 0 ? "有阈值越线" : undefined}
       onClick={(event) => {
         event.currentTarget.focus();
         setThresholdsOpen(true);
       }}
     >
       阈值 {panelThresholds.length} 条
-      {activeBreaches.length > 0 && <span className="finance-threshold-dot" aria-hidden="true" />}
+      {activeBreaches.length > 0 && (
+        <>
+          <span className="finance-threshold-dot" aria-hidden="true" />
+          <span className="sr-only">，有越线</span>
+        </>
+      )}
     </Button>
   );
 
@@ -499,6 +503,10 @@ export function FinanceDashboard({
                       const direction = threshold.direction === "above" ? "高于" : "低于";
                       const boundary = `${direction} ${threshold.level}${(valuation?.percent ?? percent) ? "%" : ""}`;
                       const label = `${valuation ? `${valuation.label} ` : ""}${boundary}`;
+                      const windowPrefix =
+                        valuation && (threshold.series_key !== key || activeBreaches.length > 1)
+                          ? valuation.label.replace(/分位$/, "")
+                          : undefined;
                       return (
                         <Badge
                           key={threshold.id}
@@ -508,6 +516,7 @@ export function FinanceDashboard({
                           aria-label={label}
                           title={label}
                         >
+                          {windowPrefix && <span>{windowPrefix}</span>}
                           <span aria-hidden="true">
                             {threshold.direction === "above" ? "↑" : "↓"}
                           </span>

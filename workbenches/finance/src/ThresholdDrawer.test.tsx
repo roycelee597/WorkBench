@@ -101,7 +101,9 @@ describe("阈值抽屉", () => {
     const add = within(drawer).getByRole("button", { name: "新增阈值" });
     const close = within(drawer).getByRole("button", { name: "关闭对话框" });
 
-    expect(within(drawer).getByText("10年分位 高于 80%")).toBeTruthy();
+    expect(drawer.querySelector(".finance-threshold-rule")?.textContent).toBe(
+      "保留旧备注 · 10年分位 高于 80%",
+    );
     expect(within(drawer).getByText("已越线")).toBeTruthy();
     expect(focus()).toBe(close);
     add.focus();
@@ -117,7 +119,7 @@ describe("阈值抽屉", () => {
     });
   });
 
-  it("默认使用当前显示序列并显示字段校验，允许改用其他估值口径", async () => {
+  it("默认使用当前显示序列，可新增备注并切换估值口径", async () => {
     const { save } = openDrawer({ thresholds: [] });
     expect(screen.getByText(/暂无阈值/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "新增阈值" }));
@@ -147,6 +149,9 @@ describe("阈值抽屉", () => {
     const direction = screen.getByRole("combobox", { name: "方向" });
     fireEvent.keyDown(direction, { key: "Enter" });
     fireEvent.click(await screen.findByRole("option", { name: "低于" }));
+    const note = screen.getByRole("textbox", { name: "备注（可选）" });
+    expect(note.getAttribute("placeholder")).toBe("如：交易拥挤");
+    fireEvent.change(note, { target: { value: "  估值偏低  " } });
     fireEvent.click(screen.getByRole("button", { name: "保存阈值" }));
     await waitFor(() => {
       expect(save).toHaveBeenCalledWith(
@@ -156,7 +161,7 @@ describe("阈值抽屉", () => {
           direction: "below",
           level: 35.5,
           hysteresis: 0,
-          label: "",
+          label: "估值偏低",
           enabled: true,
         },
         undefined,
@@ -165,7 +170,7 @@ describe("阈值抽屉", () => {
     });
   });
 
-  it("编辑保留原数值、备注、滞回和启用状态，且可单独切换启用状态", async () => {
+  it("编辑回填现有备注和数值，保存时保留滞回和启用状态", async () => {
     const { id, ...fields } = threshold;
     const { save } = openDrawer({ thresholds: [{ ...threshold, enabled: false }] });
     expect(screen.getByText("已停用")).toBeTruthy();
@@ -174,15 +179,76 @@ describe("阈值抽屉", () => {
     const level = screen.getByRole<HTMLInputElement>("spinbutton", { name: "阈值数值" });
     expect(level.value).toBe("80");
     expect(screen.getByRole("combobox", { name: "窗口或口径" }).textContent).toBe("10年分位");
-    expect(screen.queryByRole("textbox")).toBeNull();
+    const note = screen.getByRole<HTMLInputElement>("textbox", { name: "备注（可选）" });
+    expect(note.value).toBe("保留旧备注");
 
     fireEvent.change(level, { target: { value: "84" } });
+    fireEvent.change(note, { target: { value: "更新后的备注" } });
     fireEvent.click(screen.getByRole("button", { name: "保存阈值" }));
     await screen.findByRole("button", { name: "编辑 保留旧备注" });
-    expect(save).toHaveBeenCalledExactlyOnceWith({ ...fields, level: 84, enabled: false }, id);
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      { ...fields, level: 84, label: "更新后的备注", enabled: false },
+      id,
+    );
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "已停用，启用 保留旧备注" }));
-    await waitFor(() => expect(save).toHaveBeenLastCalledWith(fields, id));
+  it("状态徽标仅展示，空备注使用条件作为开关名称且不出现分隔符", async () => {
+    const item = { ...threshold, enabled: false, label: "  " };
+    const { id, ...fields } = item;
+    const { save } = openDrawer({ thresholds: [item] });
+    const row = screen.getByRole("listitem");
+    expect(row.getAttribute("data-enabled")).toBe("false");
+    expect(row.querySelector(".finance-threshold-rule")?.textContent).toBe("10年分位 高于 80%");
+    const badge = within(row).getByText("已停用");
+    expect(badge.closest("button")).toBeNull();
+    expect(badge.getAttribute("aria-live")).toBe("polite");
+    fireEvent.click(badge);
+    expect(save).not.toHaveBeenCalled();
+    const toggle = within(row).getByRole("switch", {
+      name: "启用阈值：10年分位 高于 80%",
+      checked: false,
+    });
+    expect(toggle.getAttribute("aria-describedby")).toBe(badge.id);
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledExactlyOnceWith({ ...fields, enabled: true }, id),
+    );
+  });
+
+  it("新备注限制为 20 字，超过限制时在备注下提示", async () => {
+    const { save } = openDrawer({ thresholds: [] });
+    fireEvent.click(screen.getByRole("button", { name: "新增阈值" }));
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "80" } });
+    const note = screen.getByRole<HTMLInputElement>("textbox", { name: "备注（可选）" });
+    const twenty = "字".repeat(20);
+    expect(note.maxLength).toBe(20);
+    const submit = screen.getByRole("button", { name: "保存阈值" });
+    fireEvent.change(note, { target: { value: `${twenty}长` } });
+    fireEvent.click(submit);
+    const error = screen.getByRole("alert");
+    expect(error.textContent).toBe("备注最多 20 字。");
+    expect(note.getAttribute("aria-describedby")).toBe(error.id);
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.change(note, { target: { value: twenty } });
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ label: twenty }), undefined),
+    );
+  });
+
+  it("编辑已有超长备注时，可以原样保留并保存其他字段", async () => {
+    const label = "旧".repeat(21);
+    const { save } = openDrawer({ thresholds: [{ ...threshold, label }] });
+    fireEvent.click(screen.getByRole("button", { name: `编辑 ${label}` }));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe(label);
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "85" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存阈值" }));
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ level: 85, label }),
+        threshold.id,
+      ),
+    );
   });
 
   it("非估值表单不显示口径，取消不会保存", () => {
@@ -194,6 +260,7 @@ describe("阈值抽屉", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "新增阈值" }));
     expect(screen.queryByRole("combobox", { name: "窗口或口径" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "备注（可选）" })).toBeTruthy();
     fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "51" } });
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(save).not.toHaveBeenCalled();

@@ -5,9 +5,9 @@
 }
 
 .finance-indicator-info-trigger {
-  min-width: 24px;
-  width: 24px;
-  height: 24px;
+  min-width: 32px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--corner-full);
   font-size: var(--type-16);
   line-height: 1;

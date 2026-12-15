@@ -1,4 +1,4 @@
-import { Badge, Button, Dialog, IconButton, Input, Select } from "@workbench/ui";
+import { Badge, Button, Dialog, IconButton, Input, Select, Switch } from "@workbench/ui";
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type {
   FinanceIndicator,
@@ -14,13 +14,14 @@ const directions = [
   { value: "above", label: directionLabels.above },
   { value: "below", label: directionLabels.below },
 ] as const;
+const labelLimit = 20;
 
 type Draft = Omit<FinanceThresholdInput, "level"> & { level: string };
 type View =
   | { kind: "list" }
-  | { kind: "form"; draft: Draft; id?: string }
+  | { kind: "form"; draft: Draft; id?: string; originalLabel?: string }
   | { kind: "delete"; item: FinanceModuleThreshold };
-type Issues = Partial<Record<"series_key" | "level", string>>;
+type Issues = Partial<Record<"series_key" | "level" | "label", string>>;
 
 function windowOptions(
   indicator: FinanceIndicator,
@@ -78,6 +79,7 @@ export function ThresholdDrawer({
   const formId = useId();
   const addButton = useRef<HTMLButtonElement>(null);
   const levelInput = useRef<HTMLInputElement>(null);
+  const labelInput = useRef<HTMLInputElement>(null);
   const cancelDeletion = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<HTMLButtonElement>(null);
   const options = windowOptions(indicator, seriesKey, thresholds);
@@ -112,15 +114,10 @@ export function ThresholdDrawer({
     }
   }
 
-  function edit<K extends "direction" | "level" | "series_key">(field: K, value: Draft[K]) {
+  function edit<K extends "direction" | keyof Issues>(field: K, value: Draft[K]) {
     if (view.kind !== "form") return;
     setView({ ...view, draft: { ...view.draft, [field]: value } });
-    if (field !== "direction") {
-      const issueField = field === "level" ? "level" : "series_key";
-      const next = { ...issues };
-      delete next[issueField];
-      setIssues(next);
-    }
+    if (field !== "direction") setIssues({ ...issues, [field]: undefined });
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -128,16 +125,20 @@ export function ThresholdDrawer({
     if (view.kind !== "form" || busy) return;
     const { level: input, ...fields } = view.draft;
     const level = Number(input);
+    const keepOriginalLabel = view.originalLabel === fields.label;
+    const label = keepOriginalLabel ? fields.label : fields.label.trim();
     const next: Issues = {};
     if (!input.trim() || !Number.isFinite(level)) next.level = "请输入有效的阈值数值。";
     if (options.length && !options.some(({ value }) => value === fields.series_key))
       next.series_key = "请选择有效的估值口径。";
+    if (!keepOriginalLabel && label.length > labelLimit) next.label = `备注最多 ${labelLimit} 字。`;
     setIssues(next);
     if (Object.keys(next).length) {
       if (next.level) levelInput.current?.focus();
+      else if (next.label) labelInput.current?.focus();
       return;
     }
-    void run(() => save({ ...fields, level }, view.id), "无法保存阈值。", true);
+    void run(() => save({ ...fields, level, label }, view.id), "无法保存阈值。", true);
   }
 
   return (
@@ -152,7 +153,7 @@ export function ThresholdDrawer({
         onOpenChange(next);
       }}
       title={`阈值 · ${title}`}
-      description={view.kind === "list" && thresholds.length ? "点击状态可启用或停用阈值。" : ""}
+      description=""
       className="finance-threshold-drawer"
       footer={
         view.kind === "list" ? (
@@ -216,7 +217,8 @@ export function ThresholdDrawer({
             {thresholds.map((item) => {
               const { id, label, level, enabled, series_key } = item;
               const rule = thresholdText(indicator, item);
-              const name = label || rule;
+              const note = label.trim();
+              const name = note || rule;
               const hasBreach = enabled && breached.has(id);
               const value = currentBySeries.get(series_key)?.value;
               const status = hasBreach
@@ -226,38 +228,41 @@ export function ThresholdDrawer({
                   : value == null
                     ? "等待数据"
                     : "未越线";
-              const toggle = enabled ? "停用" : "启用";
+              const statusId = `${formId}-${id}-status`;
               return (
-                <li key={id} className="finance-threshold-row">
-                  <span
-                    className="finance-threshold-rule"
-                    title={label ? `${label} · ${rule}` : rule}
-                  >
+                <li key={id} className="finance-threshold-row" data-enabled={enabled}>
+                  <span className="finance-threshold-rule">
+                    {note && (
+                      <>
+                        <span className="finance-threshold-label">{note}</span>
+                        {" · "}
+                      </>
+                    )}
                     {rule}
                   </span>
-                  <button
-                    type="button"
-                    className="finance-threshold-toggle"
-                    disabled={busy}
-                    aria-label={`${status}，${toggle} ${name}`}
-                    title={`${toggle}阈值`}
-                    onClick={() => {
-                      const { id, ...fields } = item;
-                      void run(
-                        () => save({ ...fields, enabled: !enabled }, id),
-                        "无法修改启用状态。",
-                        false,
-                      );
-                    }}
+                  <Badge
+                    id={statusId}
+                    aria-live="polite"
+                    variant={hasBreach ? "destructive" : "muted"}
+                    className={hasBreach ? "finance-breach-badge" : undefined}
                   >
-                    <Badge
-                      variant={hasBreach ? "destructive" : "muted"}
-                      className={hasBreach ? "finance-breach-badge" : undefined}
-                    >
-                      {status}
-                    </Badge>
-                  </button>
+                    {status}
+                  </Badge>
                   <div className="finance-threshold-row-actions">
+                    <Switch
+                      aria-label={`启用阈值：${name}`}
+                      aria-describedby={statusId}
+                      checked={enabled}
+                      disabled={busy}
+                      onCheckedChange={(nextEnabled) => {
+                        const { id, ...fields } = item;
+                        void run(
+                          () => save({ ...fields, enabled: nextEnabled }, id),
+                          "无法修改启用状态。",
+                          false,
+                        );
+                      }}
+                    />
                     <IconButton
                       disabled={busy}
                       label={`编辑 ${name}`}
@@ -265,7 +270,12 @@ export function ThresholdDrawer({
                       onClick={(event) => {
                         returnFocus.current = event.currentTarget;
                         const { id, ...fields } = item;
-                        show({ kind: "form", id, draft: { ...fields, level: String(level) } });
+                        show({
+                          kind: "form",
+                          id,
+                          draft: { ...fields, level: String(level) },
+                          originalLabel: label,
+                        });
                       }}
                     >
                       <svg
@@ -365,13 +375,33 @@ export function ThresholdDrawer({
               )}
             </label>
           )}
+          <label className="finance-field">
+            备注（可选）
+            <Input
+              ref={labelInput}
+              type="text"
+              maxLength={labelLimit}
+              placeholder="如：交易拥挤"
+              disabled={busy}
+              value={view.draft.label}
+              aria-label="备注（可选）"
+              aria-invalid={Boolean(issues.label)}
+              aria-describedby={issues.label ? `${formId}-label-error` : undefined}
+              onChange={(event) => edit("label", event.target.value)}
+            />
+            {issues.label && (
+              <span id={`${formId}-label-error`} role="alert" className="finance-threshold-error">
+                {issues.label}
+              </span>
+            )}
+          </label>
         </form>
       )}
       {view.kind === "delete" && (
         <div className="finance-threshold-form">
           <h3>删除阈值</h3>
           <p>
-            将删除「{view.item.label || thresholdText(indicator, view.item)}
+            将删除「{view.item.label.trim() || thresholdText(indicator, view.item)}
             」，并移除其图表标注和越线状态。
           </p>
         </div>

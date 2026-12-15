@@ -80,16 +80,16 @@ it("在 900×600 窗口底部向上翻转并贴近右边界，位置变化后回
   const button = screen.getByRole("button", { name: "指标说明" });
   const rect = vi
     .spyOn(button, "getBoundingClientRect")
-    .mockReturnValue(new DOMRect(840, 530, 24, 24));
+    .mockReturnValue(new DOMRect(840, 530, 32, 32));
   fireEvent.click(button);
   const content = screen.getByRole("region", { name: "指标说明全文" });
   expect(content.style.left).toBe("532px");
   expect(content.style.top).toBe("304px");
   expect(content.style.maxHeight).toBe("516px");
 
-  rect.mockReturnValue(new DOMRect(100, 40, 24, 24));
+  rect.mockReturnValue(new DOMRect(100, 40, 32, 32));
   fireEvent.resize(window);
   expect(content.style.left).toBe("100px");
-  expect(content.style.top).toBe("70px");
-  expect(content.style.maxHeight).toBe("522px");
+  expect(content.style.top).toBe("78px");
+  expect(content.style.maxHeight).toBe("514px");
 });
