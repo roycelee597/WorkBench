@@ -164,7 +164,8 @@ function points(key: string): FinancePoint[] {
         (scenario === "valuation-other-index" &&
           (key === "valuation.399006.SZ.pe_ttm.pct_10y" ||
             key === "valuation.000905.SH.pb.pct_all")) ||
-        (scenario === "valuation-5y-thresholds" && key === "valuation.000300.SH.pe_ttm.pct_10y")
+        ((scenario === "valuation-5y-thresholds" || scenario === "valuation-drawer") &&
+          key === "valuation.000300.SH.pe_ttm.pct_10y")
       )
         value = previous ? 82.4 : 88.6;
       else value = previous ? 63.2 : 65.4;
@@ -207,6 +208,18 @@ if (scenario === "valuation-other-index") {
     direction: "above",
     level: 80,
     label: "中证500估值偏贵",
+    hysteresis: 0,
+    enabled: true,
+  });
+}
+if (scenario === "valuation-drawer") {
+  thresholds.push({
+    id: "index_valuation:five-year",
+    indicator_id: "index_valuation",
+    series_key: "valuation.000300.SH.pe_ttm.pct_5y",
+    direction: "above",
+    level: 95,
+    label: "短窗口偏贵",
     hysteresis: 0,
     enabled: true,
   });
