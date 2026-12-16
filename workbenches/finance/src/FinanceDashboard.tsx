@@ -6,13 +6,22 @@ import {
   SegmentedTrigger,
   Select,
 } from "@workbench/ui";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type { FinancePoint, FinanceModuleThreshold as FinanceThreshold } from "@workbench/sdk";
 import { FINANCE_VALUATION_INDICES } from "@workbench/sdk";
 import type { financeApi } from "./api";
 import { buildChartOption } from "./chart-option";
 import { Chart } from "./components/Chart";
-import { ThresholdPanel } from "./ThresholdPanel";
+import { IndicatorInfo } from "./IndicatorInfo";
+import { ThresholdDrawer } from "./ThresholdDrawer";
 import { beijingDay, monthlyAverage } from "./monthly";
 import { isAkshare } from "./data-source";
 import { valuationSeries } from "./valuation-series";
@@ -124,52 +133,17 @@ function Choices<T extends string>({
   );
 }
 
-function Description({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  const lines = text.split("\n").filter(Boolean);
-  return (
-    <section className="finance-card finance-description" aria-label="指标说明">
-      <div className="finance-section-heading">
-        <h2>指标说明</h2>
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-expanded={open}
-          aria-controls="finance-description"
-          onClick={() => setOpen((value) => !value)}
-        >
-          {open ? "收起说明" : "展开说明"}
-        </Button>
-      </div>
-      {!open && <p className="finance-summary-text">{lines[0]?.replaceAll("**", "")}</p>}
-      <div id="finance-description" role="region" aria-label="说明全文" hidden={!open}>
-        {lines.map((line, index) => (
-          <p key={index}>
-            {line
-              .split(/(\*\*[^*]+\*\*)/)
-              .map((part, offset) =>
-                part.startsWith("**") && part.endsWith("**") ? (
-                  <strong key={offset}>{part.slice(2, -2)}</strong>
-                ) : (
-                  part
-                ),
-              )}
-          </p>
-        ))}
-      </div>
-    </section>
-  );
-}
-
 function ValuationOptions({
   preferences,
   choice,
   indicesWithBreaches,
   setPreference,
+  children,
 }: {
   preferences: FinancePreferences;
   choice: ReturnType<typeof resolveSeries>;
   indicesWithBreaches: ReadonlySet<string>;
+  children: ReactNode;
   setPreference: <K extends keyof FinancePreferences>(
     field: K,
     value: FinancePreferences[K],
@@ -178,8 +152,9 @@ function ValuationOptions({
   const [more, setMore] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <div className="finance-chart-toolbar" aria-label="估值选项" role="group">
+    <div className="finance-valuation-options" aria-label="估值选项" role="group">
       <Select
+        className="finance-index-select"
         aria-label="选择指数"
         options={FINANCE_VALUATION_INDICES.map(({ value, label }) => ({
           value,
@@ -241,6 +216,7 @@ function ValuationOptions({
           </div>
         )}
       </div>
+      {children}
     </div>
   );
 }
@@ -264,6 +240,7 @@ export function FinanceDashboard({
   );
   const catalog = useRequest(useCallback(() => api.listIndicators(), [api, revision]));
   const [thresholdRevision, setThresholdRevision] = useState(0);
+  const [thresholdsOpen, setThresholdsOpen] = useState(false);
   const savedThresholds = useRequest(
     useCallback(() => api.loadThresholds(), [api, revision, thresholdRevision]),
   );
@@ -370,6 +347,7 @@ export function FinanceDashboard({
         .filter(({ index, metric }) => index === currentIndex && metric === currentMetric)
         .map(({ threshold }) => threshold)
     : allThresholds.filter((entry) => entry.series_key === key);
+  const activeBreaches = panelThresholds.filter(({ id }) => breached.has(id));
   const chartThresholds = useMemo(
     () => allThresholds.filter((entry) => entry.series_key === key && entry.enabled),
     [allThresholds, key],
@@ -433,6 +411,27 @@ export function FinanceDashboard({
     value != null && percentile && choice?.window
       ? historyShortage(rawPoints, choice.window)
       : null;
+  const thresholdButton = key && (
+    <Button
+      variant="outline"
+      size="sm"
+      className="finance-threshold-trigger"
+      aria-haspopup="dialog"
+      aria-expanded={thresholdsOpen}
+      onClick={(event) => {
+        event.currentTarget.focus();
+        setThresholdsOpen(true);
+      }}
+    >
+      阈值 {panelThresholds.length} 条
+      {activeBreaches.length > 0 && (
+        <>
+          <span className="finance-threshold-dot" aria-hidden="true" />
+          <span className="sr-only">，有越线</span>
+        </>
+      )}
+    </Button>
+  );
 
   return (
     <div className="finance-layout">
@@ -476,39 +475,57 @@ export function FinanceDashboard({
           <>
             <section className="finance-card finance-value-card" aria-label="当前值">
               <div className="finance-value-top">
-                <h2>{title}</h2>
-                {choice.index && (
+                <div className="finance-value-heading">
+                  <h2>{title}</h2>
+                  {meta.description_md && (
+                    <IndicatorInfo key={meta.id} text={meta.description_md} />
+                  )}
+                </div>
+                {choice.index ? (
                   <ValuationOptions
                     preferences={prefs}
                     choice={choice}
                     indicesWithBreaches={indicesWithBreaches}
                     setPreference={setPreference}
-                  />
+                  >
+                    {thresholdButton}
+                  </ValuationOptions>
+                ) : (
+                  thresholdButton
                 )}
               </div>
               <div className="finance-value-number">
                 <strong>{displayValue(value, percent, decimals)}</strong>
-                {panelThresholds
-                  .filter(({ id }) => breached.has(id))
-                  .map((threshold) => {
-                    const valuation = valuationSeries(threshold.series_key);
-                    return (
-                      <Badge
-                        key={threshold.id}
-                        variant="destructive"
-                        className="finance-breach-badge gap-1"
-                      >
-                        <span aria-hidden="true">
-                          {threshold.direction === "above" ? "↑" : "↓"}
-                        </span>
-                        {valuation && <span>{valuation.label}</span>}
-                        <span>
-                          {threshold.direction === "above" ? "高于" : "低于"} {threshold.level}
-                          {(valuation?.percent ?? percent) ? "%" : ""}
-                        </span>
-                      </Badge>
-                    );
-                  })}
+                {activeBreaches.length > 0 && (
+                  <div className="finance-value-badges">
+                    {activeBreaches.map((threshold) => {
+                      const valuation = valuationSeries(threshold.series_key);
+                      const direction = threshold.direction === "above" ? "高于" : "低于";
+                      const boundary = `${direction} ${threshold.level}${(valuation?.percent ?? percent) ? "%" : ""}`;
+                      const label = `${valuation ? `${valuation.label} ` : ""}${boundary}`;
+                      const windowPrefix =
+                        valuation && (threshold.series_key !== key || activeBreaches.length > 1)
+                          ? valuation.label.replace(/分位$/, "")
+                          : undefined;
+                      return (
+                        <Badge
+                          key={threshold.id}
+                          variant="destructive"
+                          className="finance-breach-badge"
+                          role="img"
+                          aria-label={label}
+                          title={label}
+                        >
+                          {windowPrefix && <span>{windowPrefix}</span>}
+                          <span aria-hidden="true">
+                            {threshold.direction === "above" ? "↑" : "↓"}
+                          </span>
+                          <span>{boundary}</span>
+                        </Badge>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div className="finance-value-meta">
                 <span>
@@ -577,15 +594,19 @@ export function FinanceDashboard({
                 </p>
               )}
             </section>
-            {meta.description_md && (
-              <Description key={`description:${meta.id}`} text={meta.description_md} />
-            )}
             {key && (
-              <ThresholdPanel
+              <ThresholdDrawer
                 key={
                   currentIndex ? `thresholds:${currentIndex}:${currentMetric}` : `thresholds:${key}`
                 }
                 indicator={meta}
+                title={
+                  choice.index && choice.metric
+                    ? `${choice.index.label} ${choice.metric === "pe_ttm" ? "PE" : "PB"}`
+                    : (selected?.label ?? meta.name)
+                }
+                open={thresholdsOpen}
+                onOpenChange={setThresholdsOpen}
                 seriesKey={key}
                 thresholds={panelThresholds}
                 currentBySeries={currentBySeries}

@@ -103,6 +103,24 @@ it("保留缺值，叠加副轴并显示默认阈值与三年缩放范围", () =
   expect(option).toMatchSnapshot();
 });
 
+it.each([
+  { name: "空备注", label: "", expected: "> 80.0%" },
+  { name: "纯空白备注", label: " \t ", expected: "> 80.0%" },
+  { name: "有备注", label: "偏贵", expected: "偏贵 > 80.0%" },
+])("阈值线标签格式（$name）", ({ label, expected }) => {
+  const option = buildChartOption(points, [], [{ level: 80, label, direction: "above" }], {
+    name: "估值分位",
+    percent: true,
+    percentile: true,
+    decimals: 1,
+    dark: false,
+    range: "all",
+    last: 20261106,
+  });
+
+  expect(option.series).toMatchObject([{ markLine: { data: [{ yAxis: 80, name: expected }] } }]);
+});
+
 it.each([false, true])("只给实际越线的区间着色，遇缺值断开（dark=%s）", (dark) => {
   const theme = palettes[dark ? "dark" : "light"];
   const days = [20261104, 20261105, 20261106, 20261109, 20261110, 20261111, 20261112];

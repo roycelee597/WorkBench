@@ -232,10 +232,11 @@ export function buildChartOption(
             color: threshold,
             formatter: "{b}",
           },
-          data: thresholds.map(({ level, label, direction }) => ({
-            yAxis: level,
-            name: `${label} ${direction === "above" ? ">" : "<"} ${displayValue(level, view.percent, view.decimals)}`,
-          })),
+          data: thresholds.map(({ level, label, direction }) => {
+            const note = label.trim();
+            const condition = `${direction === "above" ? ">" : "<"} ${displayValue(level, view.percent, view.decimals)}`;
+            return { yAxis: level, name: note ? `${note} ${condition}` : condition };
+          }),
         },
         markArea: {
           silent: true,

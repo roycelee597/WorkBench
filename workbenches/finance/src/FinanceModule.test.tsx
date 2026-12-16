@@ -47,6 +47,8 @@ const valuation: FinanceIndicator = {
     views: ["percentile", "raw"],
   },
 };
+const fiveYearPe = "valuation.000300.SH.pe_ttm.pct_5y";
+const tenYearPe = "valuation.000300.SH.pe_ttm.pct_10y";
 
 function threshold(
   id: string,
@@ -69,12 +71,13 @@ function threshold(
 function fixture(
   preferences: Partial<FinancePreferences> = {},
   latestBySeries: Record<string, number | null> = {},
+  extraThresholds: FinanceModuleThreshold[] = [],
 ) {
   let prefs = readPreferences(preferences);
-  const thresholds = [
+  let thresholds = [
     threshold("top", top5.id, "交易拥挤"),
     threshold("high", "new_high_60d_share", "新高过热", 65),
-    threshold("hs-pe", "valuation.000300.SH.pe_ttm.pct_10y", "沪深300 偏贵", 80),
+    threshold("hs-pe", tenYearPe, "沪深300 偏贵", 80),
     threshold("hs-pb", "valuation.000300.SH.pb.pct_10y", "沪深300 PB 偏贵", 75),
     threshold("other", "valuation.000905.SH.pe_ttm.pct_10y", "中证500 偏贵", 80),
     threshold("cy-pe", "valuation.399006.SZ.pe_ttm.pct_all", "创业板指偏贵", 80),
@@ -83,6 +86,7 @@ function fixture(
       enabled: false,
     },
     threshold("hs-raw", "valuation.000300.SH.pe_ttm.raw", "沪深300 PE 原始值", 70),
+    ...extraThresholds,
   ];
   const rows = (keys: string[], history = false) =>
     keys.map((key) => ({
@@ -131,7 +135,10 @@ function fixture(
       prefs = readPreferences({ ...prefs, [field]: value });
     }),
     loadThresholds: vi.fn(async () => thresholds),
-    saveThreshold: vi.fn(async () => thresholds),
+    saveThreshold: vi.fn<typeof financeApi.saveThreshold>(async (input, id) => {
+      thresholds = thresholds.map((item) => (item.id === id ? { ...item, ...input } : item));
+      return thresholds;
+    }),
     deleteThreshold: vi.fn(async () => thresholds),
     requestUpdate: vi.fn(async () => undefined),
     cancelUpdate: vi.fn(async () => undefined),
@@ -224,41 +231,54 @@ describe("金融指标向导", () => {
     expect(screen.getByRole("option", { name: "上证指数" })).toBeTruthy();
   });
 
-  it("显示越线徽章、目录标记和一致的列表状态，编辑保留旧回差", async () => {
-    const api = fixture({}, { new_high_60d_share: 70 });
+  it("在数值卡上显示简短的越线徽章和阈值入口，关闭抽屉后还原焦点", async () => {
+    fixture({}, { new_high_60d_share: 70 });
     const value = await screen.findByRole("region", { name: "当前值" });
-    await within(value).findByText("高于 45%");
+    const badge = await within(value).findByRole("img", { name: "高于 45%" });
+    expect(badge.textContent).toBe("↑高于 45%");
     const nav = screen.getByRole("navigation", { name: "指标目录" });
     expect(within(nav).getByRole("img", { name: "前5%成交额占比 越线" })).toBeTruthy();
     expect(within(nav).getByRole("img", { name: "创60日新高占比 越线" })).toBeTruthy();
-    const fold = screen.getByRole("button", { name: "阈值（1）" });
-    expect(fold.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(fold);
-    expect(screen.getByText("已越线")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "编辑 交易拥挤" }));
-    expect(screen.queryByLabelText("回差")).toBeNull();
-    fireEvent.change(screen.getByRole("spinbutton", { name: "阈值数值" }), {
-      target: { value: "47" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存阈值" }));
-    await waitFor(() =>
-      expect(api.saveThreshold).toHaveBeenCalledWith(
-        expect.objectContaining({ level: 47, hysteresis: 5 }),
-        "top",
-      ),
+    const trigger = within(value).getByRole("button", { name: /阈值 1 条\s*，有越线/ });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.hasAttribute("aria-description")).toBe(false);
+    expect(within(trigger).getByText("，有越线").classList.contains("sr-only")).toBe(true);
+    expect(trigger.querySelector(".finance-threshold-dot")).toBeTruthy();
+    fireEvent.click(trigger);
+    const drawer = await screen.findByRole("dialog", { name: "阈值 · 前5%成交额占比" });
+    expect(drawer.textContent).toContain("已越线");
+    fireEvent.keyDown(drawer, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("停用正在越线的阈值后保留条数，同时撤下红点和读屏提示", async () => {
+    const api = fixture();
+    const trigger = await screen.findByRole("button", { name: /阈值 1 条\s*，有越线/ });
+    fireEvent.click(trigger);
+    const drawer = await screen.findByRole("dialog");
+    const toggle = within(drawer).getByRole("switch", { name: "启用阈值：交易拥挤" });
+    fireEvent.click(toggle);
+    await within(drawer).findByText("已停用");
+    expect(api.saveThreshold).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: false }),
+      "top",
     );
+    fireEvent.keyDown(drawer, { key: "Escape" });
+    const updated = await screen.findByRole("button", { name: "阈值 1 条" });
+    expect(updated.querySelector(".finance-threshold-dot")).toBeNull();
+    expect(within(updated).queryByText("，有越线")).toBeNull();
+    expect(screen.queryByRole("img", { name: "高于 45%" })).toBeNull();
   });
 
   it("阈值按当前指数和估值指标汇总，图线仅使用当前窗口和口径", async () => {
-    const api = fixture({ indicator: valuation.id }, { "valuation.000300.SH.pe_ttm.pct_10y": 85 });
+    fixture({ indicator: valuation.id }, { [tenYearPe]: 85 });
     const value = await screen.findByRole("region", { name: "当前值" });
     await within(value).findByRole("heading", { name: "沪深300 · PE-TTM · 10年分位" });
-    const fold = await screen.findByRole("button", { name: "阈值（2）" });
-    fireEvent.click(fold);
-    expect(screen.getByText(/沪深300 偏贵 · 10年分位 高于 80%/)).toBeTruthy();
-    expect(screen.getByText(/沪深300 PE 原始值 · 原始值 高于 70/)).toBeTruthy();
-    expect(screen.queryByText(/中证500 偏贵|沪深300 PB 偏贵/)).toBeNull();
-    expect(await within(value).findByText("高于 80%")).toBeTruthy();
+    const trigger = await within(value).findByRole("button", { name: /阈值 2 条\s*，有越线/ });
+    const badge = await within(value).findByRole("img", { name: "10年分位 高于 80%" });
+    expect(badge.textContent).toBe("↑高于 80%");
     expect(within(value).queryByText("高于 70")).toBeNull();
     const chart = await screen.findByRole("img", { name: /10年分位的历史折线图/ });
     expect(chart.getAttribute("data-lines")).toContain('"yAxis":80');
@@ -270,61 +290,57 @@ describe("金融指标向导", () => {
     );
     const short = await screen.findByRole("img", { name: /5年分位的历史折线图/ });
     expect(short.getAttribute("data-lines")).toBe("[]");
-    expect(fold.getAttribute("aria-expanded")).toBe("true");
-    expect(within(value).getByText("高于 80%")).toBeTruthy();
-    expect(screen.getByText(/沪深300 偏贵 · 10年分位/)).toBeTruthy();
+    expect(within(value).getByRole("img", { name: "10年分位 高于 80%" }).textContent).toBe(
+      "10年↑高于 80%",
+    );
     fireEvent.mouseDown(screen.getByRole("tab", { name: "原始值" }), { button: 0 });
     const raw = await screen.findByRole("img", { name: /原始值的历史折线图/ });
     expect(raw.getAttribute("data-lines")).toContain('"yAxis":70');
     expect(raw.getAttribute("data-lines")).not.toContain('"yAxis":80');
-    expect(within(value).getByText("高于 80%")).toBeTruthy();
-    expect(screen.getByText(/沪深300 偏贵 · 10年分位/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "编辑 沪深300 偏贵" }));
-    fireEvent.change(screen.getByRole("spinbutton", { name: "阈值数值" }), {
-      target: { value: "79" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存阈值" }));
-    await waitFor(() =>
-      expect(api.saveThreshold).toHaveBeenCalledWith(
-        expect.objectContaining({ series_key: "valuation.000300.SH.pe_ttm.pct_10y", level: 79 }),
-        "hs-pe",
-      ),
+    expect(within(value).getByRole("img", { name: "10年分位 高于 80%" }).textContent).toBe(
+      "10年↑高于 80%",
     );
-    fireEvent.click(screen.getByRole("button", { name: "新增阈值" }));
-    fireEvent.change(screen.getByRole("spinbutton", { name: "阈值数值" }), {
-      target: { value: "55" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存阈值" }));
-    await waitFor(() =>
-      expect(api.saveThreshold).toHaveBeenCalledWith(
-        expect.objectContaining({ series_key: "valuation.000300.SH.pe_ttm.raw", level: 55 }),
-        undefined,
-      ),
-    );
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "分位" }), { button: 0 });
+    fireEvent.click(trigger);
+    const drawer = await screen.findByRole("dialog", { name: "阈值 · 沪深300 PE" });
+    expect(drawer.textContent).toContain("10年分位");
+    expect(drawer.textContent).toContain("原始值");
+    expect(within(drawer).queryByRole("button", { name: "编辑 沪深300 PB 偏贵" })).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "编辑 中证500 偏贵" })).toBeNull();
+    fireEvent.keyDown(drawer, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.mouseDown(screen.getByRole("tab", { name: "PB" }), { button: 0 });
-    fireEvent.click(await screen.findByRole("button", { name: "阈值（1）" }));
-    expect(screen.getByText(/沪深300 PB 偏贵/)).toBeTruthy();
+    const pbTrigger = await within(value).findByRole("button", { name: "阈值 1 条" });
+    expect(pbTrigger.querySelector(".finance-threshold-dot")).toBeNull();
     const selector = screen.getByRole("combobox", { name: "选择指数" });
     fireEvent.keyDown(selector, { key: "Enter" });
     fireEvent.click(await screen.findByRole("option", { name: "科创50" }));
-    fireEvent.click(await screen.findByRole("button", { name: "阈值（0）" }));
-    expect(screen.getByText("暂无阈值")).toBeTruthy();
+    fireEvent.click(await within(value).findByRole("button", { name: "阈值 0 条" }));
+    expect(screen.getByText(/^暂无阈值/)).toBeTruthy();
   });
 
-  it("默认显示摘要，按键可展开和收起全文", async () => {
+  it("同一估值指标有多个越线时，每个徽章都显示自己的窗口简称", async () => {
+    fixture({ indicator: valuation.id }, { [tenYearPe]: 85, [fiveYearPe]: 83 }, [
+      threshold("hs-pe-5y", fiveYearPe, "", 80),
+    ]);
+    const value = await screen.findByRole("region", { name: "当前值" });
+    const fiveYear = await within(value).findByRole("img", { name: "5年分位 高于 80%" });
+    const tenYear = within(value).getByRole("img", { name: "10年分位 高于 80%" });
+    expect(fiveYear.textContent).toBe("5年↑高于 80%");
+    expect(tenYear.textContent).toBe("10年↑高于 80%");
+  });
+
+  it("只在标题旁提供说明浮层，页面底部无说明卡或阈值折叠区", async () => {
     fixture();
-    const expand = await screen.findByRole("button", { name: "展开说明" });
-    expect(expand.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("region", { name: "说明全文" })).toBeNull();
-    // 原生按钮的键盘激活以 click 派发。
-    expand.focus();
-    fireEvent.click(expand, { detail: 0 });
-    expect(
-      within(screen.getByRole("region", { name: "说明全文" })).getByText(/只有展开后才可见的全文/),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "收起说明" }), { detail: 0 });
-    expect(screen.queryByRole("region", { name: "说明全文" })).toBeNull();
+    const value = await screen.findByRole("region", { name: "当前值" });
+    const info = within(value).getByRole("button", { name: "指标说明" });
+    expect(info.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(/用合成数据验证摘要/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "展开说明" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /阈值（/ })).toBeNull();
+    fireEvent.click(info);
+    const panel = await screen.findByRole("region", { name: "指标说明全文" });
+    expect(panel.textContent).toContain("用合成数据验证摘要");
+    expect(panel.textContent).toContain("只有展开后才可见的全文");
   });
 
   it("设置有路径、返回按钮、Esc 和返回后的焦点", async () => {
@@ -338,12 +354,23 @@ describe("金融指标向导", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "金融设置" }));
     fireEvent.click(screen.getByRole("button", { name: "金融设置" }));
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.getByRole("heading", { name: "金融指标", level: 1 })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "金融设置" }));
     await screen.findByText("数据截至 11-06");
   });
 });
 
 describe("顶部更新状态", () => {
+  it("模块内工具栏显示日期和设置齿轮，不重复宿主的标题和模块图标", async () => {
+    fixture();
+    const date = await screen.findByText("数据截至 11-06");
+    const header = date.closest("header");
+    const settings = screen.getByRole("button", { name: "金融设置" });
+    expect(header?.contains(settings)).toBe(true);
+    expect(settings.querySelector('[data-icon="settings"]')).toBeTruthy();
+    expect(header?.textContent).not.toContain("金融指标");
+    expect(header?.querySelector('[data-icon="line-chart"]')).toBeNull();
+  });
+
   it.each(["idle", "complete"] as const)("状态 %s 只显示数据日期", async (status) => {
     useFinanceState.setState({ update: { status, revision: 0 } });
     fixture();

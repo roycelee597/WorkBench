@@ -190,4 +190,15 @@ describe("金融成品 CSS 的设计变量", () => {
       );
     }
   });
+
+  it("指标说明按钮的成品点击区域至少为 32×32 像素", () => {
+    const style = styleRules().find((rule) =>
+      hasSelector(rule, ".finance-indicator-info-trigger"),
+    )?.style;
+    for (const dimension of ["min-width", "width", "height"]) {
+      const value = style?.getPropertyValue(dimension) ?? "";
+      expect(value, dimension).toMatch(/^\d+px$/);
+      expect(Number.parseFloat(value), dimension).toBeGreaterThanOrEqual(32);
+    }
+  });
 });
