@@ -129,6 +129,57 @@ it("用方向键切换工作台，保留焦点及页签与面板的关联", asyn
   expect(document.querySelector("h1")?.textContent).toBe("备忘录");
 });
 
+it("四个页签共享标题栏，页面工具按顺序放在标题与内容之间", async () => {
+  await prepare();
+  await render();
+  const header = container.querySelector("header.general-page-header");
+  const tabs = header?.querySelector('[role="tablist"][aria-label="综合工作台页签"]');
+  if (!header || !tabs) throw new Error("未找到标题栏与页签");
+  expect(header.firstElementChild?.querySelector("h1")?.textContent).toBe("12月11日 星期五");
+  expect(header.lastElementChild?.firstElementChild).toBe(tabs);
+  expect(header.querySelectorAll("button")).toHaveLength(4);
+  expect(container.querySelector(".general-page-toolbar")).toBeNull();
+
+  for (const { title, controls } of [
+    { title: "备忘录", controls: ["搜索备忘录", "按标签筛选", "新建备忘录"] },
+    {
+      title: "日程",
+      controls: ["上一个时间段", "今天", "下一个时间段", "月", "周", "日", "新建日程"],
+    },
+    { title: "提醒事项", controls: ["提醒分组", "新建提醒"] },
+  ]) {
+    await press(findButton(title, "tab"), "Enter");
+    await vi.waitFor(
+      async () => {
+        await act(async () => undefined);
+        const toolbars = container.querySelectorAll(".general-page-toolbar");
+        expect(toolbars).toHaveLength(1);
+        const toolbar = toolbars[0];
+        const panel = container.querySelector('[role="tabpanel"]:not([hidden])');
+        if (!toolbar || !panel) throw new Error(`未找到${title}工具栏与内容面板`);
+        expect(toolbar.getAttribute("aria-label")).toBe(`${title}工具栏`);
+        expect(toolbar.previousElementSibling).toBe(header);
+        expect(header.querySelector("h1")?.textContent).toBe(title);
+        expect(header.lastElementChild?.firstElementChild).toBe(tabs);
+        expect(header.querySelectorAll("button, input, select")).toHaveLength(4);
+        expect(
+          [...toolbar.querySelectorAll("button, input, select")].map(
+            (control) => control.getAttribute("aria-label") ?? control.textContent?.trim(),
+          ),
+        ).toEqual(controls);
+        expect(toolbar.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+      },
+      { timeout: 3000 },
+    );
+  }
+
+  await press(findButton("今天", "tab"), "Enter");
+  expect(header.querySelector("h1")?.textContent).toBe("12月11日 星期五");
+  expect(container.querySelector(".general-page-toolbar")).toBeNull();
+});
+
 it.each([
   { action: "新建日程", page: "calendar", dialog: "新建日程" },
   { action: "新建提醒", page: "reminders", dialog: "新建提醒" },

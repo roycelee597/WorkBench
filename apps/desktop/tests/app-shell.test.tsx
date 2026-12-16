@@ -28,6 +28,8 @@ const mock = vi.hoisted(() => ({
   financeRuntime: vi.fn(),
   financeInstalled: true,
   settingsData: new Map<string, unknown>(),
+  readSetting: vi.fn<(key: string) => Promise<unknown>>(),
+  writeSetting: vi.fn<(key: string, value: unknown) => Promise<void>>(),
   scheduler: vi.fn(),
   schedulerStop: vi.fn(),
   quickStart: vi.fn(),
@@ -56,8 +58,8 @@ vi.mock("../src/shell/quick-bridge", () => ({ initializeQuickHost: vi.fn(async (
 vi.mock("../src/core/repositories/initialize", () => ({
   initializeDataLayer: async () => ({
     settings: {
-      getValue: async (key: string) => mock.settingsData.get(key),
-      setValue: async (key: string, value: unknown) => void mock.settingsData.set(key, value),
+      getValue: mock.readSetting,
+      setValue: mock.writeSetting,
     },
   }),
 }));
@@ -130,7 +132,7 @@ vi.mock("../src/core/finance/finance-host", () => ({
 }));
 vi.mock("../src/shell/FinanceStartupPrompt", () => ({ FinanceStartupPrompt: () => null }));
 vi.mock("../src/runtime/ModuleLoader", () => ({
-  ModuleLoader: () => <section data-testid="finance">金融内容</section>,
+  ModuleLoader: () => <iframe data-testid="finance" title="金融内容" />,
 }));
 vi.mock("@workbench/ai", () => ({
   AiSettings: () => <h3 id="ai-settings-heading">AI 设置</h3>,
@@ -192,6 +194,10 @@ let container: HTMLDivElement;
 beforeEach(async () => {
   vi.clearAllMocks();
   mock.settingsData.clear();
+  mock.readSetting.mockReset().mockImplementation(async (key) => mock.settingsData.get(key));
+  mock.writeSetting.mockReset().mockImplementation(async (key, value) => {
+    mock.settingsData.set(key, value);
+  });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     callback(0);
@@ -315,6 +321,13 @@ async function click(text: string) {
 function selected() {
   return container.querySelector(".sidebar-link.selected")?.textContent;
 }
+const sidebarPreference = "core.sidebar.collapsed";
+function sidebar() {
+  return container.querySelector<HTMLElement>(".app-sidebar")!;
+}
+function sidebarToggle() {
+  return sidebar().querySelector<HTMLButtonElement>("[data-sidebar-toggle]")!;
+}
 async function tray(requests: string[]) {
   mock.invoke.mockImplementation(async (command: string) =>
     command === "take_shell_requests" ? requests : undefined,
@@ -352,32 +365,115 @@ describe("核心工作台与已安装模块的 Shell", () => {
     expect(mock.configureAi).toHaveBeenCalledOnce();
   });
   it("收起偏好通过现有 settings 保存，重新挂载后保持并能展开", async () => {
-    const toggle = (label: string) =>
+    const item = (label: string) =>
       container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
-    const sidebar = () => container.querySelector(".app-sidebar")!;
-    expect(sidebar().getAttribute("data-collapsed")).toBe("false");
-    await act(async () => toggle("收起侧栏").click());
-    expect(mock.settingsData.get("core.sidebar.collapsed")).toBe(true);
-    expect(sidebar().getAttribute("data-collapsed")).toBe("true");
-    const general = toggle("综合工作台");
-    expect(general.textContent).toBe("");
+    const general = item("综合工作台");
+    const copy = general.querySelector(".sidebar-link-copy");
+    expect(sidebar().dataset.collapsed).toBe("false");
+    expect(sidebar().dataset.motion).toBe("false");
+    await act(async () => sidebarToggle().click());
+    expect(mock.settingsData.get(sidebarPreference)).toBe(true);
+    expect(sidebar().dataset.collapsed).toBe("true");
+    expect(sidebar().dataset.motion).toBe("true");
+    expect(item("综合工作台")).toBe(general);
+    expect(general.querySelector(".sidebar-link-copy")).toBe(copy);
+    expect(copy?.getAttribute("aria-hidden")).toBe("true");
     expect(
       general.querySelector(
         '[data-icon="layout-dashboard"][data-accent="blue"][aria-hidden="true"]',
       ),
     ).not.toBeNull();
     expect(
-      toggle("金融指标").querySelector('[data-icon="line-chart"][data-accent="green"]'),
+      item("金融指标").querySelector('[data-icon="line-chart"][data-accent="green"]'),
     ).not.toBeNull();
     expect(general.getAttribute("aria-current")).toBe("page");
-    expect(sidebar().textContent).not.toContain("专注当下");
+    expect(sidebar().querySelector(".sidebar-footer p")?.getAttribute("aria-hidden")).toBe("true");
     await act(async () => root.unmount());
     root = createRoot(container);
     await act(async () => root.render(<AppShell />));
-    expect(sidebar().getAttribute("data-collapsed")).toBe("true");
-    await act(async () => toggle("展开侧栏").click());
-    expect(mock.settingsData.get("core.sidebar.collapsed")).toBe(false);
-    expect(sidebar().getAttribute("data-collapsed")).toBe("false");
+    expect(sidebar().dataset.collapsed).toBe("true");
+    expect(sidebar().dataset.motion).toBe("false");
+    expect(sidebarToggle().getAttribute("aria-expanded")).toBe("false");
+    await act(async () => sidebarToggle().click());
+    expect(mock.settingsData.get(sidebarPreference)).toBe(false);
+    expect(sidebar().dataset.collapsed).toBe("false");
+    expect(sidebarToggle().getAttribute("aria-expanded")).toBe("true");
+  });
+  it("等待侧栏偏好，首次显示已保存的宽度且不播放动画", async () => {
+    await act(async () => root.unmount());
+    const loading = deferred();
+    mock.readSetting.mockImplementationOnce(async () => {
+      await loading.promise;
+      return true;
+    });
+    root = createRoot(container);
+    await act(async () => root.render(<AppShell />));
+    const shell = container.querySelector<HTMLElement>(".app-shell")!;
+    const main = shell.querySelector(".app-main");
+    expect(shell.dataset.sidebarReady).toBe("false");
+    expect(sidebar().dataset.ready).toBe("false");
+    expect(sidebar().dataset.motion).toBe("false");
+    expect(sidebarToggle().disabled).toBe(true);
+
+    await act(async () => loading.resolve());
+    expect(shell.dataset.sidebarReady).toBe("true");
+    expect(sidebar().dataset.ready).toBe("true");
+    expect(sidebar().dataset.collapsed).toBe("true");
+    expect(sidebar().dataset.motion).toBe("false");
+    expect(shell.querySelector(".app-main")).toBe(main);
+    expect(sidebarToggle().disabled).toBe(false);
+  });
+  it("读取侧栏偏好失败时显示默认展开状态和错误", async () => {
+    await act(async () => root.unmount());
+    mock.readSetting.mockRejectedValueOnce(new Error("读取失败"));
+    root = createRoot(container);
+    await act(async () => root.render(<AppShell />));
+
+    expect(sidebar().dataset.ready).toBe("true");
+    expect(sidebar().dataset.collapsed).toBe("false");
+    expect(sidebar().dataset.motion).toBe("false");
+    expect(sidebarToggle().disabled).toBe(false);
+    expect(container.querySelector(".desktop-error")?.textContent).toBe(
+      "未能读取或保存侧栏偏好，请稍后重试。",
+    );
+  });
+  it("快速反转立即响应，串行保存最终宽度并保留当前模块 iframe", async () => {
+    const pending = deferred();
+    mock.writeSetting.mockImplementationOnce(async (key, value) => {
+      await pending.promise;
+      mock.settingsData.set(key, value);
+    });
+    await click("金融指标");
+    const iframe = container.querySelector('iframe[data-testid="finance"]');
+    expect(iframe).not.toBeNull();
+    const toggle = sidebarToggle();
+
+    await act(async () => toggle.click());
+    expect(sidebar().dataset.collapsed).toBe("true");
+    expect(mock.writeSetting).toHaveBeenCalledExactlyOnceWith(sidebarPreference, true);
+    expect(sidebarToggle()).toBe(toggle);
+    expect(container.querySelector("iframe")).toBe(iframe);
+
+    await act(async () => toggle.click());
+    expect(sidebar().dataset.collapsed).toBe("false");
+    expect(mock.writeSetting).toHaveBeenCalledOnce();
+    expect(container.querySelector("iframe")).toBe(iframe);
+
+    await act(async () => pending.resolve());
+    expect(mock.writeSetting).toHaveBeenLastCalledWith(sidebarPreference, false);
+    expect(mock.settingsData.get(sidebarPreference)).toBe(false);
+  });
+  it("保存侧栏失败时恢复已保存状态并报告错误", async () => {
+    mock.writeSetting.mockRejectedValueOnce(new Error("写入失败"));
+    await act(async () => sidebarToggle().click());
+    expect(sidebar().dataset.collapsed).toBe("false");
+    expect(sidebarToggle().disabled).toBe(false);
+    expect(container.querySelector(".desktop-error")?.textContent).toBe(
+      "未能读取或保存侧栏偏好，请稍后重试。",
+    );
+    await act(async () => sidebarToggle().click());
+    expect(sidebar().dataset.collapsed).toBe("true");
+    expect(mock.settingsData.get(sidebarPreference)).toBe(true);
   });
   it("金融未安装时不启动金融运行时，旧金融提醒沿用综合入口", async () => {
     await act(async () => root.unmount());
