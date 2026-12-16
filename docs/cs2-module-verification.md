@@ -13,7 +13,7 @@ $cs2CheckConfig = (Resolve-Path 'dist/cs2-module-check-local01/tauri.json').Path
 pnpm --filter desktop tauri dev --config $cs2CheckConfig
 ```
 
-开发命令构建官方 `.wbpkg` 并启动桌面版。窗口标题应包含「CS2 验收」和后缀，应用标识为 `com.royce.workbench.cs2-check-local01`，测试数据在 `dist/cs2-module-check-local01/app/`。侧栏会出现「CS2 高光」。可以单独用 `pnpm cs2:package` 生成 `apps/desktop/src-tauri/bundled/cs2.wbpkg`。CS2 界面包 `0.1.11` 的版本由 `workbenches/cs2/manifest.json` 指定，随包的录制引擎继续使用 `0.1.10`。
+开发命令构建官方 `.wbpkg` 并启动桌面版。窗口标题应包含「CS2 验收」和后缀，应用标识为 `com.royce.workbench.cs2-check-local01`，测试数据在 `dist/cs2-module-check-local01/app/`。侧栏会出现「CS2 高光」。可以单独用 `pnpm cs2:package` 生成 `apps/desktop/src-tauri/bundled/cs2.wbpkg`。CS2 界面包 `0.1.12` 的版本由 `workbenches/cs2/manifest.json` 指定，随包的录制引擎使用 `0.1.10`。
 
 ## 向导界面
 
