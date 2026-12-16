@@ -10,9 +10,9 @@ async function settingsRepository() {
 
 export function useSidebarPreference(reportError: (error: unknown) => void) {
   const desktop = isTauri();
-  const [collapsed, setCollapsed] = useState(false);
-  const [ready, setReady] = useState(!desktop);
-  const [saving, setSaving] = useState(false);
+  const [state, setState] = useState({ collapsed: false, ready: !desktop, motion: false });
+  const desired = useRef(false);
+  const persisted = useRef(false);
   const writing = useRef(false);
   useEffect(() => {
     if (!desktop) return;
@@ -20,32 +20,49 @@ export function useSidebarPreference(reportError: (error: unknown) => void) {
     void settingsRepository()
       .then((settings) => settings.getValue(preferenceKey))
       .then((value) => {
-        if (current) setCollapsed(value === true);
+        if (!current) return;
+        const collapsed = value === true;
+        desired.current = collapsed;
+        persisted.current = collapsed;
+        setState({ collapsed, ready: true, motion: false });
       })
-      .catch(reportError)
-      .finally(() => {
-        if (current) setReady(true);
+      .catch((error: unknown) => {
+        if (!current) return;
+        reportError(error);
+        setState({ collapsed: false, ready: true, motion: false });
       });
     return () => {
       current = false;
     };
   }, [desktop, reportError]);
 
-  async function toggle() {
-    if (!ready || writing.current) return;
-    const next = !collapsed;
+  async function savePreference() {
     writing.current = true;
-    setSaving(true);
     try {
-      if (desktop) await (await settingsRepository()).setValue(preferenceKey, next);
-      setCollapsed(next);
+      const settings = await settingsRepository();
+      // 动画立即响应点击，写入按顺序提交，同一时刻只保存最新的目标宽度。
+      while (desired.current !== persisted.current) {
+        const next = desired.current;
+        await settings.setValue(preferenceKey, next);
+        persisted.current = next;
+      }
     } catch (error) {
+      const collapsed = persisted.current;
+      desired.current = collapsed;
+      setState({ collapsed, ready: true, motion: true });
       reportError(error);
     } finally {
       writing.current = false;
-      setSaving(false);
     }
   }
 
-  return { collapsed, toggleDisabled: !ready || saving, toggle };
+  function toggle() {
+    if (!state.ready) return;
+    const collapsed = !desired.current;
+    desired.current = collapsed;
+    setState({ collapsed, ready: true, motion: true });
+    if (desktop && !writing.current) void savePreference();
+  }
+
+  return { ...state, toggleDisabled: !state.ready, toggle };
 }

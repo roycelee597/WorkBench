@@ -36,7 +36,7 @@ export function GeneralWorkbench({
   const initialize = state.initialize;
   const [dateTarget, setDateTarget] = useState<HTMLSpanElement | null>(null);
   const [summaryTarget, setSummaryTarget] = useState<HTMLSpanElement | null>(null);
-  const [headerActionsTarget, setHeaderActionsTarget] = useState<HTMLDivElement | null>(null);
+  const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(null);
   const [calendarCreateRequested, setCalendarCreateRequested] = useState(false);
   const handleCalendarCreate = useCallback(() => setCalendarCreateRequested(false), []);
   if (state.page !== "calendar" && calendarCreateRequested) setCalendarCreateRequested(false);
@@ -118,27 +118,34 @@ export function GeneralWorkbench({
             className="general-page-header"
             title={isToday ? <span ref={setDateTarget} className="tabular-nums" /> : title}
             subtitle={
-              isToday ? <span ref={setSummaryTarget} className="tabular-nums" /> : undefined
+              isToday ? (
+                <span ref={setSummaryTarget} className="general-page-summary tabular-nums" />
+              ) : undefined
             }
             actions={
-              <>
-                <SegmentedList aria-label="综合工作台页签">
-                  {tabs.map(({ page, label, Icon }) => (
-                    <SegmentedTrigger
-                      key={page}
-                      value={page}
-                      disabled={state.busy}
-                      className="gap-1.5"
-                    >
-                      <Icon size={15} aria-hidden />
-                      {label}
-                    </SegmentedTrigger>
-                  ))}
-                </SegmentedList>
-                {!isToday && <div ref={setHeaderActionsTarget} className="min-w-0" />}
-              </>
+              <SegmentedList aria-label="综合工作台页签">
+                {tabs.map(({ page, label, Icon }) => (
+                  <SegmentedTrigger
+                    key={page}
+                    value={page}
+                    disabled={state.busy}
+                    className="gap-1.5"
+                  >
+                    <Icon size={15} aria-hidden />
+                    {label}
+                  </SegmentedTrigger>
+                ))}
+              </SegmentedList>
             }
           />
+          {!isToday && (
+            <div
+              ref={setToolbarTarget}
+              className="general-page-toolbar"
+              role="group"
+              aria-label={`${title}工具栏`}
+            />
+          )}
           {error}
           {tabs.map(({ page }) =>
             page === state.page ? null : <SegmentedPanel key={page} value={page} />,
@@ -158,7 +165,7 @@ export function GeneralWorkbench({
               </div>
             )}
             {state.page === "memos" ? (
-              <MemosPage headerActionsTarget={headerActionsTarget} />
+              <MemosPage headerActionsTarget={toolbarTarget} />
             ) : state.page === "calendar" ? (
               <Suspense
                 fallback={
@@ -171,7 +178,7 @@ export function GeneralWorkbench({
                   key={state.calendarNavigationVersion}
                   focus={state.calendarTarget}
                   visible={active}
-                  headerActionsTarget={headerActionsTarget}
+                  headerActionsTarget={toolbarTarget}
                   createRequested={calendarCreateRequested}
                   onCreateHandled={handleCalendarCreate}
                 />
@@ -189,7 +196,7 @@ export function GeneralWorkbench({
                   focus={state.reminderTarget}
                   createRequested={state.reminderCreate}
                   visible={active}
-                  headerActionsTarget={headerActionsTarget}
+                  headerActionsTarget={toolbarTarget}
                 />
               </Suspense>
             ) : (

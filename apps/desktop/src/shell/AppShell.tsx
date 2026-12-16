@@ -369,11 +369,13 @@ export function AppShell() {
     },
   ];
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-sidebar-ready={sidebar.ready}>
       <Sidebar
         collapsed={sidebar.collapsed}
+        ready={sidebar.ready}
+        motion={sidebar.motion}
         toggleDisabled={sidebar.toggleDisabled}
-        onToggle={() => void sidebar.toggle()}
+        onToggle={sidebar.toggle}
         workspaces={workspaces}
         utilities={utilities}
       />

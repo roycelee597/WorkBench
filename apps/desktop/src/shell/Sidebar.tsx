@@ -46,17 +46,21 @@ function SidebarLink({ item, collapsed }: { item: SidebarItem; collapsed: boolea
       onClick={item.onClick}
     >
       <AppIcon icon={item.icon} accent={item.accent} />
-      {!collapsed && <span className="sidebar-label">{item.label}</span>}
-      {!collapsed && Boolean(item.count) && (
-        <Badge variant="muted" aria-hidden="true">
-          {item.count}
-        </Badge>
-      )}
+      <span className="sidebar-copy sidebar-link-copy" aria-hidden={collapsed}>
+        <span className="sidebar-label">{item.label}</span>
+        {Boolean(item.count) && (
+          <Badge variant="muted" aria-hidden="true">
+            {item.count}
+          </Badge>
+        )}
+      </span>
     </button>
   );
-  if (!collapsed) return control;
   return (
-    <Tooltip content={item.label} side="right">
+    <Tooltip
+      content={collapsed ? item.label : <span className="sidebar-tooltip-placeholder" />}
+      side="right"
+    >
       {item.disabled ? <span className="sidebar-tip-anchor">{control}</span> : control}
     </Tooltip>
   );
@@ -64,12 +68,16 @@ function SidebarLink({ item, collapsed }: { item: SidebarItem; collapsed: boolea
 
 export function Sidebar({
   collapsed,
+  ready = true,
+  motion = true,
   toggleDisabled,
   onToggle,
   workspaces,
   utilities,
 }: {
   collapsed: boolean;
+  ready?: boolean;
+  motion?: boolean;
   toggleDisabled: boolean;
   onToggle: () => void;
   workspaces: SidebarItem[];
@@ -79,32 +87,45 @@ export function Sidebar({
   const renderItems = (items: SidebarItem[]): ReactNode =>
     items.map((item) => <SidebarLink key={item.id} item={item} collapsed={collapsed} />);
   return (
-    <aside className="app-sidebar" aria-label="工作台切换栏" data-collapsed={collapsed}>
+    <aside
+      className="app-sidebar"
+      aria-label="工作台切换栏"
+      data-collapsed={collapsed}
+      data-ready={ready}
+      data-motion={motion}
+    >
       <div className="brand">
         <span className="brand-mark" aria-label={collapsed ? "WorkBench" : undefined}>
           W
         </span>
-        {!collapsed && <strong>WorkBench</strong>}
+        <strong className="sidebar-copy" aria-hidden={collapsed}>
+          WorkBench
+        </strong>
       </div>
-      {!collapsed && <p className="sidebar-section-title">工作空间</p>}
+      <p className="sidebar-copy sidebar-section-title" aria-hidden={collapsed}>
+        工作空间
+      </p>
       <nav className="sidebar-workspaces" aria-label="工作台">
         {renderItems(workspaces)}
       </nav>
       <div className="sidebar-bottom">
         <nav aria-label="工作台工具">{renderItems(utilities)}</nav>
         <div className="sidebar-footer">
-          {!collapsed && <p>专注当下，慢慢来。</p>}
           <Tooltip content={label} side="right">
             <IconButton
               label={label}
               variant="ghost"
               disabled={toggleDisabled}
+              data-sidebar-toggle=""
               aria-expanded={!collapsed}
               onClick={onToggle}
             >
               <SidebarToggleIcon collapsed={collapsed} />
             </IconButton>
           </Tooltip>
+          <p className="sidebar-copy" aria-hidden={collapsed}>
+            专注当下，慢慢来。
+          </p>
         </div>
       </div>
     </aside>
