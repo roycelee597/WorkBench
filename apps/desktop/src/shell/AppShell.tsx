@@ -41,6 +41,7 @@ import { useModules } from "../runtime/use-modules";
 import { FinanceStartupPrompt } from "./FinanceStartupPrompt";
 import { Sidebar, type SidebarItem } from "./Sidebar";
 import { useSidebarPreference } from "./sidebar-preference";
+import { WindowTitleBar } from "./WindowTitleBar";
 
 const AiWorkbench = lazy(() =>
   import("@workbench/ai/page").then((module) => ({ default: module.AiWorkbench })),
@@ -369,13 +370,16 @@ export function AppShell() {
     },
   ];
   return (
-    <div className="app-shell" data-sidebar-ready={sidebar.ready}>
+    <div className="app-shell with-titlebar" data-sidebar-ready={sidebar.ready}>
+      <WindowTitleBar
+        collapsed={sidebar.collapsed}
+        toggleDisabled={sidebar.toggleDisabled}
+        onToggle={sidebar.toggle}
+      />
       <Sidebar
         collapsed={sidebar.collapsed}
         ready={sidebar.ready}
         motion={sidebar.motion}
-        toggleDisabled={sidebar.toggleDisabled}
-        onToggle={sidebar.toggle}
         workspaces={workspaces}
         utilities={utilities}
       />

@@ -61,6 +61,14 @@ pub fn exit_app(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
 }
 
 pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
+    // 隔离配置会替换整个窗口列表。主窗口在这些配置下也使用同一套标题栏。
+    if let Some(window) = app.get_webview_window("main")
+        && window.is_decorated()?
+    {
+        window.set_shadow(true)?;
+        window.set_decorations(false)?;
+    }
+
     let open = MenuItem::with_id(app, "open", "打开 WorkBench", true, None::<&str>)?;
     let new = MenuItem::with_id(app, "new-reminder", "新建提醒", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;

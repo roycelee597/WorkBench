@@ -48,6 +48,15 @@ const mock = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mock.invoke, isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mock.listen }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    isFocused: async () => true,
+    isMaximized: async () => false,
+    title: async () => "WorkBench",
+    onFocusChanged: async () => () => undefined,
+    onResized: async () => () => undefined,
+  }),
+}));
 vi.mock("@tauri-apps/plugin-autostart", () => ({
   enable: vi.fn(),
   disable: vi.fn(),
@@ -326,7 +335,7 @@ function sidebar() {
   return container.querySelector<HTMLElement>(".app-sidebar")!;
 }
 function sidebarToggle() {
-  return sidebar().querySelector<HTMLButtonElement>("[data-sidebar-toggle]")!;
+  return container.querySelector<HTMLButtonElement>(".window-title-bar [data-sidebar-toggle]")!;
 }
 async function tray(requests: string[]) {
   mock.invoke.mockImplementation(async (command: string) =>
@@ -369,12 +378,17 @@ describe("核心工作台与已安装模块的 Shell", () => {
       container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
     const general = item("综合工作台");
     const copy = general.querySelector(".sidebar-link-copy");
+    const control = sidebarToggle();
+    expect(control.closest(".window-title-bar")).not.toBeNull();
+    expect(sidebar().querySelector("[data-sidebar-toggle]")).toBeNull();
+    expect(sidebar().querySelector(".sidebar-footer p")?.textContent).toBe("专注当下，慢慢来。");
     expect(sidebar().dataset.collapsed).toBe("false");
     expect(sidebar().dataset.motion).toBe("false");
     await act(async () => sidebarToggle().click());
     expect(mock.settingsData.get(sidebarPreference)).toBe(true);
     expect(sidebar().dataset.collapsed).toBe("true");
     expect(sidebar().dataset.motion).toBe("true");
+    expect(sidebarToggle()).toBe(control);
     expect(item("综合工作台")).toBe(general);
     expect(general.querySelector(".sidebar-link-copy")).toBe(copy);
     expect(copy?.getAttribute("aria-hidden")).toBe("true");

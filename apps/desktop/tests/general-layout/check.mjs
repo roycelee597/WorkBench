@@ -6,7 +6,9 @@ import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 const preview = "http://127.0.0.1:14874";
-const output = resolve("dist/general-header-sidebar/browser");
+const output = resolve(
+  process.env.WORKBENCH_LAYOUT_OUTPUT ?? "dist/general-header-sidebar/browser",
+);
 const sizes = ["1280x800", "900x600"].filter(
   (size) => !process.argv[2] || process.argv[2] === size,
 );
@@ -239,10 +241,19 @@ try {
           const sidebar = document.querySelector(".app-sidebar");
           const main = document.querySelector(".app-main");
           const mainBounds = main.getBoundingClientRect();
+          const titlebar = document.querySelector(".window-title-bar");
+          const titlebarBounds = titlebar.getBoundingClientRect();
+          const titlebarSidebar = titlebar.querySelector(".window-title-bar-sidebar");
+          const sidebarCaption = titlebarSidebar.getBoundingClientRect();
+          const mainCaption = titlebar
+            .querySelector(".window-title-bar-main")
+            .getBoundingClientRect();
+          const toggle = titlebar.querySelector("[data-sidebar-toggle]");
           const iframe = main.querySelector("iframe");
           const frameBounds = iframe?.getBoundingClientRect();
           const copy = sidebar.querySelector(".sidebar-link-copy");
-          const iconSelectors = ".brand-mark, .sidebar-link .app-icon, [data-sidebar-toggle]";
+          const iconSelectors = ".sidebar-link .app-icon";
+          const dragAreas = [...document.querySelectorAll("[data-tauri-drag-region]")];
           return {
             milliseconds: position,
             width: sidebar.getBoundingClientRect().width,
@@ -251,7 +262,23 @@ try {
               !iframe ||
               (getComputedStyle(iframe).visibility === "visible" &&
                 frameBounds.left === mainBounds.left &&
-                frameBounds.right === mainBounds.right),
+                frameBounds.right === mainBounds.right &&
+                dragAreas.every((area) => area.getBoundingClientRect().bottom <= frameBounds.top) &&
+                document.elementFromPoint(
+                  frameBounds.x + frameBounds.width / 2,
+                  frameBounds.y + frameBounds.height / 2,
+                ) === iframe),
+            titlebar: {
+              height: titlebarBounds.height,
+              sidebarWidth: sidebarCaption.width,
+              mainX: mainCaption.x,
+              mainY: mainBounds.y,
+              toggleX: toggle.getBoundingClientRect().x,
+              draggableControl: [...titlebar.querySelectorAll("button")].some((button) =>
+                button.closest("[data-tauri-drag-region]"),
+              ),
+            },
+            brandX: sidebar.querySelector(".brand-mark").getBoundingClientRect().x,
             iconX: [...sidebar.querySelectorAll(iconSelectors)].map(
               (icon) => icon.getBoundingClientRect().x,
             ),
@@ -269,8 +296,19 @@ try {
     assert(samples[1].opacity > 0 && samples[1].opacity < 1, "文字应有淡变中间帧");
     for (const frame of samples) {
       assert.deepEqual(frame.iconX, samples[0].iconX, "过渡期间图标 x 坐标应保持一致");
+      assert.equal(frame.brandX, samples[0].brandX, "过渡期间品牌图标不得横移");
       assert.equal(frame.mainX, frame.width, "主内容区应贴合侧栏边缘");
-      assert(frame.iframeFillsMain, "过渡期间 iframe 应持续填满主内容区的宽度");
+      assert.equal(frame.titlebar.height, 40, "顶栏高度应为 40px");
+      assert.equal(frame.titlebar.sidebarWidth, frame.width, "顶栏与侧栏宽度应同步变化");
+      assert.equal(frame.titlebar.mainX, frame.mainX, "两段顶栏应贴合其下方区域");
+      assert.equal(frame.titlebar.mainY, 40, "主内容区应在顶栏下方开始");
+      assert.equal(frame.titlebar.toggleX, samples[0].titlebar.toggleX, "收展按钮不得横移");
+      assert(
+        frame.iconX.every((x) => x === frame.titlebar.toggleX),
+        "收展按钮的横坐标应与侧栏导航图标一致",
+      );
+      assert(!frame.titlebar.draggableControl, "窗口和侧栏按钮不得处于拖动区域");
+      assert(frame.iframeFillsMain, "iframe 应填满主内容宽度并接收指针事件");
       assert.equal(frame.whiteSpace, "nowrap");
     }
     await dom(() => {
@@ -477,6 +515,13 @@ try {
   await writeFile(join(output, "measurement.json"), JSON.stringify(results, null, 2) + "\n");
   for (const [key, value] of Object.entries(results)) {
     console.log(`${key} 页签 x/y/w/h`, value.positions.today.tab);
+    console.log(
+      `${key} 展开/收起按钮及图标 x`,
+      [value.collapse[0], value.collapse[2]].map(({ titlebar, iconX }) => [
+        titlebar.toggleX,
+        ...iconX,
+      ]),
+    );
   }
   console.log("侧栏过渡、启动偏好、减少动画、两个模块 iframe 均通过。截图在", output);
 } finally {
