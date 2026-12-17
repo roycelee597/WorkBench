@@ -53,6 +53,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     isFocused: async () => true,
     isMaximized: async () => false,
     title: async () => "WorkBench",
+    listen: async () => () => undefined,
     onFocusChanged: async () => () => undefined,
     onResized: async () => () => undefined,
   }),

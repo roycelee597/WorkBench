@@ -61,6 +61,7 @@ export function WindowTitleBar({
     let active = true;
     let focusEvents = 0;
     let resizeRequest = 0;
+    let titleRequest = 0;
     const listeners: Array<() => void> = [];
     const track = (unlisten: () => void) => {
       if (active) listeners.push(unlisten);
@@ -72,6 +73,12 @@ export function WindowTitleBar({
       const request = ++resizeRequest;
       const value = await appWindow.isMaximized();
       if (active && request === resizeRequest) setMaximized(value);
+    }
+    async function syncTitle() {
+      if (!active) return;
+      const request = ++titleRequest;
+      const value = await appWindow.title();
+      if (active && request === titleRequest && typeof value === "string") setTitle(value);
     }
     void appWindow
       .onResized(() => void syncMaximized().catch(reportWindowError))
@@ -91,10 +98,9 @@ export function WindowTitleBar({
       })
       .catch(reportWindowError);
     void appWindow
-      .title()
-      .then((value) => {
-        if (active && typeof value === "string") setTitle(value);
-      })
+      .listen("window-title-changed", () => void syncTitle().catch(reportWindowError))
+      .then(track)
+      .then(syncTitle)
       .catch(reportWindowError);
     return () => {
       active = false;

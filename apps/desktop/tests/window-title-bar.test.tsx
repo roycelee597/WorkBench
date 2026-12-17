@@ -8,6 +8,7 @@ const mock = vi.hoisted(() => ({
   desktop: true,
   focus: undefined as ((event: { payload: boolean }) => void) | undefined,
   resize: undefined as (() => void) | undefined,
+  titleChanged: undefined as (() => void) | undefined,
   minimize: vi.fn(async () => undefined),
   toggleMaximize: vi.fn(async () => undefined),
   close: vi.fn(async () => undefined),
@@ -16,6 +17,7 @@ const mock = vi.hoisted(() => ({
   title: vi.fn(async () => "WorkBench"),
   unlistenFocus: vi.fn(),
   unlistenResize: vi.fn(),
+  unlistenTitle: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mock.desktop }));
@@ -29,6 +31,11 @@ vi.mock("@tauri-apps/api/window", () => ({
     async onResized(listen: NonNullable<typeof mock.resize>) {
       mock.resize = listen;
       return mock.unlistenResize;
+    },
+    async listen(event: string, listen: NonNullable<typeof mock.titleChanged>) {
+      expect(event).toBe("window-title-changed");
+      mock.titleChanged = listen;
+      return mock.unlistenTitle;
     },
   }),
 }));
@@ -57,6 +64,7 @@ beforeEach(() => {
   mock.desktop = true;
   mock.focus = undefined;
   mock.resize = undefined;
+  mock.titleChanged = undefined;
   mock.title.mockResolvedValue("WorkBench");
   mock.isFocused.mockResolvedValue(true);
   mock.isMaximized.mockResolvedValue(false);
@@ -132,6 +140,27 @@ describe("自绘窗口标题栏", () => {
     );
   });
 
+  it("收到标题变化后立即刷新，旧查询结果不能覆盖新标题", async () => {
+    let resolveOriginalTitle!: (title: string) => void;
+    const originalTitle = new Promise<string>((resolve) => {
+      resolveOriginalTitle = resolve;
+    });
+    mock.title.mockReturnValueOnce(originalTitle);
+    await render();
+
+    mock.title.mockResolvedValue("WorkBench · 日程验收");
+    await act(async () => mock.titleChanged?.());
+    const label = () => container.querySelector(".window-title-bar-label");
+    expect(label()?.textContent).toBe("WorkBench · 日程验收");
+
+    await act(async () => resolveOriginalTitle("WorkBench · 过期标题"));
+    expect(label()?.textContent).toBe("WorkBench · 日程验收");
+
+    mock.title.mockResolvedValue("WorkBench");
+    await act(async () => mock.titleChanged?.());
+    expect(label()).toBeNull();
+  });
+
   it("收展侧栏时复用左侧按钮并更新无障碍属性", async () => {
     await render();
     const control = button("收起侧栏");
@@ -154,6 +183,7 @@ describe("自绘窗口标题栏", () => {
     await act(async () => root.render(null));
     expect(mock.unlistenFocus).toHaveBeenCalledTimes(1);
     expect(mock.unlistenResize).toHaveBeenCalledTimes(1);
+    expect(mock.unlistenTitle).toHaveBeenCalledTimes(1);
   });
 
   it("在浏览器预览中提供侧栏按钮", async () => {

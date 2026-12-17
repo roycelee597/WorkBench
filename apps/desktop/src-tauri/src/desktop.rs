@@ -62,11 +62,13 @@ pub fn exit_app(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
 
 pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     // 隔离配置会替换整个窗口列表。主窗口在这些配置下也使用同一套标题栏。
-    if let Some(window) = app.get_webview_window("main")
-        && window.is_decorated()?
-    {
-        window.set_shadow(true)?;
-        window.set_decorations(false)?;
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_decorated()? {
+            window.set_shadow(true)?;
+            window.set_decorations(false)?;
+        }
+        #[cfg(windows)]
+        window_title::observe(&window);
     }
 
     let open = MenuItem::with_id(app, "open", "打开 WorkBench", true, None::<&str>)?;
@@ -97,4 +99,57 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+mod window_title {
+    use super::{AppHandle, Emitter, Manager, WebviewWindow};
+    use tauri::EventTarget;
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{WM_NCDESTROY, WM_SETTEXT},
+        },
+    };
+
+    pub(super) fn observe(window: &WebviewWindow) {
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        let app = Box::into_raw(Box::new(window.app_handle().clone()));
+        // setup 在窗口线程上运行。回调持有指针直至窗口销毁。
+        if unsafe { SetWindowSubclass(hwnd.0, Some(on_message), 0, app as usize) } == 0 {
+            unsafe { drop(Box::from_raw(app)) };
+            eprintln!("无法监听主窗口标题变化");
+        }
+    }
+
+    unsafe extern "system" fn on_message(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        subclass: usize,
+        reference: usize,
+    ) -> LRESULT {
+        // 先克隆句柄，默认处理可能同步进入另一条窗口消息。
+        let app =
+            (message == WM_SETTEXT).then(|| unsafe { (&*(reference as *const AppHandle)).clone() });
+        if message == WM_NCDESTROY
+            && unsafe { RemoveWindowSubclass(hwnd, Some(on_message), subclass) } != 0
+        {
+            unsafe { drop(Box::from_raw(reference as *mut AppHandle)) };
+        }
+        let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+        if result != 0
+            && let Some(app) = app
+        {
+            // 在回调外发送事件，避免在原生消息处理期间重入 WebView。
+            tauri::async_runtime::spawn(async move {
+                let _ = app.emit_to(EventTarget::window("main"), "window-title-changed", ());
+            });
+        }
+        result
+    }
 }
