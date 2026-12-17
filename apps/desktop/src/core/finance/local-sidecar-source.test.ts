@@ -62,6 +62,10 @@ describe("金融引擎协议和更新状态", () => {
       index: "000688.SH",
     };
     expect(parseEngineEvent(JSON.stringify(progress))).toEqual(progress);
+    const dividend = { ...progress, index: "H30269.CSI" };
+    expect(parseEngineEvent(JSON.stringify(dividend))).toEqual(dividend);
+    expect(parseEngineEvent(JSON.stringify({ ...dividend, index: "H30269.SH" }))).toBeUndefined();
+    expect(parseEngineEvent(JSON.stringify({ ...dividend, index: "H30268.CSI" }))).toBeUndefined();
     expect(parseEngineEvent(JSON.stringify({ ...progress, index: "UNKNOWN" }))).toBeUndefined();
     expect(parseEngineEvent(JSON.stringify({ ...progress, index: undefined }))).toBeUndefined();
     expect(

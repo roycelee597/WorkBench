@@ -5,6 +5,8 @@ from ..errors import EngineError
 from ..sources.tushare import TushareClient
 
 FIELDS = ["ts_code", "trade_date", "pe", "pe_ttm", "pb"]
+# 已知起点之前无需向主数据源请求这个指数。
+HISTORY_STARTS = {"H30269.CSI": 20131219}
 
 
 def refresh(

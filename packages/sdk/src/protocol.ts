@@ -15,6 +15,7 @@ export {
   FINANCE_VALUATION_INDICES,
   isValuationIndex,
   outsideFinanceThreshold,
+  parseFinanceValuationSeriesKey,
 } from "./finance-protocol";
 
 export const MODULE_PROTOCOL = "workbench-module-v1";

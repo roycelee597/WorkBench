@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { isValuationIndex } from "@workbench/sdk";
+import { parseFinanceValuationSeriesKey } from "@workbench/sdk";
 import type { FinanceModuleSnapshot, FinanceTokenStatus, FinancePreferences } from "@workbench/sdk";
 import { createStore } from "zustand/vanilla";
 import { sequenceModuleWrite, isModuleRemoving } from "../../runtime/module-api";
@@ -106,18 +106,14 @@ export const financeOperations = {
     return financeThresholds.list();
   },
   async saveThreshold(fields: ThresholdInput, id?: string) {
-    const indicator = (await source.listIndicators()).find(({ id }) => id === fields.indicator_id);
-    const valuation =
-      fields.indicator_id === "index_valuation" &&
-      /^valuation\.([0-9]{6}\.(?:SH|SZ))\.(?:pe_ttm|pb)\.(?:raw|pct_5y|pct_10y|pct_all)$/.exec(
-        fields.series_key,
-      );
     // 升级后首次更新前，旧缓存的元数据可能还没有列出所有指数。
-    if (
-      !indicator?.series.some(({ key }) => key === fields.series_key) &&
-      !isValuationIndex(valuation ? valuation[1] : null)
-    )
-      throw new Error("请选择当前指标下的有效序列");
+    const validSeries =
+      fields.indicator_id === "index_valuation"
+        ? parseFinanceValuationSeriesKey(fields.series_key) !== undefined
+        : (await source.listIndicators())
+            .find(({ id }) => id === fields.indicator_id)
+            ?.series.some(({ key }) => key === fields.series_key);
+    if (!validSeries) throw new Error("请选择当前指标下的有效序列");
     const { financeThresholds } = await financeData();
     if (id) await financeThresholds.update(id, fields);
     else await financeThresholds.create(fields);
