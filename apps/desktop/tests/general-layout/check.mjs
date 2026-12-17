@@ -167,6 +167,40 @@ try {
     if (name) await writeFile(join(output, `${name}.jpg`), Buffer.from(data, "base64"));
     return data;
   }
+  async function assertTitlebarSeam(sidebarWidth) {
+    const { data } = await call("Page.captureScreenshot", {
+      format: "png",
+      clip: { x: 0, y: 38, width: sidebarWidth + 9, height: 4, scale: 1 },
+    });
+    const { sidebar, main } = await dom(
+      async (image, width) => {
+        const frame = new Image();
+        frame.src = `data:image/png;base64,${image}`;
+        await frame.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = frame.width;
+        canvas.height = frame.height;
+        const context = canvas.getContext("2d");
+        context.drawImage(frame, 0, 0);
+        const palette = getComputedStyle(document.documentElement);
+        function matchesSurface(x, token) {
+          context.fillStyle = palette.getPropertyValue(token);
+          context.fillRect(0, 0, 1, 1);
+          const expected = context.getImageData(0, 0, 1, 1).data;
+          const pixels = context.getImageData(x, 0, 1, frame.height).data;
+          return pixels.every((component, index) => component === expected[index % 4]);
+        }
+        return {
+          sidebar: matchesSurface(52, "--sidebar"),
+          main: matchesSurface(width + 8, "--background"),
+        };
+      },
+      data,
+      sidebarWidth,
+    );
+    assert(sidebar, "顶栏左段和侧栏交界处应连续使用侧栏底色");
+    assert(main, "顶栏右段和主内容交界处应连续使用页面底色");
+  }
   async function selectPage(page) {
     await dom((name) => {
       const tab = [...document.querySelectorAll(".general-page-header [role=tab]")].find(
@@ -351,6 +385,7 @@ try {
     for (const theme of themes) {
       const prefix = `${size}-${theme}`;
       await navigate(theme, prefix);
+      await assertTitlebarSeam(224);
       const positions = {};
       for (const page of pages) {
         positions[page.id] = await selectPage(page);
@@ -385,6 +420,7 @@ try {
       );
       const montage = size === "900x600";
       const collapse = await sampleTransition(true, 200, montage);
+      await assertTitlebarSeam(64);
       if (montage) {
         const image = await dom(async (frames) => {
           const canvas = document.createElement("canvas");
@@ -523,7 +559,7 @@ try {
       ]),
     );
   }
-  console.log("侧栏过渡、启动偏好、减少动画、两个模块 iframe 均通过。截图在", output);
+  console.log("标题栏背景、侧栏过渡、启动偏好、减少动画、两个模块 iframe 均通过。截图在", output);
 } finally {
   socket?.close();
   browser.kill();

@@ -2,11 +2,21 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: var(--space-10) minmax(0, 1fr);
+  background: var(--background);
+}
+
+/* 侧栏底色跨两行绘制，让标题栏和导航共享同一块背景。 */
+.app-shell.with-titlebar::before {
+  content: "";
+  grid-area: 1 / 1 / -1 / 2;
+  background: var(--sidebar);
+  pointer-events: none;
 }
 
 .with-titlebar > .app-sidebar {
   grid-area: 2 / 1;
-  border-inline-end: 0;
+  border: 0;
+  background: transparent;
 }
 
 .with-titlebar .sidebar-footer {
@@ -43,7 +53,6 @@
   align-items: center;
   min-inline-size: 0;
   padding-inline-start: calc(var(--space-2) * 2 + 2px);
-  background: var(--sidebar);
 }
 
 .window-sidebar-drag {
@@ -63,7 +72,6 @@
 .window-title-bar-main {
   display: flex;
   min-inline-size: 0;
-  background: var(--background);
 }
 
 .window-title-bar-caption {
