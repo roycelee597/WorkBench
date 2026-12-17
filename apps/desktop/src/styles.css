@@ -143,10 +143,10 @@
 
 :root.dark,
 .palette-dark {
-  --background: #121722;
-  --card: #191f2c;
-  --muted: #232c3d;
-  --sidebar: #151b27;
+  --background: #181818;
+  --card: #212121;
+  --muted: #262626;
+  --sidebar: #141414;
   --app-icon-blue-foreground: #93b8ff;
   --app-icon-blue-subtle: #23385c;
   --app-icon-violet-foreground: #c7a3ff;
@@ -165,19 +165,19 @@
   --app-icon-pink-subtle: #42293c;
   --app-icon-slate-foreground: #b7c7de;
   --app-icon-slate-subtle: #2a374a;
-  --border: #344052;
-  --divider: #2e3849;
-  --input: #7787a1;
-  --foreground: #ecf1fa;
-  --muted-foreground: #bac6da;
-  --subtle-foreground: #9eacc1;
+  --border: #2a2a2a;
+  --divider: #232323;
+  --input: #747474;
+  --foreground: #ececec;
+  --muted-foreground: #a3a3a3;
+  --subtle-foreground: #929292;
   --primary: #8bb3ff;
   --primary-hover: #a7c7ff;
   --primary-active: #729cef;
-  --primary-foreground: #101827;
-  --primary-subtle: #203357;
+  --primary-foreground: #141414;
+  --primary-subtle: #2a2a2a;
   --accent: var(--primary-subtle);
-  --selected-border: #4268a7;
+  --selected-border: #737373;
   --ring: #8bb3ff;
   --success: #91e1af;
   --success-subtle: #18372a;
@@ -187,7 +187,7 @@
   --destructive-subtle: #452532;
   --destructive-strong: #ffb1a5;
   --destructive-strong-foreground: #351713;
-  --overlay: rgb(5 9 17 / 65%);
+  --overlay: rgb(0 0 0 / 65%);
   --elevation-sm: 0 1px 3px rgb(0 0 0 / 12%);
   --elevation-md: 0 4px 12px rgb(0 0 0 / 20%);
   --elevation-lg: 0 8px 24px rgb(0 0 0 / 25%);
@@ -398,6 +398,21 @@ button:disabled {
   width: 3px;
   background: var(--primary);
   border-radius: var(--corner-full);
+}
+:root.dark .sidebar-link:hover:enabled {
+  background: var(--muted);
+}
+:root.dark .sidebar-link:active:enabled,
+:root.dark .sidebar-link.selected,
+:root.dark .sidebar-link.selected:hover:enabled,
+:root.dark [data-slot="tabs-trigger"][data-state="active"],
+:root.dark .calendar-views button:enabled:active,
+:root.dark .calendar-views button.selected {
+  background: var(--primary-subtle);
+  color: var(--foreground);
+}
+:root.dark .sidebar-link.selected::before {
+  background: var(--subtle-foreground);
 }
 .sidebar-bottom {
   margin-top: auto;

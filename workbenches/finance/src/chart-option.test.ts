@@ -38,14 +38,14 @@ const palettes: Record<"light" | "dark", Record<string, string>> = {
     "--primary-subtle": "#e2f5ea",
   },
   dark: {
-    "--foreground": "#ecf1fa",
-    "--border": "#344052",
+    "--foreground": "#ececec",
+    "--border": "#2a2a2a",
     "--primary": "#90dfa9",
-    "--subtle-foreground": "#9eacc1",
+    "--subtle-foreground": "#929292",
     "--destructive": "#ffacb6",
     "--destructive-subtle": "#452532",
     "--warning": "#ffd085",
-    "--card": "#191f2c",
+    "--card": "#212121",
     "--primary-subtle": "#1c392d",
   },
 };

@@ -91,8 +91,8 @@ const preferences = new Map([
 ]);
 const rows = { events, reminders, memos };
 const modules = [
-  ["cs2", "CS2 高光", "0.1.11", "crosshair", "orange"],
-  ["finance", "金融指标", "0.1.3", "line-chart", "green"],
+  ["cs2", "CS2 高光", "0.1.12", "crosshair", "orange"],
+  ["finance", "金融指标", "0.1.4", "line-chart", "green"],
 ].map(([key, name, version, icon, accent]) => ({
   manifest: {
     id: `com.royce.workbench.${key}`,
@@ -143,6 +143,9 @@ globalThis.__TAURI_INTERNALS__ = {
       });
     }
     if (command === "module_list") return { modules, pending: [], officialErrors: {} };
+    if (command === "plugin:window|title") return "WorkBench";
+    if (command === "plugin:window|is_focused") return true;
+    if (command === "plugin:window|is_maximized") return false;
     if (command === "plugin:event|listen") return ++callback;
     if (command === "take_quick_requests" || command === "take_shell_requests") return [];
     if (command === "plugin:autostart|is_enabled") return false;
