@@ -201,4 +201,16 @@ describe("金融成品 CSS 的设计变量", () => {
       expect(Number.parseFloat(value), dimension).toBeGreaterThanOrEqual(32);
     }
   });
+
+  it("待补齐使用 24 像素点击区域和次要文字色", () => {
+    const rules = styleRules();
+    const selector = ".finance-partial-notice-trigger";
+    const style = rules.find((rule) => hasSelector(rule, selector))?.style;
+    for (const dimension of ["min-width", "height"]) {
+      expect(style?.getPropertyValue(dimension).trim(), dimension).toBe("var(--space-6)");
+    }
+    expect(rootTokens(rules, false).get("--space-6")).toBe("1.5rem");
+    expect(style?.getPropertyValue("font-size").trim()).toBe("var(--type-12)");
+    expect(style?.getPropertyValue("color").trim()).toBe("var(--subtle-foreground)");
+  });
 });

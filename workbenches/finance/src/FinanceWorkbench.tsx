@@ -9,6 +9,7 @@ import {
   useFinanceUpdate,
 } from "./api";
 import { FinanceDashboard, type FinanceDashboardData } from "./FinanceDashboard";
+import { FinanceInfoPopover } from "./FinanceInfoPopover";
 import { financeDate } from "./series-view";
 
 const stages = {
@@ -38,7 +39,6 @@ export function FinanceWorkbench({
   const runtimeError = useFinanceState((state) => state.error);
   const { status: cache } = useFinanceCache(api.cacheStatus);
   const [actionError, setActionError] = useState<string>();
-  const [partialOpen, setPartialOpen] = useState(false);
   const [updateMenuOpen, setUpdateMenuOpen] = useState(false);
   const busy = update.status === "running" || update.status === "already_running";
   const partial = update.status === "partial";
@@ -120,6 +120,22 @@ export function FinanceWorkbench({
             <span className="finance-data-through">
               数据截至 {date ? financeDate(date).slice(5) : "—"}
             </span>
+            {partial && !failure && (
+              <FinanceInfoPopover
+                label="部分数据待补齐"
+                panelLabel="数据待补齐详情"
+                triggerClassName="finance-partial-notice-trigger"
+                triggerContent={
+                  <span aria-hidden="true">
+                    <span className="finance-partial-notice-full">部分数据待补齐</span>
+                    <span className="finance-partial-notice-compact">待补齐</span>
+                  </span>
+                }
+              >
+                <strong className="finance-partial-notice-title">部分数据待补齐</strong>
+                {diagnostic?.message ?? "下次更新会继续补齐缺失的交易日。"}
+              </FinanceInfoPopover>
+            )}
             <IconButton ref={settingsButton} label="金融设置" onClick={() => openSettings()}>
               <AppIcon icon="settings" accent="slate" />
             </IconButton>
@@ -138,18 +154,6 @@ export function FinanceWorkbench({
                 去设置
               </Button>
             </div>
-          </div>
-        ) : partial ? (
-          <div className="finance-status-partial">
-            <button
-              type="button"
-              aria-expanded={partialOpen}
-              onClick={() => setPartialOpen((value) => !value)}
-            >
-              部分数据待补齐
-              <span aria-hidden="true">{partialOpen ? " ▴" : " ▾"}</span>
-            </button>
-            {partialOpen && <p>{diagnostic?.message ?? "下次更新会继续补齐缺失的交易日。"}</p>}
           </div>
         ) : null}
       </header>
