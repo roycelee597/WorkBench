@@ -130,6 +130,29 @@ it("沪深300按自身覆盖区间补开市日，忽略休市日和其他指数"
   ]);
 });
 
+it.each(FINANCE_VALUATION_INDICES)(
+  "指数 $label 叠加只返回自身收盘和开市日缺口",
+  async ({ value }) => {
+    const index = FINANCE_VALUATION_INDICES.findIndex((item) => item.value === value);
+    setCache(`CREATE TABLE index_daily (
+      ts_code TEXT, trade_date INTEGER, close REAL, source TEXT DEFAULT 'tushare', PRIMARY KEY (ts_code, trade_date)
+    ) WITHOUT ROWID;
+    INSERT INTO trade_calendar VALUES (20131112,1), (20131113,1), (20131114,1), (20131115,1);
+    INSERT INTO index_daily (ts_code,trade_date,close) VALUES
+      ${FINANCE_VALUATION_INDICES.map(
+        ({ value: code }, ordinal) =>
+          `('${code}',20131112,${1000 + ordinal}), ('${code}',20131114,${2000 + ordinal})`,
+      ).join(",")};
+    INSERT INTO index_daily (ts_code,trade_date,close) VALUES ('other',20131115,3999);`);
+
+    expect(await new FinanceReader().getOverlay(value)).toEqual([
+      { trade_date: 20131112, value: 1000 + index, extra_json: null },
+      { trade_date: 20131113, value: null, extra_json: null },
+      { trade_date: 20131114, value: 2000 + index, extra_json: null },
+    ]);
+  },
+);
+
 it("使用原生固定路径连接，不向 SQL 插件提交文件路径", async () => {
   const key = "sqlite:finance-read-only";
   vi.mocked(invoke).mockResolvedValueOnce({ key, bytes: 4096 });
