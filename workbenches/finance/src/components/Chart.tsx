@@ -10,7 +10,7 @@ import {
   TooltipComponent,
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import { overlayName, type FinanceChartOption } from "../chart-option";
+import type { FinanceChartOption } from "../chart-option";
 
 use([
   LineChart,
@@ -26,10 +26,12 @@ use([
 export function Chart({
   option,
   label,
+  overlayName,
   onOverlay,
 }: {
   option: FinanceChartOption;
   label: string;
+  overlayName: string;
   onOverlay: (enabled: boolean) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
@@ -60,16 +62,16 @@ export function Chart({
         event.name !== overlayName ||
         !("selected" in event) ||
         !event.selected ||
-        typeof event.selected !== "object" ||
-        !(overlayName in event.selected)
+        typeof event.selected !== "object"
       )
         return;
-      onOverlay(event.selected[overlayName] === true);
+      const visible = (event.selected as Record<string, unknown>)[overlayName];
+      if (typeof visible === "boolean") onOverlay(visible);
     }
     instance.on("legendselectchanged", selected);
     return () => {
       if (!instance.isDisposed()) instance.off("legendselectchanged", selected);
     };
-  }, [onOverlay]);
+  }, [onOverlay, overlayName]);
   return <div ref={container} role="img" aria-label={label} className="finance-chart" />;
 }

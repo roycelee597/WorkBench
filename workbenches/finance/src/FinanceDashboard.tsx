@@ -18,7 +18,7 @@ import {
 import type { FinancePoint, FinanceModuleThreshold as FinanceThreshold } from "@workbench/sdk";
 import { FINANCE_VALUATION_INDICES } from "@workbench/sdk";
 import type { financeApi } from "./api";
-import { buildChartOption } from "./chart-option";
+import { buildChartOption, overlaySeriesName } from "./chart-option";
 import { Chart } from "./components/Chart";
 import { IndicatorInfo } from "./IndicatorInfo";
 import { ThresholdDrawer } from "./ThresholdDrawer";
@@ -313,11 +313,17 @@ export function FinanceDashboard({
     ),
   );
   const overlayOn = Boolean(meta?.views?.overlay_hs300 && prefs.overlay);
+  const valuationIndex = choice?.index;
+  const overlayIndex = valuationIndex?.value;
+  const overlayLabel = valuationIndex?.label ?? FINANCE_VALUATION_INDICES[0].label;
   const overlay = useRequest(
-    useCallback(
-      () => (overlayOn ? api.getOverlay() : Promise.resolve([])),
-      [api, overlayOn, revision],
-    ),
+    useCallback(async () => {
+      if (!overlayOn) return undefined;
+      const points = overlayIndex
+        ? await api.getOverlay({ index: overlayIndex })
+        : await api.getOverlay();
+      return { index: overlayIndex, points };
+    }, [api, overlayIndex, overlayOn, revision]),
   );
   const points = series.value?.find((item) => item.key === key)?.points ?? emptyPoints;
   const rawPoints = series.value?.find((item) => item.key === rawKey)?.points ?? emptyPoints;
@@ -355,12 +361,16 @@ export function FinanceDashboard({
   const percent = choice?.percent ?? false;
   const percentile = choice?.view === "percentile";
   const decimals = choice?.decimals ?? 1;
-  const overlayPoints = overlayOn ? (overlay.value ?? emptyPoints) : emptyPoints;
+  const overlayPoints =
+    overlayOn && overlay.value?.index === overlayIndex
+      ? (overlay.value?.points ?? emptyPoints)
+      : emptyPoints;
   const option = useMemo(
     () =>
       last != null && visible.some((point) => point.value != null)
         ? buildChartOption(visible, overlayPoints, chartThresholds, {
             name: monthly ? "月均" : title,
+            valuationIndexName: valuationIndex?.label,
             percent,
             percentile,
             decimals,
@@ -375,6 +385,7 @@ export function FinanceDashboard({
       chartThresholds,
       monthly,
       title,
+      valuationIndex,
       percent,
       percentile,
       decimals,
@@ -387,7 +398,7 @@ export function FinanceDashboard({
     catalog.error ??
     series.error ??
     recent.error ??
-    overlay.error ??
+    (overlayOn && !overlay.pending ? overlay.error : undefined) ??
     initial.error ??
     savedThresholds.error ??
     saveError;
@@ -568,12 +579,17 @@ export function FinanceDashboard({
                       checked={prefs.overlay}
                       onChange={(event) => setOverlay(event.target.checked)}
                     />
-                    叠加沪深300
+                    {`叠加${overlayLabel}`}
                   </label>
                 )}
               </div>
               {option ? (
-                <Chart option={option} label={title + "的历史折线图"} onOverlay={setOverlay} />
+                <Chart
+                  option={option}
+                  label={title + "的历史折线图"}
+                  overlayName={overlaySeriesName(overlayLabel)}
+                  onOverlay={setOverlay}
+                />
               ) : (
                 <p className="finance-chart-empty" role="status">
                   {loading || busy

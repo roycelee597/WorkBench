@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   FINANCE_VALUATION_INDICES,
   type FinanceIndicator,
   type FinanceModuleSnapshot,
   type FinanceModuleThreshold,
+  type FinancePoint,
   type FinancePreferences,
 } from "@workbench/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,8 +17,17 @@ import type { FinanceChartOption } from "./chart-option";
 vi.mock("./components/Chart", () => ({
   Chart: ({ label, option }: { label: string; option: FinanceChartOption }) => {
     const primary = Array.isArray(option.series) ? option.series[0] : option.series;
+    const overlay = Array.isArray(option.series) ? option.series[1] : undefined;
     const lines = primary?.markLine?.data ?? [];
-    return <div role="img" aria-label={label} data-lines={JSON.stringify(lines)} />;
+    return (
+      <div
+        role="img"
+        aria-label={label}
+        data-lines={JSON.stringify(lines)}
+        data-overlay-name={overlay?.name}
+        data-overlay-points={JSON.stringify(overlay?.data ?? [])}
+      />
+    );
   },
 }));
 
@@ -27,6 +37,7 @@ const top5: FinanceIndicator = {
   group: "交易拥挤",
   order: 10,
   unit: "percent",
+  views: { monthly_avg: true, overlay_hs300: true },
   series: [{ key: "top5_turnover_share", label: "日值", primary: true }],
   description_md: "**口径**：用合成数据验证摘要。\n**解读**：只有展开后才可见的全文。",
 };
@@ -36,6 +47,7 @@ const valuation: FinanceIndicator = {
   group: "估值",
   order: 30,
   unit: "percent",
+  views: { overlay_hs300: true },
   series: [],
   // 模拟升级后仍只有三个指数的旧缓存。
   dimensions: {
@@ -132,6 +144,7 @@ function fixture(
         id: "new_high_60d_share",
         name: "创60日新高占比",
         order: 20,
+        views: { overlay_hs300: true },
         series: [{ key: "new_high_60d_share", label: "日值" }],
       },
       valuation,
@@ -139,7 +152,7 @@ function fixture(
     cacheStatus: vi.fn(async () => ({ bytes: 0, firstDate: 20100101, latestDate: 20261106 })),
     getRecent: vi.fn(async (keys: string[]) => rows(keys)),
     getSeries: vi.fn(async (keys: string[]) => rows(keys, true)),
-    getOverlay: vi.fn(async () => []),
+    getOverlay: vi.fn<typeof financeApi.getOverlay>(async () => []),
     loadPreferences: vi.fn(async () => prefs),
     savePreference: vi.fn(async (field: string, value: unknown) => {
       prefs = readPreferences({ ...prefs, [field]: value });
@@ -229,6 +242,69 @@ describe("金融指标向导", () => {
       [dividendIndex]: 20190102,
     });
     await screen.findByText("数据不足10年（自2019-01起）");
+  });
+
+  it.each(FINANCE_VALUATION_INDICES)("$label 叠加自己的收盘线", async ({ value, label }) => {
+    const api = fixture({ indicator: valuation.id, valuationIndex: value });
+    api.getOverlay.mockResolvedValue([{ trade_date: 20261106, value: 3400, extra_json: null }]);
+    const chart = await screen.findByRole("img", {
+      name: `${label} · PE-TTM · 10年分位的历史折线图`,
+    });
+    expect(screen.getByRole("checkbox", { name: `叠加${label}`, checked: true })).toBeTruthy();
+    await waitFor(() => expect(chart.getAttribute("data-overlay-name")).toBe(`${label} 收盘`));
+    expect(api.getOverlay).toHaveBeenCalledWith({ index: value });
+  });
+
+  it.each([
+    ["top5_turnover_share", "前5%成交额占比"],
+    ["new_high_60d_share", "创60日新高占比"],
+  ])("%s 保留沪深300 叠加和共享开关", async (indicator, label) => {
+    const api = fixture({ indicator });
+    api.getOverlay.mockResolvedValue([{ trade_date: 20261106, value: 3400, extra_json: null }]);
+    const chart = await screen.findByRole("img", { name: `${label}的历史折线图` });
+    const toggle = screen.getByRole("checkbox", { name: "叠加沪深300", checked: true });
+    await waitFor(() => expect(chart.getAttribute("data-overlay-name")).toBe("沪深300 收盘"));
+    expect(api.getOverlay).toHaveBeenCalledWith();
+    fireEvent.click(toggle);
+    expect(chart.getAttribute("data-overlay-name")).toBeNull();
+    expect(api.savePreference).toHaveBeenCalledWith("overlay", false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(chart.getAttribute("data-overlay-name")).toBe("沪深300 收盘"));
+    expect(api.savePreference).toHaveBeenCalledWith("overlay", true);
+  });
+
+  it("切换时隐藏旧收盘曲线，延迟响应也不会覆盖当前指数", async () => {
+    const api = fixture({ indicator: valuation.id, valuationIndex: "000300.SH" });
+    let resolveOld!: (points: FinancePoint[]) => void;
+    const slow = new Promise<FinancePoint[]>((resolve) => {
+      resolveOld = resolve;
+    });
+    api.getOverlay.mockImplementation(async (request) => {
+      if (request?.index === "000688.SH") return slow;
+      return [
+        {
+          trade_date: 20261106,
+          value: request?.index === dividendIndex ? 5900 : 4400,
+          extra_json: null,
+        },
+      ];
+    });
+    const initial = await screen.findByRole("img", { name: /^沪深300.*历史折线图$/ });
+    await waitFor(() => expect(initial.getAttribute("data-overlay-name")).toBe("沪深300 收盘"));
+    const chooseIndex = async (name: string) => {
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "选择指数" }), { key: "Enter" });
+      fireEvent.click(await screen.findByRole("option", { name }));
+    };
+    await chooseIndex("科创50");
+    const pending = await screen.findByRole("img", { name: /^科创50.*历史折线图$/ });
+    expect(pending.getAttribute("data-overlay-name")).toBeNull();
+    expect(api.getOverlay).toHaveBeenCalledWith({ index: "000688.SH" });
+    await chooseIndex("红利低波");
+    const current = await screen.findByRole("img", { name: /^红利低波.*历史折线图$/ });
+    await waitFor(() => expect(current.getAttribute("data-overlay-name")).toBe("红利低波 收盘"));
+    await act(async () => resolveOld([{ trade_date: 20261106, value: 1299, extra_json: null }]));
+    expect(current.getAttribute("data-overlay-points")).toContain("5900");
+    expect(current.getAttribute("data-overlay-points")).not.toContain("1299");
   });
 
   it("红利低波可添加阈值并在数值、目录、指数选项与当前图表标记越线", async () => {
@@ -476,7 +552,7 @@ describe("顶部更新状态", () => {
     expect(api.cancelUpdate).toHaveBeenCalledOnce();
   });
 
-  it("估值回填显示独立计数及当前指数", async () => {
+  it("指数回填显示独立计数及当前指数", async () => {
     useFinanceState.setState({
       update: {
         status: "running",
@@ -492,12 +568,12 @@ describe("顶部更新状态", () => {
       },
     });
     fixture();
-    const label = await screen.findByText("回填估值 2/3");
+    const label = await screen.findByText("回填指数 2/3");
     expect(label.getAttribute("title")).toBe("中证1000");
     const bar = screen.getByRole("progressbar", { name: "更新进度" });
     expect(bar.getAttribute("value")).toBe("2");
     expect(bar.getAttribute("max")).toBe("3");
-    expect(bar.getAttribute("aria-valuetext")).toBe("回填估值 2/3，中证1000");
+    expect(bar.getAttribute("aria-valuetext")).toBe("回填指数 2/3，中证1000");
   });
 
   it("待补齐在数据日期旁显示，悬停、键盘和点按可以查看详情", async () => {
