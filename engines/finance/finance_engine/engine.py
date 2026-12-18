@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -18,6 +19,13 @@ from .planner import SHANGHAI, STOCK_START, VALUATION_START, day_number, plan_st
 from .protocol import Protocol
 from .sources.akshare_fallback import AkshareFallback, allows_fallback
 from .sources.tushare import TushareClient
+
+
+@dataclass
+class IndexBackfill:
+    code: str
+    valuations: list[int]
+    closes: list[int]
 
 
 def verify(client: TushareClient) -> None:
@@ -87,15 +95,18 @@ class Update:
         fresh = self.db.points(points)
         for key, days in fresh.items():
             self.fresh.setdefault(key, set()).update(days)
+        self.announce_indicator(indicator.id)
+
+    def announce_indicator(self, indicator_id: str) -> None:
         through = self.db.through()
         matching = [
             day
             for key, day in through.items()
-            if key == indicator.id
-            or (indicator.id == "index_valuation" and key.startswith("valuation."))
+            if key == indicator_id
+            or (indicator_id == "index_valuation" and key.startswith("valuation."))
         ]
         if matching:
-            self.protocol.emit("indicator_updated", indicator=indicator.id, through=max(matching))
+            self.protocol.emit("indicator_updated", indicator=indicator_id, through=max(matching))
 
     def refresh_valuation(self, code: str, dates: list[int], today: int) -> int | None:
         dataset = "index_valuation." + code
@@ -113,11 +124,31 @@ class Update:
             self.warn(error, dataset=dataset)
             return None
 
+    def refresh_index_closes(
+        self, code: str, dates: list[int], *, historical: bool = False
+    ) -> int | None:
+        dataset = f"index_daily.{code}"
+        try:
+            complete, latest = index_daily.refresh(
+                self.db, self.client, code, dates, historical=historical, fallback=self.fallback
+            )
+            if not complete:
+                self.warn(
+                    EngineError("DATA_NOT_READY", "指数收盘尚未补齐", retryable=True),
+                    dataset=dataset,
+                )
+            return latest
+        except EngineError as error:
+            if error.code in ("TOKEN_INVALID", "PERMISSION_DENIED", "CANCELLED"):
+                raise
+            self.warn(error, dataset=dataset)
+            return None
+
     def publish_indices(self, dates: list[int]) -> None:
         for indicator in self.index_indicators:
             self.publish(indicator, dates)
 
-    def indices(self) -> tuple[list[int], list[tuple[str, list[int]]]]:
+    def indices(self) -> tuple[list[int], list[IndexBackfill]]:
         self.stage("index")
         available = ready_days(self.days, self.now, 19, VALUATION_START)
         states = self.states()
@@ -128,31 +159,23 @@ class Update:
         for code in INDICES:
             start = index_valuation.HISTORY_STARTS.get(code, VALUATION_START)
             code_days = [day for day in available if day >= start]
-            pending = [
+            missing_valuations = [
                 day
                 for day in code_days[:-3]
                 if states.get(("index_valuation." + code, day)) not in ("ok", "empty")
             ]
-            if pending:
-                backfill.append((code, pending))
+            close_days = [day for day in available if day >= index_daily.HISTORY_STARTS[code]]
+            missing_closes = [
+                day
+                for day in close_days[:-3]
+                if states.get((f"index_daily.{code}", day)) not in ("ok", "empty")
+            ]
+            if missing_valuations or missing_closes:
+                backfill.append(IndexBackfill(code, missing_valuations, missing_closes))
             self.refresh_valuation(code, code_days[-3:], today)
-        overlay_days = [day for day in available if day >= STOCK_START]
-        pending = [
-            day
-            for day in overlay_days
-            if day in overlay_days[-3:] or states.get(("index_daily.000300.SH", day)) != "ok"
-        ]
-        try:
-            if not index_daily.refresh(
-                self.db, self.client, pending, today, fallback=self.fallback
-            ):
-                self.warn(EngineError("DATA_NOT_READY", "沪深300 收盘尚未发布", retryable=True))
-        except EngineError as error:
-            if error.code in ("TOKEN_INVALID", "PERMISSION_DENIED", "CANCELLED"):
-                raise
-            self.warn(error, dataset="index_daily")
+            self.refresh_index_closes(code, close_days[-3:])
         # 现有用户缺少新指数历史时，同样走历史回补。先避免只用最近三天发布临时分位。
-        if not backfill:
+        if not any(batch.valuations for batch in backfill):
             self.publish_indices(available)
         return available, backfill
 
@@ -222,17 +245,26 @@ class Update:
             self.report_progress(stage, done, total, day, started)
 
     def backfill(
-        self, index_days: list[int], valuations: list[tuple[str, list[int]]], stocks: list[int]
+        self, index_days: list[int], indices: list[IndexBackfill], stocks: list[int]
     ) -> None:
-        if valuations:
+        if indices:
             stage = "backfill_valuation"
             self.stage(stage)
             started = time.monotonic()
-            for done, (code, dates) in enumerate(valuations, 1):
+            for done, batch in enumerate(indices, 1):
                 self.client.check_cancelled()
-                latest = self.refresh_valuation(code, dates, day_number(self.now))
-                self.report_progress(stage, done, len(valuations), latest, started, index=code)
-            self.publish_indices(index_days)
+                valuation_day = self.refresh_valuation(
+                    batch.code, batch.valuations, day_number(self.now)
+                )
+                close_day = self.refresh_index_closes(batch.code, batch.closes, historical=True)
+                latest = max(
+                    (day for day in (valuation_day, close_day) if day is not None), default=None
+                )
+                self.report_progress(stage, done, len(indices), latest, started, index=batch.code)
+            if any(batch.valuations for batch in indices):
+                self.publish_indices(index_days)
+            else:
+                self.announce_indicator("index_valuation")
         if stocks:
             self.stocks("backfill", stocks)
 
@@ -273,7 +305,7 @@ class Update:
             )
 
     def primary_run(self) -> None:
-        index_days, valuations = self.indices()
+        index_days, indices = self.indices()
         available = ready_days(self.days, self.now, 16, STOCK_START)
         exhausted_daily = stock_daily.exhausted_days(self.db)
         plan = plan_stock(
@@ -291,7 +323,7 @@ class Update:
         if available:
             for indicator in self.stock_indicators:
                 self.publish(indicator, available[-1:])
-        self.backfill(index_days, valuations, plan.backfill)
+        self.backfill(index_days, indices, plan.backfill)
         self.stage("compute")
         changed = set(plan.recent + plan.backfill)
         affected = set()
@@ -315,16 +347,20 @@ class Update:
         """主源失败后只补白名单数据，不向个股日线或估值表写入备用内容。"""
         assert self.fallback is not None
         self.stage("index")
-        index_days = ready_days(self.days, self.now, 19, STOCK_START)
+        close_days = ready_days(
+            self.days, self.now, 19, index_daily.HISTORY_STARTS[index_daily.HS300]
+        )
         states = self.states()
         pending = [
             day
-            for day in index_days
-            if day in index_days[-3:] or states.get(("index_daily.000300.SH", day)) != "ok"
+            for day in close_days
+            if day in close_days[-3:]
+            or states.get((f"index_daily.{index_daily.HS300}", day)) not in ("ok", "empty")
         ]
         rows = self.fallback.index(pending)
         if rows is not None:
-            index_daily.store(self.db, rows, pending)
+            index_daily.store_fallback(self.db, rows, pending)
+        index_days = ready_days(self.days, self.now, 19, STOCK_START)
         stock_days = ready_days(self.days, self.now, 16, STOCK_START)
         with self.db.conn:
             for datasets, days in (
