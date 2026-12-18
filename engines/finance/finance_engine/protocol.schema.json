@@ -42,7 +42,15 @@
         "total": { "type": "integer" },
         "current": { "type": ["string", "null"], "pattern": "^[0-9]{8}$" },
         "index": {
-          "enum": ["000300.SH", "000905.SH", "000852.SH", "000001.SH", "399006.SZ", "000688.SH"]
+          "enum": [
+            "000300.SH",
+            "000905.SH",
+            "000852.SH",
+            "000001.SH",
+            "399006.SZ",
+            "000688.SH",
+            "H30269.CSI"
+          ]
         },
         "eta_seconds": { "type": "integer" }
       },

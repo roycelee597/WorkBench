@@ -8,11 +8,28 @@ export const FINANCE_VALUATION_INDICES = [
   { value: "000001.SH", label: "上证指数" },
   { value: "399006.SZ", label: "创业板指" },
   { value: "000688.SH", label: "科创50" },
+  { value: "H30269.CSI", label: "红利低波" },
 ] as const;
 export type ValuationIndex = (typeof FINANCE_VALUATION_INDICES)[number]["value"];
 
 export function isValuationIndex(value: unknown): value is ValuationIndex {
   return FINANCE_VALUATION_INDICES.some((index) => index.value === value);
+}
+
+export function parseFinanceValuationSeriesKey(key: string | undefined) {
+  if (!key) return undefined;
+  const parts = key.split(".");
+  const [prefix, code, market, metric, view] = parts;
+  const index = `${code}.${market}`;
+  if (
+    parts.length !== 5 ||
+    prefix !== "valuation" ||
+    !isValuationIndex(index) ||
+    (metric !== "pe_ttm" && metric !== "pb") ||
+    (view !== "raw" && view !== "pct_5y" && view !== "pct_10y" && view !== "pct_all")
+  )
+    return undefined;
+  return { index, metric, view } as const;
 }
 
 export type FinanceUpdateMode = "auto" | "full-rebuild";

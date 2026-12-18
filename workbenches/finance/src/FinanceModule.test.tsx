@@ -49,6 +49,9 @@ const valuation: FinanceIndicator = {
 };
 const fiveYearPe = "valuation.000300.SH.pe_ttm.pct_5y";
 const tenYearPe = "valuation.000300.SH.pe_ttm.pct_10y";
+const dividendIndex = "H30269.CSI";
+const dividendPe = `valuation.${dividendIndex}.pe_ttm`;
+const dividendRawPe = `${dividendPe}.raw`;
 
 function threshold(
   id: string,
@@ -72,6 +75,7 @@ function fixture(
   preferences: Partial<FinancePreferences> = {},
   latestBySeries: Record<string, number | null> = {},
   extraThresholds: FinanceModuleThreshold[] = [],
+  historyStarts: Record<string, number> = {},
 ) {
   let prefs = readPreferences(preferences);
   let thresholds = [
@@ -88,6 +92,11 @@ function fixture(
     threshold("hs-raw", "valuation.000300.SH.pe_ttm.raw", "沪深300 PE 原始值", 70),
     ...extraThresholds,
   ];
+  const origins = Object.entries({
+    "000688.SH": 20200723,
+    [dividendIndex]: 20131219,
+    ...historyStarts,
+  });
   const rows = (keys: string[], history = false) =>
     keys.map((key) => ({
       key,
@@ -95,7 +104,8 @@ function fixture(
         ...(history
           ? [
               {
-                trade_date: key.includes("000688.SH") ? 20200723 : 20100101,
+                trade_date:
+                  origins.find(([index]) => key.startsWith(`valuation.${index}.`))?.[1] ?? 20100101,
                 value: 5,
                 extra_json: null,
               },
@@ -136,7 +146,9 @@ function fixture(
     }),
     loadThresholds: vi.fn(async () => thresholds),
     saveThreshold: vi.fn<typeof financeApi.saveThreshold>(async (input, id) => {
-      thresholds = thresholds.map((item) => (item.id === id ? { ...item, ...input } : item));
+      thresholds = id
+        ? thresholds.map((item) => (item.id === id ? { ...item, ...input } : item))
+        : [...thresholds, { ...input, id: "新增阈值" }];
       return thresholds;
     }),
     deleteThreshold: vi.fn(async () => thresholds),
@@ -163,7 +175,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("金融指标向导", () => {
-  it("旧缓存依然以沪深300为默认，按要求列出并可切换六个指数", async () => {
+  it("旧缓存以沪深300为默认，红利低波排在七个指数最后，仍可切换到科创50", async () => {
     const api = fixture();
     const nav = screen.getByRole("navigation", { name: "指标目录" });
     await within(nav).findByRole("button", { name: "指数估值" });
@@ -173,9 +185,15 @@ describe("金融指标向导", () => {
     expect(selector.textContent).toBe("沪深300");
     fireEvent.keyDown(selector, { key: "Enter" });
     const options = await screen.findAllByRole("option");
-    expect(options.map((option) => option.textContent)).toEqual(
-      FINANCE_VALUATION_INDICES.map(({ label }) => label),
-    );
+    expect(options.map((option) => option.textContent)).toEqual([
+      "沪深300",
+      "中证500",
+      "中证1000",
+      "上证指数",
+      "创业板指",
+      "科创50",
+      "红利低波",
+    ]);
     fireEvent.click(screen.getByRole("option", { name: "科创50" }));
     await screen.findByText("数据不足10年（自2020-07起）");
     expect(api.savePreference).toHaveBeenCalledWith("valuationIndex", "000688.SH");
@@ -183,6 +201,65 @@ describe("金融指标向导", () => {
       "valuation.000688.SH.pe_ttm.pct_10y",
       "valuation.000688.SH.pe_ttm.raw",
     ]);
+  });
+
+  it.each(["5y", "10y"] as const)(
+    "红利低波 %s 显示最新值，覆盖完整时无历史不足提示",
+    async (window) => {
+      const api = fixture({
+        indicator: valuation.id,
+        valuationIndex: dividendIndex,
+        valuationWindow: window,
+      });
+      const label = window === "5y" ? "5年分位" : "10年分位";
+      const chart = await screen.findByRole("img", {
+        name: `红利低波 · PE-TTM · ${label}的历史折线图`,
+      });
+      const value = screen.getByRole("region", { name: "当前值" });
+      await within(value).findByText("61.0%");
+      expect(within(value).queryByText(/数据不足/)).toBeNull();
+      expect(api.getSeries).toHaveBeenCalledWith([`${dividendPe}.pct_${window}`, dividendRawPe]);
+      expect(within(value).getByRole("button", { name: "阈值 0 条" })).toBeTruthy();
+      expect(chart.getAttribute("data-lines")).toBe("[]");
+    },
+  );
+
+  it("红利低波的实际历史不足时仍显示数据起点", async () => {
+    fixture({ indicator: valuation.id, valuationIndex: dividendIndex }, {}, [], {
+      [dividendIndex]: 20190102,
+    });
+    await screen.findByText("数据不足10年（自2019-01起）");
+  });
+
+  it("红利低波可添加阈值并在数值、目录、指数选项与当前图表标记越线", async () => {
+    const api = fixture(
+      { indicator: valuation.id, valuationIndex: dividendIndex },
+      { [`${dividendPe}.pct_10y`]: 87 },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "阈值 0 条" }));
+    const drawer = await screen.findByRole("dialog", { name: "阈值 · 红利低波 PE" });
+    expect(within(drawer).getByText(/^暂无阈值/)).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole("button", { name: "新增阈值" }));
+    expect(within(drawer).getByRole("combobox", { name: "窗口或口径" }).textContent).toBe(
+      "10年分位",
+    );
+    fireEvent.change(within(drawer).getByRole("spinbutton", { name: "阈值数值" }), {
+      target: { value: "80" },
+    });
+    fireEvent.click(within(drawer).getByRole("button", { name: "保存阈值" }));
+    await within(drawer).findByText("已越线");
+    expect(api.saveThreshold).toHaveBeenCalledWith(
+      expect.objectContaining({ series_key: `${dividendPe}.pct_10y`, level: 80 }),
+      undefined,
+    );
+    fireEvent.keyDown(drawer, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByRole("img", { name: "10年分位 高于 80%" });
+    expect(screen.getByRole("img", { name: "指数估值：红利低波 越线" })).toBeTruthy();
+    const chart = screen.getByRole("img", { name: "红利低波 · PE-TTM · 10年分位的历史折线图" });
+    expect(chart.getAttribute("data-lines")).toContain('"yAxis":80');
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "选择指数" }), { key: "Enter" });
+    expect(await screen.findByRole("option", { name: /红利低波.*越线/ })).toBeTruthy();
   });
 
   it("保留 PE/PB 切换，把窗口与原始值收进更多菜单", async () => {
@@ -423,7 +500,7 @@ describe("顶部更新状态", () => {
     expect(bar.getAttribute("aria-valuetext")).toBe("回填估值 2/3，中证1000");
   });
 
-  it("部分完成可展开详情", async () => {
+  it("待补齐在数据日期旁显示，悬停、键盘和点按可以查看详情", async () => {
     useFinanceState.setState({
       update: {
         status: "partial",
@@ -432,12 +509,37 @@ describe("顶部更新状态", () => {
       },
     });
     fixture();
+    const date = await screen.findByText("数据截至 11-06");
     const button = screen.getByRole("button", { name: "部分数据待补齐" });
-    expect(screen.queryByText("模拟一段历史待补")).toBeNull();
-    fireEvent.click(button);
-    await screen.findByText("模拟一段历史待补");
+    expect(date.parentElement?.contains(button)).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "数据待补齐详情" })).toBeNull();
+    fireEvent.mouseEnter(button);
+    const panel = screen.getByRole("region", { name: "数据待补齐详情" });
+    expect(panel.textContent).toContain("模拟一段历史待补");
+    expect(button.getAttribute("aria-controls")).toBe(panel.id);
     expect(button.getAttribute("aria-expanded")).toBe("true");
     expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(date);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+
+    button.focus();
+    fireEvent.click(button, { detail: 0 });
+    const opened = screen.getByRole("region", { name: "数据待补齐详情" });
+    opened.focus();
+    fireEvent.keyDown(opened, { key: "Escape" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("部分完成缺少诊断时显示原有的补齐说明", async () => {
+    useFinanceState.setState({ update: { status: "partial", revision: 1 } });
+    fixture();
+    await screen.findByText("数据截至 11-06");
+    fireEvent.click(screen.getByRole("button", { name: "部分数据待补齐" }));
+    expect(screen.getByRole("region", { name: "数据待补齐详情" }).textContent).toContain(
+      "下次更新会继续补齐缺失的交易日。",
+    );
   });
 
   it.each(["NETWORK", "TOKEN_INVALID", "TOKEN_MISSING"] as const)(
@@ -449,6 +551,7 @@ describe("顶部更新状态", () => {
       });
       const api = fixture();
       const alert = await screen.findByRole("alert");
+      expect(screen.queryByRole("button", { name: "部分数据待补齐" })).toBeNull();
       if (code === "NETWORK") {
         fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
         expect(api.requestUpdate).toHaveBeenCalledOnce();

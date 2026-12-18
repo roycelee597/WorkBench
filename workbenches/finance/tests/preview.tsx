@@ -105,13 +105,14 @@ const dates = Array.from({ length: 1140 }, (_, index) => {
   const date = new Date(Date.UTC(2005, 0, 4 + index * 7));
   return date.getUTCFullYear() * 10000 + (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
 }).filter((date) => date < 20261105);
-dates.push(20200723, 20230724, 20261105, latestDate);
+dates.push(20131219, 20200723, 20230724, 20261105, latestDate);
 dates.sort((a, b) => a - b);
 const origins: Partial<Record<(typeof indices)[number]["value"], number>> = {
   "000905.SH": 20070115,
   "000852.SH": 20141017,
   "399006.SZ": 20100601,
   "000688.SH": 20200723,
+  "H30269.CSI": 20131219,
 };
 const legacyIndices = new Set(["000300.SH", "000001.SH", "399006.SZ"]);
 
@@ -176,6 +177,7 @@ function points(key: string): FinancePoint[] {
 }
 
 const valuation = scenario?.startsWith("valuation");
+const dividendIndex = scenario === "valuation-dividend";
 const techIndex =
   scenario === "valuation-short" ||
   scenario === "valuation-star-all" ||
@@ -186,9 +188,9 @@ let preferences = readPreferences({
     : scenario === "new-high"
       ? "new_high_60d_share"
       : "top5_turnover_share",
-  valuationIndex: techIndex ? "000688.SH" : "000300.SH",
+  valuationIndex: dividendIndex ? "H30269.CSI" : techIndex ? "000688.SH" : "000300.SH",
   valuationWindow: scenario === "valuation-star-all" ? "all" : "10y",
-  range: techIndex ? "all" : "3y",
+  range: techIndex || dividendIndex ? "all" : "3y",
   overlay: true,
   ...Object.fromEntries(params),
 });
@@ -244,7 +246,7 @@ const update: FinanceUpdateSnapshot =
           index: "000852.SH",
         },
       }
-    : scenario === "partial"
+    : scenario === "partial" || params.get("status") === "partial"
       ? {
           status: "partial",
           revision: 1,

@@ -1,4 +1,4 @@
-.finance-indicator-info {
+.finance-info-popover {
   display: inline-flex;
   flex: none;
   vertical-align: middle;
@@ -13,7 +13,7 @@
   line-height: 1;
 }
 
-.finance-indicator-info-panel {
+.finance-info-popover-panel {
   position: fixed;
   z-index: var(--z-dropdown, 20);
   box-sizing: border-box;
@@ -34,7 +34,7 @@
   overflow-wrap: anywhere;
 }
 
-.finance-indicator-info-panel:focus-visible {
+.finance-info-popover-panel:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }

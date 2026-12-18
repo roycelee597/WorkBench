@@ -96,7 +96,7 @@ it("查询范围只有缺失交易日时仍返回空点", async () => {
 });
 
 it.each(["getSeries", "getRecent"] as const)(
-  "旧缓存对六指数 %s 返回已有历史和待回填的空序列",
+  "旧缓存对七指数 %s 返回已有历史和待回填的空序列",
   async (read) => {
     const existing = new Set(["000300.SH", "000001.SH", "399006.SZ"]);
     const keys = FINANCE_VALUATION_INDICES.map(({ value }) => `valuation.${value}.pe_ttm.pct_10y`);

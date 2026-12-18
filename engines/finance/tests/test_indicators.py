@@ -191,11 +191,11 @@ def test_original_indices_preserve_pre_expansion_percentile_history(code):
                 )
 
 
-def test_metadata_forty_eight_valuation_series_in_order_with_existing_defaults():
+def test_metadata_seven_indices_in_order_with_existing_defaults():
     metadata = [indicator.meta() for indicator in INDICATORS]
     assert sum(len(meta["default_thresholds"]) for meta in metadata) == 9
     assert metadata[0]["views"]["default"] == "daily"
-    assert len(metadata[2]["series"]) == 48
+    assert len(metadata[2]["series"]) == 56
     description = metadata[2]["description_md"]
     assert "起始时间显示在数值下方" in description
     assert "历史太短时暂不显示分位" in description
@@ -208,7 +208,15 @@ def test_metadata_forty_eight_valuation_series_in_order_with_existing_defaults()
         {"value": "000001.SH", "label": "上证指数"},
         {"value": "399006.SZ", "label": "创业板指"},
         {"value": "000688.SH", "label": "科创50"},
+        {"value": "H30269.CSI", "label": "红利低波"},
     ]
+    assert {
+        series["key"] for series in metadata[2]["series"] if series["index"] == "H30269.CSI"
+    } == {
+        f"valuation.H30269.CSI.{metric}.{view}"
+        for metric in ("pe_ttm", "pb")
+        for view in ("raw", "pct_5y", "pct_10y", "pct_all")
+    }
     assert {threshold["series_key"] for threshold in metadata[2]["default_thresholds"]} == {
         "valuation.000300.SH.pe_ttm.pct_10y",
         "valuation.000001.SH.pe_ttm.pct_10y",

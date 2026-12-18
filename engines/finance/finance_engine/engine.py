@@ -126,14 +126,16 @@ class Update:
             self.warn(EngineError("DATA_NOT_READY", "今日指数数据尚未发布", retryable=True))
         backfill = []
         for code in INDICES:
+            start = index_valuation.HISTORY_STARTS.get(code, VALUATION_START)
+            code_days = [day for day in available if day >= start]
             pending = [
                 day
-                for day in available[:-3]
+                for day in code_days[:-3]
                 if states.get(("index_valuation." + code, day)) not in ("ok", "empty")
             ]
             if pending:
                 backfill.append((code, pending))
-            self.refresh_valuation(code, available[-3:], today)
+            self.refresh_valuation(code, code_days[-3:], today)
         overlay_days = [day for day in available if day >= STOCK_START]
         pending = [
             day

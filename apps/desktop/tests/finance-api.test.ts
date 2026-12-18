@@ -157,7 +157,7 @@ describe("金融宿主更新和阈值管理", () => {
     expect(await f.data.reminders.list()).toEqual([]);
   });
 
-  it("六个指数均可保存偏好和阈值，旧缓存未补齐也允许已知估值序列", async () => {
+  it("七个指数均可保存偏好和阈值，旧缓存未补齐也允许已知估值序列", async () => {
     const { financeMethods } = await import("../src/runtime/finance-methods");
     const methods = financeMethods(FINANCE_WORKBENCH, {
       active: () => true,
@@ -187,14 +187,28 @@ describe("金融宿主更新和阈值管理", () => {
       "000001.SH",
       "399006.SZ",
       "000688.SH",
+      "H30269.CSI",
     ]);
     await expect(
       preference.execute({ field: "valuationIndex", value: "999999.SH" }),
     ).rejects.toThrow();
+  });
+
+  it.each([
+    "valuation.999999.SH.pb.pct_10y",
+    "valuation.H30268.CSI.pb.pct_10y",
+    "valuation.H30269.SH.pb.pct_10y",
+    "valuation.H30269.CSI.roe.pct_10y",
+    "valuation.H30269.CSI.pb.pct_20y",
+    "valuation.H30269.CSI.pb.raw.extra",
+  ])("即使缓存元数据列出 %s，仍拒绝保存非法估值阈值", async (series_key) => {
+    bridge.indicators.mockResolvedValue([
+      { ...metadata, id: "index_valuation", series: [{ key: series_key, label: "无效口径" }] },
+    ]);
     await expect(
       module.financeOperations.saveThreshold({
         indicator_id: "index_valuation",
-        series_key: "valuation.999999.SH.pb.pct_10y",
+        series_key,
         direction: "above",
         level: 80,
         enabled: true,
@@ -202,5 +216,6 @@ describe("金融宿主更新和阈值管理", () => {
         label: "",
       }),
     ).rejects.toThrow("有效序列");
+    await expect(f.data.financeThresholds.list()).resolves.toEqual([]);
   });
 });

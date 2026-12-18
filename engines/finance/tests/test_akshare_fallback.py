@@ -278,7 +278,7 @@ def test_total_primary_failure_only_writes_allowed_backup_data(tmp_path, client,
                 "SELECT count(*) FROM dataset_status "
                 "WHERE dataset LIKE 'index_valuation.%' AND status='pending'"
             ).fetchone()[0]
-            == 6
+            == 7
         )
         assert {name.split(":")[0] for name in client.calls} == {"trade_cal", "stock_basic"}
         for name in (
