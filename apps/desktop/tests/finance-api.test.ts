@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { FINANCE_VALUATION_INDICES } from "@workbench/sdk";
+import { createWorkbenchSdk, FINANCE_VALUATION_INDICES } from "@workbench/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FinancePoint, IndicatorMeta } from "../src/core/finance/finance-reader";
 import { FINANCE_WORKBENCH } from "../src/core/finance/finance-target";
@@ -12,6 +12,7 @@ const bridge = vi.hoisted(() => ({
   indicators: vi.fn(),
   recent: vi.fn(),
   series: vi.fn(),
+  overlay: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: bridge.invoke, isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: bridge.listen }));
@@ -23,7 +24,7 @@ vi.mock("../src/core/finance/finance-reader", () => ({
     listIndicators = bridge.indicators;
     getRecent = bridge.recent;
     getSeries = bridge.series;
-    getOverlay = async () => [];
+    getOverlay = bridge.overlay;
     getStatus = vi.fn();
     resume = vi.fn();
     suspendForRebuild = vi.fn(async () => undefined);
@@ -71,6 +72,7 @@ describe("金融宿主更新和阈值管理", () => {
       keys.map((seriesKey) => ({ key: seriesKey, points: seriesKey === key ? prices : [] })),
     );
     bridge.series.mockResolvedValue([]);
+    bridge.overlay.mockResolvedValue([]);
     bridge.invoke.mockImplementation(async (command: string) => {
       if (command === "finance_token_status") return { configured: true, tail: "test" };
       if (command === "module_engine_call") return { taskId: "synthetic-task" };
@@ -192,6 +194,55 @@ describe("金融宿主更新和阈值管理", () => {
     await expect(
       preference.execute({ field: "valuationIndex", value: "999999.SH" }),
     ).rejects.toThrow();
+  });
+
+  it("叠加查询接受无参数和七只登记指数，拒绝其他代码及非法参数", async () => {
+    const { financeMethods } = await import("../src/runtime/finance-methods");
+    const { ModuleBridge, ModuleRateLimiter } = await import("../src/runtime/bridge");
+    const permissions = () => ["finance"];
+    const methods = financeMethods(FINANCE_WORKBENCH, {
+      active: () => true,
+      permissions,
+    });
+    const channel = crypto.randomUUID();
+    const host = new ModuleBridge({
+      source: () => window,
+      channel,
+      permissions,
+      methods,
+      limiter: new ModuleRateLimiter(),
+    });
+    const sdk = createWorkbenchSdk({
+      channel,
+      timeoutMs: 1_000,
+      send: (data, port) => {
+        void host.receive({ origin: "null", source: window, data, ports: [port] });
+      },
+    });
+
+    try {
+      await expect(sdk.finance.getOverlay()).resolves.toEqual([]);
+      expect(bridge.overlay).toHaveBeenLastCalledWith(undefined);
+      for (const { value: index } of FINANCE_VALUATION_INDICES) {
+        await expect(sdk.finance.getOverlay({ index })).resolves.toEqual([]);
+        expect(bridge.overlay).toHaveBeenLastCalledWith(index);
+      }
+      bridge.overlay.mockClear();
+
+      for (const index of ["999999.SH", "H30269.SH", "H30268.CSI"]) {
+        await expect(sdk.finance.getOverlay({ index })).rejects.toMatchObject({
+          code: "INVALID_REQUEST",
+        });
+      }
+      const route = methods["finance.getOverlay"]!;
+      for (const params of [{ index: 300 }, { index: null }, { unexpected: true }]) {
+        await expect(route.execute(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      }
+      expect(bridge.overlay).not.toHaveBeenCalled();
+    } finally {
+      sdk.dispose();
+      host.close();
+    }
   });
 
   it.each([

@@ -1,6 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { parseFinanceValuationSeriesKey } from "@workbench/sdk";
-import type { FinanceModuleSnapshot, FinanceTokenStatus, FinancePreferences } from "@workbench/sdk";
+import type {
+  FinanceModuleSnapshot,
+  FinanceTokenStatus,
+  FinancePreferences,
+  ValuationIndex,
+} from "@workbench/sdk";
 import { createStore } from "zustand/vanilla";
 import { sequenceModuleWrite, isModuleRemoving } from "../../runtime/module-api";
 import {
@@ -99,7 +104,7 @@ export const financeOperations = {
   listIndicators: () => source.listIndicators(),
   getRecent: (keys: string[]) => source.getRecent(keys),
   getSeries: (keys: string[]) => source.getSeries(keys),
-  getOverlay: () => source.getOverlay(),
+  getOverlay: (index?: ValuationIndex) => source.getOverlay(index),
   async loadThresholds() {
     const { financeThresholds } = await financeData();
     await financeThresholds.ensureDefaults(await source.listIndicators());

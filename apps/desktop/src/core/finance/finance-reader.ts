@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import Database from "@tauri-apps/plugin-sql";
+import type { ValuationIndex } from "@workbench/sdk";
 import { z } from "zod";
 
 const metricSchema = z.enum(["pe_ttm", "pb"]);
@@ -192,11 +193,11 @@ export class FinanceReader {
     });
   }
 
-  getOverlay(): Promise<FinancePoint[]> {
+  getOverlay(index: ValuationIndex = "000300.SH"): Promise<FinancePoint[]> {
     return this.read<FinancePoint[]>([], (db) =>
       db.select<FinancePoint[]>(
         `WITH quotes AS (
-          SELECT trade_date,close,source FROM index_daily WHERE ts_code='000300.SH'
+          SELECT trade_date,close,source FROM index_daily WHERE ts_code=?
         ), bounds AS (
           SELECT min(trade_date) AS first_date,max(trade_date) AS last_date FROM quotes
         ), days AS (
@@ -210,6 +211,7 @@ export class FinanceReader {
           CASE WHEN q.source='akshare' THEN json_object('source','akshare') ELSE NULL END AS extra_json
         FROM days AS d LEFT JOIN quotes AS q USING (trade_date)
         ORDER BY d.trade_date`,
+        [index],
       ),
     );
   }

@@ -281,14 +281,19 @@ const api: typeof financeApi = {
   listIndicators: async () => (params.has("empty") ? [] : metadata),
   getRecent: async (keys) => keys.map((key) => ({ key, points: points(key).slice(-2) })),
   getSeries: async (keys) => keys.map((key) => ({ key, points: points(key) })),
-  getOverlay: async () =>
-    dates
-      .filter((day) => day >= 20150101)
+  getOverlay: async ({ index } = {}) => {
+    const ordinal = indices.findIndex(({ value }) => value === index);
+    const selected = indices[ordinal];
+    const variant = Math.max(0, ordinal);
+    const first = selected ? (origins[selected.value] ?? 20050101) : 20150101;
+    return dates
+      .filter((day) => day >= first)
       .map((trade_date, index) => ({
         trade_date,
-        value: 3300 + index * 1.25 + Math.sin(index / 31) * 640,
+        value: 3300 + variant * 175 + index * 1.25 + Math.sin(index / 31 + variant) * 640,
         extra_json: null,
-      })),
+      }));
+  },
   loadPreferences: async () => preferences,
   savePreference: async (field, value) => {
     preferences = { ...preferences, [field]: value };

@@ -138,7 +138,7 @@ CI 增加独立 Windows Python job，使用 Python 3.12、锁定 uv 依赖、ruf
 3. 按本节设置 token，运行 `verify`；应返回 done/ok，且不创建或修改缓存。
 4. 首次运行 `update`，观察 `calendar` → `stock_basic` → `index` → `recent` → `backfill_valuation` → `backfill` → `compute`。应在回填前看到已就绪近期指标的 `indicator_updated` 事件。估值回填以指数为单位，`current` 为每批实际返回的最大交易日，空批次为 `null`。进入个股回填后，进度按个股交易日重新计数。
 5. 在 `backfill` 中按 Ctrl+C，再执行同一 `update`。已成功的历史天数应跳过（最近三日会按规定重新拉取），最后结果应无重复记录。
-6. 再运行一次 update，检查 run_log 调用量。没有新缺口时正常应不超过 20 次，`done.new_dates` 为空。
+6. 再运行一次 update，检查 run_log 调用量和 `done.new_dates`。从 0.1.4 起，同一公历年内的最近三个交易日都已就绪、缓存无缺档且无需重试时，预计约 24 次请求，包括七只指数各一次估值和一次收盘查询。若最近三个交易日跨年，收盘查询会按年拆开。行情未补发时 `done.new_dates` 为空。
 7. 19:00 前运行时，指数数据应截至上一交易日；周末不应请求不存在的未来交易日。
 8. 断网运行，等待有限重试后应出现 NETWORK。行情、指标和完成标记保持原样，只有 run_log 增加失败记录。
 9. 同时启动两个 update，第二个应返回 DB_BUSY，不应并行写入。

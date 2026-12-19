@@ -223,7 +223,7 @@ export interface WorkbenchMethods {
   "finance.listIndicators": Rpc<Empty, FinanceIndicator[]>;
   "finance.getRecent": Rpc<{ keys: string[] }, FinanceSeries[]>;
   "finance.getSeries": Rpc<{ keys: string[] }, FinanceSeries[]>;
-  "finance.getOverlay": Rpc<Empty, FinancePoint[]>;
+  "finance.getOverlay": Rpc<{ index?: string }, FinancePoint[]>;
   "finance.loadThresholds": Rpc<Empty, FinanceModuleThreshold[]>;
   "finance.saveThreshold": Rpc<
     { fields: FinanceThresholdInput; id?: string },

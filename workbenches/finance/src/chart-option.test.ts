@@ -278,6 +278,40 @@ it("估值全部区间以该序列的首个有效点为横轴起点", () => {
   expect(rangeStart("1y", 20050101, 20240229)).toBe(dayTime(20230228));
 });
 
+it("估值叠加当前指数的收盘，全部范围保留早期收盘点位和晚于估值的数据", () => {
+  const closes = [
+    { trade_date: 20131218, value: null, extra_json: null },
+    { trade_date: 20131219, value: 1200, extra_json: null },
+    { trade_date: 20131220, value: 1210, extra_json: null },
+    { trade_date: 20261109, value: 6700, extra_json: null },
+    { trade_date: 20261110, value: null, extra_json: null },
+  ];
+  const option = buildChartOption(points, closes, [], {
+    name: "红利低波 · PE-TTM · 10年分位",
+    valuationIndexName: "红利低波",
+    percent: true,
+    percentile: true,
+    decimals: 1,
+    dark: false,
+    range: "all",
+    last: 20261106,
+  });
+  expect(option.legend).toMatchObject({ data: ["红利低波 · PE-TTM · 10年分位", "红利低波 收盘"] });
+  expect(option.xAxis).toMatchObject({ min: dayTime(20131219), max: dayTime(20261109) });
+  expect(option.dataZoom).toMatchObject([
+    { startValue: dayTime(20131219), endValue: dayTime(20261109) },
+    { startValue: dayTime(20131219), endValue: dayTime(20261109) },
+  ]);
+  const lines = option.series as {
+    name: string;
+    data: unknown[];
+    tooltip: { valueFormatter: (value: unknown, index: number) => string };
+  }[];
+  expect(lines[1]?.name).toBe("红利低波 收盘");
+  expect(lines[1]?.data[1]).toEqual([dayTime(20131219), 1200]);
+  expect(lines[1]?.tooltip.valueFormatter(1200, 1)).toBe("1200.00 点");
+});
+
 it.each([false, true])("备用点的日线／月均和叠加线保留来源标注（月均=%s）", (monthly) => {
   const daily = [
     { trade_date: 20261112, value: 44, extra_json: null },

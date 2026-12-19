@@ -11,7 +11,7 @@ import respx
 
 from finance_engine import __version__
 from finance_engine.datasets import stock_daily
-from finance_engine.engine import Update, update
+from finance_engine.engine import IndexBackfill, Update, update
 from finance_engine.indicators.base import ComputeContext
 from finance_engine.indicators.index_valuation import IndexValuation
 from finance_engine.protocol import Protocol
@@ -307,13 +307,19 @@ def test_progress_contract_reports_actual_index_dates_and_separate_stock_counts(
         "000905.SH": (20220721, 20220718),
         "000852.SH": (20220722, 20220719),
         "000688.SH": (20220720, 20220718),
-        DIVIDEND_CODE: (20220719, 20220718),
+        DIVIDEND_CODE: (20220718,),
     }
 
     def handler(request):
         body = request_body(request)
         code = body["params"]["ts_code"]
         assert body["params"]["end_date"] == "20220722"
+        if body["api_name"] == "index_daily":
+            assert code == DIVIDEND_CODE
+            return response(
+                body["fields"].split(","),
+                [{"ts_code": code, "trade_date": "20220719", "close": 1000}],
+            )
         return response(
             body["fields"].split(","), [valuation_quote(code, day) for day in returned[code]]
         )
@@ -322,7 +328,14 @@ def test_progress_contract_reports_actual_index_dates_and_separate_stock_counts(
     output = io.StringIO()
     job = Update(db, client, Protocol(output), datetime.fromisoformat("2026-07-28T20:00:00+08:00"))
     common_dates = [20220718, 20220719, 20220720, 20220721, 20220722]
-    job.backfill([], [(code, common_dates) for code in returned], common_dates[:2])
+    job.backfill(
+        [],
+        [
+            IndexBackfill(code, common_dates, common_dates if code == DIVIDEND_CODE else [])
+            for code in returned
+        ],
+        common_dates[:2],
+    )
     events = [json.loads(line) for line in output.getvalue().splitlines()]
     assert [event for event in events if event["type"] in ("stage", "progress")] == json.loads(
         PROGRESS_CONTRACT.read_text(encoding="utf-8")
@@ -336,7 +349,7 @@ def test_empty_index_backfill_reports_no_date(db, client):
     )
     output = io.StringIO()
     job = Update(db, client, Protocol(output), datetime.fromisoformat("2026-07-28T20:00:00+08:00"))
-    job.backfill([], [("000688.SH", [20220722])], [])
+    job.backfill([], [IndexBackfill("000688.SH", [20220722], [])], [])
     assert json.loads(output.getvalue().splitlines()[-1]) == {
         "type": "progress",
         "stage": "backfill_valuation",

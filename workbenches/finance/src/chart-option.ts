@@ -6,7 +6,11 @@ import type {
   LegendComponentOption,
   TooltipComponentOption,
 } from "echarts/components";
-import { outsideFinanceThreshold, type FinancePoint } from "@workbench/sdk";
+import {
+  FINANCE_VALUATION_INDICES,
+  outsideFinanceThreshold,
+  type FinancePoint,
+} from "@workbench/sdk";
 import type { MonthlyPoint } from "./monthly";
 import { dayTime, displayValue, rangeStart } from "./series-view";
 import type { FinanceRange } from "./preferences";
@@ -20,7 +24,10 @@ export type FinanceChartOption = ComposeOption<
   | DataZoomComponentOption
 >;
 
-export const overlayName = "沪深300 收盘";
+export function overlaySeriesName(indexName: string = FINANCE_VALUATION_INDICES[0].label): string {
+  return `${indexName} 收盘`;
+}
+
 export const financeChartTokens = {
   ink: "--foreground",
   grid: "--border",
@@ -36,6 +43,7 @@ type ChartColors = Record<keyof typeof financeChartTokens, string>;
 type Threshold = { level: number; label: string; direction: "above" | "below" };
 type ChartView = {
   name: string;
+  valuationIndexName?: string | undefined;
   percent: boolean;
   percentile?: boolean;
   decimals: number;
@@ -100,9 +108,21 @@ export function buildChartOption(
 ): FinanceChartOption {
   const { ink, grid, primary, muted, threshold, thresholdArea, backup, surface, selection } =
     colors;
-  const first = series.find((point) => point.value != null)?.trade_date ?? view.last;
-  const startValue = rangeStart(view.range, first, view.last);
-  const endValue = dayTime(view.last) + (first === view.last ? 24 * 60 * 60 * 1_000 : 0);
+  const overlayName = overlaySeriesName(view.valuationIndexName);
+  const firstValue = series.find((point) => point.value != null)?.trade_date ?? view.last;
+  // 指数收盘线和估值共享横轴，分位尚未开算的早期区间仍可显示收盘价。
+  const firstOverlay = view.valuationIndexName
+    ? overlay.find((point) => point.value != null)?.trade_date
+    : undefined;
+  const first = Math.min(firstValue, firstOverlay ?? firstValue);
+  const last = view.valuationIndexName
+    ? overlay.reduce(
+        (day, point) => (point.value == null ? day : Math.max(day, point.trade_date)),
+        view.last,
+      )
+    : view.last;
+  const startValue = rangeStart(view.range, first, last);
+  const endValue = dayTime(last) + (first === last ? 24 * 60 * 60 * 1_000 : 0);
   const thresholdLabelWidth = 104;
   const thresholdLabelDistance = overlay.length ? 51 : 8;
   const share = view.percent && !view.percentile;

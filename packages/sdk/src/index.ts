@@ -294,7 +294,8 @@ export function createWorkbenchSdk(options: WorkbenchSdkOptions = {}) {
       listIndicators: () => request("finance.listIndicators", {}),
       getRecent: (keys: string[]) => request("finance.getRecent", { keys }),
       getSeries: (keys: string[]) => request("finance.getSeries", { keys }),
-      getOverlay: () => request("finance.getOverlay", {}),
+      getOverlay: (options: WorkbenchMethods["finance.getOverlay"]["params"] = {}) =>
+        request("finance.getOverlay", options),
       loadThresholds: () => request("finance.loadThresholds", {}),
       saveThreshold: (fields: FinanceThresholdInput, id?: string) =>
         request("finance.saveThreshold", id === undefined ? { fields } : { fields, id }),

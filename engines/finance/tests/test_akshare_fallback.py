@@ -212,10 +212,12 @@ def test_overlay_falls_back_only_after_failure_and_primary_cache_has_priority(db
             ],
         )
     )
-    assert index_daily.refresh(db, client, [20261113], 20261113, fallback=source)
+    assert index_daily.refresh(db, client, index_daily.HS300, [20261113], fallback=source)[0]
     loader.assert_not_called()
     route.mock(side_effect=httpx.ConnectError("离线"))
-    assert index_daily.refresh(db, client, [20261112, 20261113], 20261113, fallback=source)
+    assert index_daily.refresh(
+        db, client, index_daily.HS300, [20261112, 20261113], fallback=source
+    )[0]
     rows = [
         tuple(row)
         for row in db.conn.execute(
@@ -233,7 +235,7 @@ def test_overlay_falls_back_only_after_failure_and_primary_cache_has_priority(db
             ],
         ),
     )
-    assert index_daily.refresh(db, client, [20261112], 20261113, fallback=source)
+    assert index_daily.refresh(db, client, index_daily.HS300, [20261112], fallback=source)[0]
     assert (
         db.conn.execute("SELECT source FROM index_daily WHERE trade_date=20261112").fetchone()[0]
         == "tushare"
@@ -293,6 +295,15 @@ def test_total_primary_failure_only_writes_allowed_backup_data(tmp_path, client,
 
 
 @respx.mock
+def test_other_indices_never_use_hs300_fallback(db, client, ak):
+    respx.post(URL).mock(side_effect=httpx.ConnectError("主源离线"))
+    with pytest.raises(EngineError, match="网络不可用"):
+        index_daily.refresh(db, client, "000852.SH", [20261113], fallback=provider())
+    ak[1].assert_not_called()
+    assert db.conn.execute("SELECT count(*) FROM index_daily").fetchone()[0] == 0
+
+
+@respx.mock
 def test_no_optional_module_preserves_first_failure_no_write_rule(db, client, ak):
     from .test_engine_protocol import snapshot
 
@@ -345,7 +356,7 @@ def test_configuration_errors_never_import_backup_at_any_entry(db, client, ak, c
     else:
         with pytest.raises(EngineError) as caught:
             if stage == "index_daily":
-                index_daily.refresh(db, client, [20261113], 20261113, fallback=source)
+                index_daily.refresh(db, client, index_daily.HS300, [20261113], fallback=source)
             else:
                 Update(db, client, Protocol(output), NOW, source).stocks("recent", [20261113])
         assert caught.value.code == code
@@ -386,8 +397,8 @@ def test_partial_backup_keeps_cached_day_completion_when_that_day_is_absent(db, 
     before = tuple(db.conn.execute("SELECT * FROM dataset_status").fetchone())
     client.fetch = Mock(side_effect=EngineError("NETWORK", "离线", retryable=True))
     assert index_daily.refresh(
-        db, client, [20261111, 20261112, 20261113], 20261113, fallback=provider()
-    )
+        db, client, index_daily.HS300, [20261111, 20261112, 20261113], fallback=provider()
+    )[0]
     assert (
         tuple(db.conn.execute("SELECT * FROM dataset_status WHERE trade_date=20261111").fetchone())
         == before

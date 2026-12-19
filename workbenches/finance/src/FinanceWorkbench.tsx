@@ -17,7 +17,7 @@ const stages = {
   stock_basic: "证券目录",
   index: "指数数据",
   recent: "近期行情",
-  backfill_valuation: "回填估值",
+  backfill_valuation: "回填指数",
   backfill: "回填个股",
   compute: "计算指标",
 };

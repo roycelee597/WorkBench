@@ -1,5 +1,5 @@
-import type { FinanceModuleSnapshot, FinanceModuleThreshold } from "@workbench/sdk";
-import { FINANCE_VALUATION_INDICES } from "@workbench/sdk";
+import type { FinanceModuleSnapshot, FinanceModuleThreshold, ValuationIndex } from "@workbench/sdk";
+import { FINANCE_VALUATION_INDICES, isValuationIndex } from "@workbench/sdk";
 import { z } from "zod";
 import {
   financeOperations,
@@ -20,6 +20,7 @@ const key = z
   .max(160)
   .regex(/^[a-zA-Z0-9_.:-]+$/);
 const series = z.strictObject({ keys: z.array(key).max(64) });
+const overlay = z.strictObject({ index: z.custom<ValuationIndex>(isValuationIndex).optional() });
 const id = z.uuid();
 const threshold = z.strictObject({
   indicator_id: key,
@@ -105,7 +106,7 @@ export function financeMethods(
     "finance.listIndicators": read(empty, financeOperations.listIndicators),
     "finance.getRecent": read(series, ({ keys }) => financeOperations.getRecent(keys)),
     "finance.getSeries": read(series, ({ keys }) => financeOperations.getSeries(keys)),
-    "finance.getOverlay": read(empty, financeOperations.getOverlay),
+    "finance.getOverlay": read(overlay, ({ index }) => financeOperations.getOverlay(index)),
     "finance.loadThresholds": method(
       empty,
       "read",

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { FinanceUpdateMode, FinanceUpdateSnapshot } from "@workbench/sdk";
+import type { FinanceUpdateMode, FinanceUpdateSnapshot, ValuationIndex } from "@workbench/sdk";
 import { parseEngineEvent, type EngineEvent, type FinanceDone } from "./engine-events";
 import {
   FinanceReader,
@@ -17,7 +17,7 @@ export interface FinanceDataSource {
   listIndicators(): Promise<IndicatorMeta[]>;
   getSeries(keys: string[], range?: DateRange): Promise<SeriesData[]>;
   getRecent(keys: string[]): Promise<SeriesData[]>;
-  getOverlay(): Promise<FinancePoint[]>;
+  getOverlay(index?: ValuationIndex): Promise<FinancePoint[]>;
   getStatus(): Promise<FinanceStatus>;
   requestUpdate(mode?: UpdateMode, akshareFallback?: boolean): Promise<void>;
   onEvent(callback: (event: EngineEvent) => void): () => void;
@@ -188,8 +188,8 @@ export class LocalSidecarSource implements FinanceDataSource {
   getRecent(keys: string[]) {
     return this.reader.getRecent(keys);
   }
-  getOverlay() {
-    return this.reader.getOverlay();
+  getOverlay(index?: ValuationIndex) {
+    return this.reader.getOverlay(index);
   }
 
   async requestUpdate(mode: UpdateMode = "auto", akshareFallback = true): Promise<void> {
