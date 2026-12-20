@@ -42,10 +42,14 @@ import { FinanceStartupPrompt } from "./FinanceStartupPrompt";
 import { Sidebar, type SidebarItem } from "./Sidebar";
 import { useSidebarPreference } from "./sidebar-preference";
 import { WindowTitleBar } from "./WindowTitleBar";
+import type { ArgusEmbedStatus } from "./argus-embed-api";
 
 const AiWorkbench = lazy(() =>
   import("@workbench/ai/page").then((module) => ({ default: module.AiWorkbench })),
 );
+const ArgusEmbedPanel = import.meta.env.DEV
+  ? lazy(() => import("./ArgusEmbedPanel").then((module) => ({ default: module.ArgusEmbedPanel })))
+  : null;
 if (!aiRegistry.get("reminders_create")) aiRegistry.register(generalAiActions);
 const builtinWorkbenches = [
   {
@@ -58,7 +62,7 @@ const builtinWorkbenches = [
   { id: "ai", name: "AI 助手", icon: "sparkles", accent: "violet", component: AiWorkbench },
 ] as const;
 type BuiltinWorkbench = (typeof builtinWorkbenches)[number]["id"];
-type WorkbenchSelection = BuiltinWorkbench | `module:${string}`;
+type WorkbenchSelection = BuiltinWorkbench | `module:${string}` | "argus-embed-spike";
 
 async function waitForWorkspace() {
   if (!workspace.useWorkspace.getState().busy) return;
@@ -128,6 +132,20 @@ export function AppShell() {
   const aiShortcut = useSyncExternalStore(subscribeAiShortcutStatus, getAiShortcutStatus);
   const [enabling, setEnabling] = useState(false);
   const [offerError, setOfferError] = useState<string | null>(null);
+  const [embedStatus, setEmbedStatus] = useState<ArgusEmbedStatus>();
+  useEffect(() => {
+    if (!import.meta.env.DEV || !isTauri()) return;
+    let live = true;
+    void import("./argus-embed-api")
+      .then(({ argusEmbedApi }) => argusEmbedApi.status())
+      .then((status) => {
+        if (live && status?.state) setEmbedStatus(status);
+      })
+      .catch(() => undefined); // 原生命令仅在独立验收实例授权。
+    return () => {
+      live = false;
+    };
+  }, []);
   useEffect(() => {
     if (financeEnabled) return financeHost.startRuntime(financeEngineEnabled);
   }, [financeEnabled, financeEngineEnabled]);
@@ -348,6 +366,21 @@ export function AppShell() {
       onClick: () => void openModule(manifest.id).catch(reportNavigation),
     })),
   ];
+  if (import.meta.env.DEV && embedStatus) {
+    workspaces.push({
+      id: "argus-embed-spike",
+      label: "Argus 嵌入试验",
+      icon: "bar-chart",
+      accent: "teal",
+      selected: activeWorkbench === "argus-embed-spike",
+      disabled,
+      onClick: () =>
+        void workspace
+          .flush()
+          .then(() => setActiveWorkbench("argus-embed-spike"))
+          .catch(reportNavigation),
+    });
+  }
   const utilities: SidebarItem[] = [
     {
       id: "settings",
@@ -465,6 +498,14 @@ export function AppShell() {
             onBadge={setModuleBadge}
             financeSettings={activeModule === financeRecord && financeSettings}
           />
+        )}
+        {import.meta.env.DEV && ArgusEmbedPanel && embedStatus && (
+          <Suspense fallback={null}>
+            <ArgusEmbedPanel
+              active={activeWorkbench === "argus-embed-spike"}
+              initialStatus={embedStatus}
+            />
+          </Suspense>
         )}
       </main>
       <ReminderNotices

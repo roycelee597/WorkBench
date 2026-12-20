@@ -1,4 +1,6 @@
 mod ai;
+#[cfg(all(windows, debug_assertions))]
+mod argus_embed;
 mod database;
 mod desktop;
 mod finance;
@@ -9,7 +11,20 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(windows, debug_assertions))]
+    let builder = builder.manage(argus_embed::EmbedState::default()).plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("argus-embed")
+            .invoke_handler(tauri::generate_handler![
+                #![plugin(argus_embed)]
+                argus_embed::argus_embed_status,
+                argus_embed::argus_embed_start,
+                argus_embed::argus_embed_update,
+                argus_embed::argus_embed_stop,
+            ])
+            .build(),
+    );
+    builder
         .manage(desktop::ShellState::default())
         .manage(quick_create::QuickState::default())
         .manage(ai::AiState::default())
@@ -97,6 +112,16 @@ pub fn run() {
             ai::setup(app.handle());
             desktop::setup(app)?;
             quick_create::setup(app)?;
+            #[cfg(all(windows, debug_assertions))]
+            if argus_embed::enabled(app.handle()) {
+                app.add_capability(
+                    tauri::ipc::CapabilityBuilder::new("argus-embed-check")
+                        .window("main")
+                        .webview("main")
+                        .permission("argus-embed:default"),
+                )?;
+                argus_embed::setup(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -110,7 +135,22 @@ pub fn run() {
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        #[cfg(all(windows, debug_assertions))]
+                        if argus_embed::enabled(window.app_handle())
+                            && argus_embed::restore(window.app_handle()).is_err()
+                            && argus_embed::has_live_attachment(window.app_handle())
+                        {
+                            eprintln!("Argus 嵌入还原失败，WorkBench 暂未收起");
+                            return;
+                        }
                         desktop::request(window.app_handle(), "hide");
+                    }
+                    #[cfg(all(windows, debug_assertions))]
+                    tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+                    | tauri::WindowEvent::Focused(true) => {
+                        argus_embed::window_changed(window.app_handle());
                     }
                     tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                         module_engine::notify_cs2_drop(window.app_handle(), paths);
@@ -166,6 +206,15 @@ pub fn run() {
         .expect("启动 WorkBench 失败")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                #[cfg(all(windows, debug_assertions))]
+                if argus_embed::enabled(app)
+                    && argus_embed::restore(app).is_err()
+                    && argus_embed::has_live_attachment(app)
+                {
+                    api.prevent_exit();
+                    eprintln!("Argus 嵌入还原失败，WorkBench 暂未退出");
+                    return;
+                }
                 if module_engine::defer_exit(app, code.unwrap_or(0)) {
                     api.prevent_exit();
                 }
