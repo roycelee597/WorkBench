@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createWorkbenchSdk, MODULE_CHANNEL_PARAM } from "@workbench/sdk";
 import { ModuleLoader } from "../src/runtime/ModuleLoader";
-import type { ModuleRecord } from "../src/runtime/module-api";
+import { argusModuleId, type ModuleRecord } from "../src/runtime/module-api";
 
 const { invoke, isTauri, listen } = vi.hoisted(() => ({
   invoke: vi.fn(async () => undefined),
@@ -64,6 +64,7 @@ it("用 iframe 的真实窗口接收 SDK 请求，并按最新授权回复", asy
   await act(async () => root.render(<ModuleLoader record={record} onBadge={onBadge} />));
   const header = container.querySelector('[data-slot="page-header"]')!;
   expect(header.querySelector("h1")?.textContent).toBe("番茄钟测试");
+  expect(header.textContent).not.toContain("Argus 官方发布页");
   expect(
     header.querySelector('[data-icon="bell"][data-accent="teal"][aria-hidden="true"]'),
   ).not.toBeNull();
@@ -96,6 +97,93 @@ it("用 iframe 的真实窗口接收 SDK 请求，并按最新授权回复", asy
     ).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(container.textContent).not.toContain("撤销授权后的合成通知");
+  } finally {
+    sdk.dispose();
+  }
+});
+
+it("系统监控从宿主页头打开固定的 Argus 发布页，保留原有 iframe 沙盒", async () => {
+  const argus = {
+    ...record,
+    manifest: { ...record.manifest, id: argusModuleId, name: "系统监控" },
+  };
+  await act(async () => root.render(<ModuleLoader record={argus} onBadge={onBadge} />));
+  const button = container.querySelector<HTMLButtonElement>('[data-slot="page-header"] button')!;
+  expect(button.textContent).toBe("Argus 官方发布页");
+  expect(frame().getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+  await act(async () => button.click());
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("module_open_argus_releases");
+
+  invoke.mockRejectedValueOnce(new Error("shell test error"));
+  await act(async () => button.click());
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("无法打开系统浏览器");
+});
+
+it.each([false, true])("从侧栏打开系统监控后的焦点转移（用户转移过焦点：%s）", async (moved) => {
+  const sidebar = document.createElement("aside");
+  sidebar.id = "workbench-sidebar";
+  const opener = document.createElement("button");
+  opener.dataset.workbenchId = argusModuleId;
+  opener.setAttribute("aria-current", "page");
+  const other = document.createElement("button");
+  sidebar.append(opener, other);
+  document.body.append(sidebar);
+  try {
+    opener.focus();
+    const argus = {
+      ...record,
+      manifest: { ...record.manifest, id: argusModuleId, name: "系统监控" },
+    };
+    await act(async () => root.render(<ModuleLoader record={argus} onBadge={onBadge} />));
+    if (moved) other.focus();
+    await act(async () => frame().dispatchEvent(new Event("load")));
+    expect(document.activeElement).toBe(moved ? other : frame());
+  } finally {
+    sidebar.remove();
+  }
+});
+
+it.each([
+  { id: argusModuleId, acceptsFourth: true },
+  { id: "com.royce.workbench.cs2", acceptsFourth: true },
+  { id: "com.royce.workbench.finance", acceptsFourth: false },
+  { id: "com.example.other", acceptsFourth: false },
+])("$id 的启动频率允许第四次引擎启动：$acceptsFourth", async ({ id, acceptsFourth }) => {
+  await act(async () =>
+    root.render(
+      <ModuleLoader
+        record={{
+          ...record,
+          manifest: { ...record.manifest, id, permissions: ["engine"] },
+          grants: ["engine"],
+        }}
+        onBadge={onBadge}
+      />,
+    ),
+  );
+  const iframe = frame();
+  const channel = new URLSearchParams(new URL(iframe.src).hash.slice(1)).get(MODULE_CHANNEL_PARAM)!;
+  const sdk = createWorkbenchSdk({
+    channel,
+    timeoutMs: 1_000,
+    send: (data, port) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: iframe.contentWindow,
+          data,
+          ports: [port],
+        }),
+      ),
+  });
+  try {
+    const start = () => sdk.engine.start({ input: { command: "status" } });
+    await start();
+    await start();
+    await start();
+    if (acceptsFourth) await start();
+    else await expect(start()).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    expect(invoke).toHaveBeenCalledTimes(acceptsFourth ? 4 : 3);
   } finally {
     sdk.dispose();
   }

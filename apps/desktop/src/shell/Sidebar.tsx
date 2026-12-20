@@ -17,6 +17,7 @@ function SidebarLink({ item, collapsed }: { item: SidebarItem; collapsed: boolea
     <button
       type="button"
       className={cn("sidebar-link", item.selected && "selected")}
+      data-workbench-id={item.id}
       aria-label={item.label}
       aria-current={item.selected ? "page" : undefined}
       disabled={item.disabled}

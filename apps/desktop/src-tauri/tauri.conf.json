@@ -34,7 +34,8 @@
     "active": true,
     "resources": {
       "bundled/finance.wbpkg": "official/finance.wbpkg",
-      "bundled/cs2.wbpkg": "official/cs2.wbpkg"
+      "bundled/cs2.wbpkg": "official/cs2.wbpkg",
+      "bundled/argus.wbpkg": "official/argus.wbpkg"
     },
     "targets": "all",
     "icon": [

@@ -1,6 +1,6 @@
 use super::{
     archive::ordinary_dir,
-    manifest::{CS2_ID, FINANCE_ID},
+    manifest::{ARGUS_ID, CS2_ID, FINANCE_ID},
 };
 use std::{
     fs,
@@ -33,7 +33,15 @@ pub(super) const CS2: OfficialModuleDescriptor = OfficialModuleDescriptor {
     upgrades: true,
 };
 
-pub(super) const MODULES: &[&OfficialModuleDescriptor] = &[&FINANCE, &CS2];
+pub(super) const ARGUS: OfficialModuleDescriptor = OfficialModuleDescriptor {
+    id: ARGUS_ID,
+    resource: "official/argus.wbpkg",
+    migration: 1,
+    required_permissions: &["storage", "engine"],
+    upgrades: true,
+};
+
+pub(super) const MODULES: &[&OfficialModuleDescriptor] = &[&FINANCE, &CS2, &ARGUS];
 
 pub(super) fn descriptor(id: &str) -> Option<&'static OfficialModuleDescriptor> {
     MODULES.iter().copied().find(|module| module.id == id)
