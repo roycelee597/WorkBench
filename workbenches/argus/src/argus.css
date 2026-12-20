@@ -1,0 +1,135 @@
+@import "tailwindcss";
+@source "../../../packages/ui/src";
+@custom-variant dark (&:is(.dark *));
+
+/* workbench-design-tokens */
+
+:root,
+:root.dark {
+  --primary: var(--app-icon-teal-foreground);
+  --primary-subtle: var(--app-icon-teal-subtle);
+  --primary-hover: color-mix(in srgb, var(--primary), var(--foreground) 10%);
+  --primary-active: color-mix(in srgb, var(--primary), var(--foreground) 20%);
+  --accent: var(--primary-subtle);
+  --ring: var(--primary);
+}
+
+:root {
+  color-scheme: light;
+}
+
+:root.dark {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(--type-14);
+}
+
+.argus-guide {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  padding: var(--space-5);
+}
+
+.argus-guide-card {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  width: min(100%, 28rem);
+  padding: var(--space-8) var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  text-align: center;
+}
+
+.argus-guide-icon {
+  display: grid;
+  width: 3.25rem;
+  height: 3.25rem;
+  margin-bottom: var(--space-1);
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--primary-subtle);
+  color: var(--primary);
+}
+
+.argus-guide-card h1 {
+  font-size: var(--type-20);
+  font-weight: var(--weight-semibold);
+}
+
+.argus-guide-card p {
+  max-width: 22rem;
+  margin: 0 0 var(--space-2);
+  color: var(--muted-foreground);
+  line-height: 1.65;
+}
+
+.argus-layout {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+}
+
+.argus-navigation {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--divider);
+  background: var(--card);
+}
+
+.argus-tabs [role="tab"] {
+  gap: var(--space-2);
+}
+
+.argus-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  border-radius: 0;
+}
+
+.argus-view {
+  min-height: 0;
+  height: 100%;
+}
+
+.argus-loading,
+.argus-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  color: var(--muted-foreground);
+}
+
+.argus-notice {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--divider);
+}
+
+@media (max-width: 760px) {
+  .argus-navigation {
+    padding-inline: var(--space-3);
+  }
+}

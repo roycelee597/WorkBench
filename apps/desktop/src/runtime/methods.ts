@@ -5,7 +5,7 @@ import type { CalendarEvent, Memo, Reminder } from "../core/repositories/models"
 import { completeReminder } from "../core/scheduler/reminder-service";
 import { expandEvents } from "../core/calendar/recurrence";
 import { BridgeError, method, type ModulePermission } from "./bridge";
-import { moduleApi, moduleDataLayer, sequenceModuleWrite } from "./module-api";
+import { argusModuleId, moduleApi, moduleDataLayer, sequenceModuleWrite } from "./module-api";
 
 const empty = z.strictObject({}).default({});
 const id = z.string().uuid();
@@ -332,7 +332,7 @@ export function moduleMethods(moduleId: string, ui: ModuleSurface) {
     ),
     "engine.start": method(
       engineStart,
-      moduleId === cs2ModuleId ? "engine" : "interaction",
+      moduleId === cs2ModuleId || moduleId === argusModuleId ? "engine" : "interaction",
       (params) => {
         if (params.execPaths?.length && !ui.permissions().includes("engine.exec_paths"))
           throw new BridgeError("PERMISSION_DENIED", "该模块未获执行路径权限");

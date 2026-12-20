@@ -22,6 +22,7 @@ use tauri::{
     http::{Method, Request, Response, StatusCode, Uri},
 };
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_shell::ShellExt;
 
 pub fn setup(app: &AppHandle) -> Result<(), String> {
     let parent = app
@@ -135,6 +136,18 @@ pub fn module_list(
 ) -> Result<ModuleList, String> {
     only_main(&window)?;
     state.with_store(|store| Ok(store.list()))
+}
+
+#[tauri::command]
+pub fn module_open_argus_releases(window: WebviewWindow) -> Result<(), String> {
+    only_main(&window)?;
+    // 只允许受信主窗口打开固定发布页，沿用模块 iframe 的沙盒设置。
+    #[allow(deprecated)]
+    window
+        .app_handle()
+        .shell()
+        .open("https://github.com/Ray-lea/Argus/releases", None)
+        .map_err(|_| "无法打开系统浏览器".into())
 }
 
 #[tauri::command]

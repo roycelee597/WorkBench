@@ -1,0 +1,18 @@
+{
+  "id": "com.royce.workbench.argus",
+  "name": "系统监控",
+  "version": "0.1.0",
+  "icon": "bar-chart",
+  "accent": "teal",
+  "entry": "ui/index.html",
+  "minHostVersion": "0.1.0",
+  "permissions": ["storage", "engine"],
+  "description": "通过本机 Argus 查看进程、设备性能、历史记录、服务和启动项。",
+  "author": { "name": "Royce Lee" },
+  "license": "MIT",
+  "engine": {
+    "path": "engine/argus-engine.exe",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "concurrency": 1
+  }
+}

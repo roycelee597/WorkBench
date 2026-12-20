@@ -22,6 +22,7 @@ const removed = new Set<string>();
 const generalVisibilityKey = "core.general.hidden";
 
 export const generalModuleId = "com.royce.workbench.general";
+export const argusModuleId = "com.royce.workbench.argus";
 
 export async function moduleDataLayer() {
   const { initializeDataLayer } = await import("../core/repositories/initialize");

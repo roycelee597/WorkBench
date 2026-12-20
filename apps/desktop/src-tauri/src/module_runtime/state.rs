@@ -857,6 +857,43 @@ mod tests {
         path
     }
 
+    fn argus_bundle(folder: &Path, version: &str, valid_hash: bool) -> PathBuf {
+        use super::super::official::ARGUS;
+        let path = folder.join(format!("argus-{version}.wbpkg"));
+        let engine = b"synthetic Argus engine";
+        let sha256 = if valid_hash {
+            format!("{:x}", Sha256::digest(engine))
+        } else {
+            "0".repeat(64)
+        };
+        let manifest = serde_json::to_vec(&json!({
+            "id": ARGUS.id,
+            "name": "系统监控",
+            "version": version,
+            "minHostVersion": "0.1.0",
+            "entry": "ui/index.html",
+            "permissions": ["storage", "engine"],
+            "icon": "bar-chart",
+            "accent": "teal",
+            "license": "MIT",
+            "engine": {"path":"engine/argus-engine.exe", "sha256":sha256, "concurrency":1}
+        }))
+        .unwrap();
+        let mut writer = ZipWriter::new(File::create(&path).unwrap());
+        for (name, data) in [
+            ("manifest.json", manifest.as_slice()),
+            ("ui/index.html", b"<p>fixture</p>"),
+            ("engine/argus-engine.exe", engine),
+        ] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+        path
+    }
+
     fn reopen(dir: &TempDir, identifier: &str) -> ModuleStore {
         let mut store = ModuleStore::new(
             dir.path().join("modules"),
@@ -866,6 +903,159 @@ mod tests {
         .unwrap();
         store.legacy_finance = Some(finance_paths(dir.path()));
         store
+    }
+
+    #[test]
+    fn argus_installs_only_from_bundled_resources_with_expected_appearance_and_permissions() {
+        use super::super::official::ARGUS;
+        let (dir, mut store) = fixture();
+        let package = argus_bundle(dir.path(), "0.1.0", true);
+        assert!(
+            super::super::archive::stage_package(
+                &package,
+                &store.staging_dir(),
+                store.host_version()
+            )
+            .is_err()
+        );
+        let record = store
+            .ensure_official(&ARGUS, true, || Ok(package))
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.manifest.name, "系统监控");
+        assert_eq!(record.manifest.version, "0.1.0");
+        assert_eq!(record.manifest.icon.as_deref(), Some("bar-chart"));
+        assert_eq!(record.manifest.accent.as_deref(), Some("teal"));
+        assert_eq!(record.grants, ["storage", "engine"]);
+        let installed = store.active(ARGUS.id).unwrap();
+        assert!(installed.asset(&installed.token, "ui/index.html").is_ok());
+        let engine = installed.manifest.engine.as_ref().unwrap();
+        assert_eq!(engine.path, "engine/argus-engine.exe");
+        assert!(verify_engine(&installed.install_dir, engine).is_ok());
+    }
+
+    #[test]
+    fn argus_upgrades_in_place_and_keeps_private_storage_and_revoked_permissions() {
+        use super::super::official::ARGUS;
+        let (dir, mut store) = fixture();
+        let first = argus_bundle(dir.path(), "0.1.0", true);
+        store
+            .ensure_official(&ARGUS, true, || Ok(first.clone()))
+            .unwrap();
+        let before = store.active(ARGUS.id).unwrap();
+        let old_install = before.install_dir.clone();
+        storage_write(
+            before,
+            "selected-page".into(),
+            Some(json!("history")),
+            false,
+        )
+        .unwrap();
+        store.revoke(ARGUS.id, "engine").unwrap();
+
+        let update = argus_bundle(dir.path(), "0.1.1", false);
+        assert!(
+            store
+                .ensure_official(&ARGUS, true, || Ok(update))
+                .unwrap_err()
+                .contains("SHA-256")
+        );
+        assert_eq!(store.active(ARGUS.id).unwrap().manifest.version, "0.1.0");
+        assert!(old_install.exists());
+
+        let update = argus_bundle(dir.path(), "0.1.1", true);
+        store.ensure_official(&ARGUS, true, || Ok(update)).unwrap();
+        assert!(!old_install.exists());
+        drop(store);
+
+        let mut store = reopen(&dir, "com.example.argus-upgrade");
+        store.ensure_official(&ARGUS, true, || Ok(first)).unwrap();
+        let after = store.active(ARGUS.id).unwrap();
+        assert_eq!(after.manifest.version, "0.1.1");
+        assert_eq!(after.grants, ["storage"]);
+        assert_eq!(
+            storage_read(after).unwrap().get("selected-page"),
+            Some(&json!("history"))
+        );
+    }
+
+    #[test]
+    fn argus_uninstall_preserves_neighbor_modules_and_external_argus_data() {
+        use super::super::official::{ARGUS, CS2, FINANCE};
+        let (dir, mut store) = fixture();
+        let package = argus_bundle(dir.path(), "0.1.0", true);
+        let finance = finance_bundle(dir.path(), "0.1.6", true);
+        let cs2 = cs2_bundle(dir.path(), "0.1.12", true);
+        store
+            .ensure_official(&FINANCE, true, || Ok(finance))
+            .unwrap();
+        store.ensure_official(&CS2, true, || Ok(cs2)).unwrap();
+        store
+            .ensure_official(&ARGUS, true, || Ok(package.clone()))
+            .unwrap();
+        for module in [&ARGUS, &FINANCE, &CS2] {
+            storage_write(
+                store.active(module.id).unwrap(),
+                "fixture".into(),
+                Some(json!(module.id)),
+                false,
+            )
+            .unwrap();
+        }
+        let external = dir.path().join("ExternalArgus");
+        fs::create_dir(&external).unwrap();
+        for (name, content) in [
+            ("argus.exe", "external binary"),
+            ("history.db", "external data"),
+        ] {
+            fs::write(external.join(name), content).unwrap();
+        }
+
+        assert!(store.mark_uninstall(ARGUS.id).unwrap());
+        store.cleanup_native(ARGUS.id).unwrap();
+        store.finish_uninstall(ARGUS.id).unwrap();
+        assert!(!store.root.join(ARGUS.id).exists());
+        assert_eq!(
+            fs::read_to_string(external.join("argus.exe")).unwrap(),
+            "external binary"
+        );
+        assert_eq!(
+            fs::read_to_string(external.join("history.db")).unwrap(),
+            "external data"
+        );
+        for (module, version) in [(&FINANCE, "0.1.6"), (&CS2, "0.1.12")] {
+            let active = store.active(module.id).unwrap();
+            assert_eq!(active.manifest.version, version);
+            assert_eq!(
+                storage_read(active).unwrap().get("fixture"),
+                Some(&json!(module.id))
+            );
+            assert!(
+                verify_engine(
+                    &active.install_dir,
+                    active.manifest.engine.as_ref().unwrap()
+                )
+                .is_ok()
+            );
+        }
+        drop(store);
+
+        let mut store = reopen(&dir, "com.example.argus-lifecycle");
+        assert!(
+            store
+                .ensure_official(&ARGUS, true, || panic!("尊重用户卸载选择"))
+                .unwrap()
+                .is_none()
+        );
+        let preview = store.preview_official(&ARGUS, &package).unwrap();
+        assert!(store.install("invalid-ticket").is_err());
+        store.install(&preview.ticket).unwrap();
+        assert!(!store.uninstall_choice(ARGUS.id).exists());
+        assert!(
+            storage_read(store.active(ARGUS.id).unwrap())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

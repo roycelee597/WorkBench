@@ -3,7 +3,7 @@ import { AppIcon, Badge, Button, Dialog, EmptyState, SettingsRow, Spinner } from
 import type { SettingsModuleNavigation } from "@workbench/general";
 import { CS2_MODULE_ID, type ModuleManifest } from "@workbench/manifest";
 import type { ModulePermission } from "./bridge";
-import { moduleApi, type ModuleRecord } from "./module-api";
+import { argusModuleId, moduleApi, type ModuleRecord } from "./module-api";
 import { describeModuleError, type useModules } from "./use-modules";
 import { FINANCE_WORKBENCH } from "../core/finance/finance-target";
 
@@ -22,9 +22,22 @@ const permissionNames: Record<string, string> = {
   "engine.exec_paths": "经确认后把已选路径作为可执行路径传给引擎",
 };
 
-const officialModules = [
+const officialModules: {
+  id: string;
+  name: string;
+  action: string;
+  icon?: string;
+  accent?: string;
+}[] = [
   { id: FINANCE_WORKBENCH, name: "金融指标", action: "安装官方金融模块" },
   { id: CS2_MODULE_ID, name: "CS2 高光录制", action: "安装官方 CS2 模块" },
+  {
+    id: argusModuleId,
+    name: "系统监控",
+    action: "安装官方系统监控模块",
+    icon: "bar-chart",
+    accent: "teal",
+  },
 ];
 
 function permissionName(permission: ModulePermission) {
@@ -37,6 +50,8 @@ type Approval =
   | { kind: "revoke"; record: ModuleRecord; permission: ModulePermission };
 
 function cleanupItems(manifest: ModuleManifest) {
+  if (manifest.id === argusModuleId)
+    return ["系统监控模块文件、本地引擎、缓存和运行日志", "系统监控模块保存的设置"];
   if (manifest.id === CS2_MODULE_ID)
     return ["CS2 模块文件、本地引擎、缓存和运行日志", "CS2 模块保存的路径授权、界面选项和其他设置"];
   if (manifest.id === FINANCE_WORKBENCH)
@@ -309,7 +324,7 @@ export function ModuleManager({
                     !catalog.pending.includes(id) &&
                     !catalog.modules.some(({ manifest }) => manifest.id === id),
                 )
-                .map(({ id, name, action }) => (
+                .map(({ id, name, action, icon, accent }) => (
                   <SettingsRow
                     key={id}
                     title={name}
@@ -323,14 +338,14 @@ export function ModuleManager({
                         )}
                       </>
                     }
-                    leading={<AppIcon />}
+                    leading={<AppIcon icon={icon} accent={accent} />}
                     value="未安装"
                     trailing={
                       <Button
                         size="sm"
                         disabled={busy}
                         onClick={() => {
-                          if (id === CS2_MODULE_ID) {
+                          if (id !== FINANCE_WORKBENCH) {
                             previewInstall(id);
                             return;
                           }
@@ -462,6 +477,9 @@ export function ModuleManager({
               <p className="mt-2 text-sm">
                 保留你选择的 .dem、成品目录、工作目录及其中的视频和其他文件。
               </p>
+            )}
+            {approval.record.manifest.id === argusModuleId && (
+              <p className="mt-2 text-sm">保留电脑上的 Argus 应用及其数据。</p>
             )}
           </>
         )}

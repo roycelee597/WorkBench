@@ -98,7 +98,9 @@ jobs:
       - name: 缓存 Rust 构建
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/desktop/src-tauri -> target
+          workspaces: |
+            apps/desktop/src-tauri -> target
+            engines/argus -> target
 
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
@@ -134,6 +136,9 @@ jobs:
 
       - name: 验证打包后的 CS2 引擎宿主协议
         run: uv run --project engines/cs2 --locked python engines/cs2/scripts/verify_sidecar.py
+
+      - name: 验证系统监控引擎及合成 MCP 响应
+        run: cargo test --locked --manifest-path engines/argus/Cargo.toml
 
       - name: 验证原生模块、引擎和桌面服务
         run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib

@@ -147,6 +147,7 @@ pub fn run() {
             quick_create::take_quick_requests,
             quick_create::finish_quick_request,
             module_runtime::module_list,
+            module_runtime::module_open_argus_releases,
             module_runtime::module_reinstall_bundled,
             module_runtime::module_preview,
             module_runtime::install_module,
