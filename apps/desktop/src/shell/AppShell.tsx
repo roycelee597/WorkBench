@@ -42,10 +42,16 @@ import { FinanceStartupPrompt } from "./FinanceStartupPrompt";
 import { Sidebar, type SidebarItem } from "./Sidebar";
 import { useSidebarPreference } from "./sidebar-preference";
 import { WindowTitleBar } from "./WindowTitleBar";
+import type { ArgusOverlayStatus } from "./argus-overlay-api";
 
 const AiWorkbench = lazy(() =>
   import("@workbench/ai/page").then((module) => ({ default: module.AiWorkbench })),
 );
+const ArgusOverlayPanel = import.meta.env.DEV
+  ? lazy(() =>
+      import("./ArgusOverlayPanel").then((module) => ({ default: module.ArgusOverlayPanel })),
+    )
+  : null;
 if (!aiRegistry.get("reminders_create")) aiRegistry.register(generalAiActions);
 const builtinWorkbenches = [
   {
@@ -58,7 +64,7 @@ const builtinWorkbenches = [
   { id: "ai", name: "AI 助手", icon: "sparkles", accent: "violet", component: AiWorkbench },
 ] as const;
 type BuiltinWorkbench = (typeof builtinWorkbenches)[number]["id"];
-type WorkbenchSelection = BuiltinWorkbench | `module:${string}`;
+type WorkbenchSelection = BuiltinWorkbench | `module:${string}` | "argus-overlay-spike";
 
 async function waitForWorkspace() {
   if (!workspace.useWorkspace.getState().busy) return;
@@ -128,6 +134,22 @@ export function AppShell() {
   const aiShortcut = useSyncExternalStore(subscribeAiShortcutStatus, getAiShortcutStatus);
   const [enabling, setEnabling] = useState(false);
   const [offerError, setOfferError] = useState<string | null>(null);
+  const [overlayStatus, setOverlayStatus] = useState<ArgusOverlayStatus>();
+  const [overlayControls, setOverlayControls] = useState<HTMLDivElement | null>(null);
+  const overlayActive = import.meta.env.DEV && activeWorkbench === "argus-overlay-spike";
+  useEffect(() => {
+    if (!import.meta.env.DEV || !isTauri()) return;
+    let live = true;
+    void import("./argus-overlay-api")
+      .then(({ argusOverlayApi }) => argusOverlayApi.status())
+      .then((status) => {
+        if (live && status?.state) setOverlayStatus(status);
+      })
+      .catch(() => undefined); // 只有隔离验收实例有权调用试验命令。
+    return () => {
+      live = false;
+    };
+  }, []);
   useEffect(() => {
     if (financeEnabled) return financeHost.startRuntime(financeEngineEnabled);
   }, [financeEnabled, financeEngineEnabled]);
@@ -348,6 +370,21 @@ export function AppShell() {
       onClick: () => void openModule(manifest.id).catch(reportNavigation),
     })),
   ];
+  if (import.meta.env.DEV && overlayStatus) {
+    workspaces.push({
+      id: "argus-overlay-spike",
+      label: "Argus 覆盖试验",
+      icon: "bar-chart",
+      accent: "teal",
+      selected: overlayActive,
+      disabled,
+      onClick: () =>
+        void workspace
+          .flush()
+          .then(() => setActiveWorkbench("argus-overlay-spike"))
+          .catch(reportNavigation),
+    });
+  }
   const utilities: SidebarItem[] = [
     {
       id: "settings",
@@ -375,6 +412,10 @@ export function AppShell() {
         collapsed={sidebar.collapsed}
         toggleDisabled={sidebar.toggleDisabled}
         onToggle={sidebar.toggle}
+        {...(import.meta.env.DEV &&
+          overlayActive && {
+            actions: <div className="flex shrink-0 items-center gap-2" ref={setOverlayControls} />,
+          })}
       />
       <Sidebar
         collapsed={sidebar.collapsed}
@@ -383,7 +424,7 @@ export function AppShell() {
         workspaces={workspaces}
         utilities={utilities}
       />
-      <main className="app-main">
+      <main className={import.meta.env.DEV && overlayActive ? "app-main relative" : "app-main"}>
         {state.shortcutError && (
           <div className="desktop-error" role="alert">
             {state.shortcutError}
@@ -465,6 +506,15 @@ export function AppShell() {
             onBadge={setModuleBadge}
             financeSettings={activeModule === financeRecord && financeSettings}
           />
+        )}
+        {import.meta.env.DEV && ArgusOverlayPanel && overlayStatus && (
+          <Suspense fallback={null}>
+            <ArgusOverlayPanel
+              active={overlayActive}
+              initialStatus={overlayStatus}
+              controls={overlayControls}
+            />
+          </Suspense>
         )}
       </main>
       <ReminderNotices

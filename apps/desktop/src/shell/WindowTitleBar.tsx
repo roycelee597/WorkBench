@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Tooltip } from "@workbench/ui";
@@ -45,10 +45,12 @@ export function WindowTitleBar({
   collapsed,
   toggleDisabled,
   onToggle,
+  actions,
 }: {
   collapsed: boolean;
   toggleDisabled: boolean;
   onToggle: () => void;
+  actions?: ReactNode;
 }) {
   const desktop = isTauri();
   const [title, setTitle] = useState(defaultTitle);
@@ -150,6 +152,7 @@ export function WindowTitleBar({
         <div className="window-title-bar-caption" data-tauri-drag-region="">
           {title !== defaultTitle && <span className="window-title-bar-label">{title}</span>}
         </div>
+        {import.meta.env.DEV && actions}
         {desktop && (
           <div className="window-caption-controls" role="group" aria-label="窗口控制">
             <WindowButton action="minimize" label="最小化" />
