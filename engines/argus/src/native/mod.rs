@@ -1,0 +1,236 @@
+use crate::{commands::Request, mcp::Failure};
+use serde_json::Value;
+
+#[cfg(windows)]
+mod inventory;
+#[cfg(windows)]
+mod performance;
+#[cfg(windows)]
+mod processes;
+
+#[cfg(windows)]
+pub fn execute(request: Request) -> Result<Value, Failure> {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let (sender, receiver) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = sender.send(read(request));
+    });
+    // 进程每次只服务一个请求。主线程输出超时后退出，宿主仍可通过 Job 取消整次任务。
+    receiver
+        .recv_timeout(Duration::from_secs(8))
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => Failure::WindowsTimeout,
+            mpsc::RecvTimeoutError::Disconnected => Failure::WindowsUnavailable,
+        })?
+}
+
+#[cfg(not(windows))]
+pub fn execute(_: Request) -> Result<Value, Failure> {
+    Err(Failure::WindowsUnavailable)
+}
+
+#[cfg(any(windows, test))]
+use serde_json::json;
+
+#[cfg(any(windows, test))]
+const PAGE_ROWS: usize = 256;
+
+#[cfg(any(windows, test))]
+fn result() -> Value {
+    json!({"type":"result", "status":"ready", "source":"windows"})
+}
+
+#[cfg(test)]
+fn fits(response: &Value) -> bool {
+    serde_json::to_vec(response).is_ok_and(|line| line.len() + 1 < crate::output::MAX_LINE)
+}
+
+#[cfg(any(windows, test))]
+fn page(
+    mut response: Value,
+    group: &str,
+    field: &str,
+    mut entries: Vec<(String, Value)>,
+    cursor: Option<&str>,
+) -> Result<Value, Failure> {
+    fn wire_bytes(value: &Value) -> Result<usize, Failure> {
+        serde_json::to_vec(value)
+            .map(|bytes| bytes.len())
+            .map_err(|_| Failure::WindowsUnavailable)
+    }
+
+    response["nextCursor"] = Value::Null;
+    // 空数组的两个括号已在信封内，预留换行，并以实际游标长度替代 null。
+    let envelope = wire_bytes(&response)? - 4 + 1;
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut remaining = entries
+        .into_iter()
+        .filter(|(key, _)| cursor.is_none_or(|after| key.as_str() > after))
+        .peekable();
+    let mut last = Value::Null;
+    let mut used = envelope;
+    for _ in 0..PAGE_ROWS {
+        let Some((key, row)) = remaining.next() else {
+            break;
+        };
+        let next = json!(key);
+        let added = wire_bytes(&row)? + usize::from(!last.is_null());
+        if used + added + wire_bytes(&next)?.max(4) >= crate::output::MAX_LINE {
+            if last.is_null() {
+                return Err(Failure::WindowsTooLarge);
+            }
+            response["nextCursor"] = last;
+            return Ok(response);
+        }
+        response[group][field]
+            .as_array_mut()
+            .expect("原生分页数组已初始化")
+            .push(row);
+        used += added;
+        last = next;
+    }
+    response["nextCursor"] = if remaining.peek().is_some() {
+        last
+    } else {
+        Value::Null
+    };
+    Ok(response)
+}
+
+#[cfg(windows)]
+fn read(request: Request) -> Result<Value, Failure> {
+    let mut response = result();
+    match request {
+        Request::NativeStatus {} => Ok(response),
+        Request::Overview {} => {
+            response["overview"] = performance::overview()?;
+            Ok(response)
+        }
+        Request::Processes { cursor, pid } => {
+            let snapshot = if cursor.is_none() {
+                std::thread::scope(|scope| {
+                    let overview = scope.spawn(performance::overview);
+                    let snapshot = processes::capture(pid)?;
+                    response["overview"] = overview
+                        .join()
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or(Value::Null);
+                    Ok::<_, Failure>(snapshot)
+                })?
+            } else {
+                processes::capture(None)?
+            };
+            if cursor.is_none() {
+                response["process"] = snapshot.detail.unwrap_or(Value::Null);
+            }
+            let total = snapshot.rows.len();
+            response["processes"] = json!({"listed":total, "matched":total, "processes":[]});
+            let entries = snapshot
+                .rows
+                .into_iter()
+                .map(|row| {
+                    let key = format!("{:010}", row.pid);
+                    serde_json::to_value(row)
+                        .map(|value| (key, value))
+                        .map_err(|_| Failure::WindowsUnavailable)
+                })
+                .collect::<Result<_, _>>()?;
+            page(
+                response,
+                "processes",
+                "processes",
+                entries,
+                cursor.as_deref(),
+            )
+        }
+        Request::Process { pid } => {
+            response["process"] = processes::capture(Some(pid))?.detail.unwrap_or(Value::Null);
+            Ok(response)
+        }
+        Request::Services { cursor } => {
+            let rows = inventory::services()?;
+            let total = rows.len();
+            let running = rows.iter().filter(|row| row["state"] == "running").count();
+            response["services"] =
+                json!({"total":total, "running":running, "matched":total, "services":[]});
+            let entries = rows
+                .into_iter()
+                .map(|value| {
+                    let key = value["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    (key, value)
+                })
+                .collect();
+            page(response, "services", "services", entries, cursor.as_deref())
+        }
+        Request::Startup { cursor } => {
+            let rows = inventory::startup()?;
+            response["startup"] = json!({"items":[]});
+            let entries = rows
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| (format!("{index:010}"), value))
+                .collect();
+            page(response, "startup", "items", entries, cursor.as_deref())
+        }
+        _ => Err(Failure::InvalidInput),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_and_service_pages_recover_every_row_below_line_limit() {
+        for group in ["processes", "services"] {
+            let entries: Vec<_> = (0..510)
+                .rev()
+                .map(|i| {
+                    (
+                        format!("{i:010}"),
+                        json!({"id":i,"name":"合成".repeat(if i % 5 == 0 { 700 } else { 20 })}),
+                    )
+                })
+                .collect();
+            let mut cursor = None;
+            let mut ids = vec![];
+            loop {
+                let mut response = result();
+                response[group] = json!({"listed":510, "rows":[]});
+                let response =
+                    page(response, group, "rows", entries.clone(), cursor.as_deref()).unwrap();
+                assert!(fits(&response));
+                assert!(response.get("truncated").is_none());
+                let rows = response[group]["rows"].as_array().unwrap();
+                assert!(!rows.is_empty() && rows.len() <= PAGE_ROWS);
+                ids.extend(rows.iter().map(|row| row["id"].as_u64().unwrap()));
+                cursor = response["nextCursor"].as_str().map(str::to_owned);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(ids, (0..510).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn oversized_native_row_returns_error_instead_of_silently_dropping_it() {
+        let mut response = result();
+        response["services"] = json!({"rows":[]});
+        assert_eq!(
+            page(
+                response,
+                "services",
+                "rows",
+                vec![("service".into(), json!("x".repeat(crate::output::MAX_LINE)))],
+                None
+            ),
+            Err(Failure::WindowsTooLarge)
+        );
+    }
+}

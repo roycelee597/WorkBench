@@ -50,30 +50,14 @@ export function ArgusWorkbench({ api = argusApi }: { api?: ArgusApi }) {
   const [options, setOptions] = useState(initialMonitorOptions);
   const { status, failure, loading, data, refresh, detect } = useMonitor(api, page, options);
 
-  if (status !== "ready") {
-    const explanation = failure
-      ? { title: "系统监控暂时不可用", description: failure }
-      : status
-        ? guidance[status]
-        : { title: "正在检测 Argus", description: "正在检查本机 Argus 的连接状态。" };
-    return (
-      <main className="argus-guide">
-        <section className="argus-guide-card" aria-labelledby="argus-guide-heading">
-          <span className="argus-guide-icon" aria-hidden="true">
-            <ChartNoAxesCombined size={26} />
-          </span>
-          <h1 id="argus-guide-heading">{explanation.title}</h1>
-          <p>{explanation.description}</p>
-          {(status || failure) && (
-            <Button onClick={detect} disabled={loading}>
-              <RefreshCw aria-hidden="true" size={15} />
-              重新检测
-            </Button>
-          )}
-        </section>
-      </main>
-    );
-  }
+  const explanation =
+    page === "history" && status !== "ready"
+      ? failure
+        ? { title: "系统监控暂时不可用", description: failure }
+        : status
+          ? guidance[status]
+          : { title: "正在检测 Argus", description: "正在检查本机 Argus 的连接状态。" }
+      : null;
 
   return (
     <Tabs
@@ -93,36 +77,53 @@ export function ArgusWorkbench({ api = argusApi }: { api?: ArgusApi }) {
             </TabsTrigger>
           ))}
         </TabsList>
-        {page !== "processes" && page !== "performance" && (
+        {page !== "processes" && page !== "performance" && !explanation && (
           <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
             <RefreshCw size={14} aria-hidden="true" />
             刷新
           </Button>
         )}
       </div>
-      {failure && (
+      {failure && !explanation && (
         <div className="argus-notice" role="alert">
           {failure}
-          <Button size="sm" variant="outline" onClick={detect}>
-            重新检测
+          <Button size="sm" variant="outline" onClick={page === "history" ? detect : refresh}>
+            {page === "history" ? "重新检测" : "重试"}
           </Button>
         </div>
       )}
       <TabsContent value={page} className="argus-panel">
-        {!data && !failure && (
+        {explanation ? (
+          <div className="argus-guide">
+            <section className="argus-guide-card" aria-labelledby="argus-guide-heading">
+              <span className="argus-guide-icon" aria-hidden="true">
+                <ChartNoAxesCombined size={26} />
+              </span>
+              <h1 id="argus-guide-heading">{explanation.title}</h1>
+              <p>{explanation.description}</p>
+              {(status || failure) && (
+                <Button onClick={detect} disabled={loading}>
+                  <RefreshCw aria-hidden="true" size={15} />
+                  重新检测
+                </Button>
+              )}
+            </section>
+          </div>
+        ) : !data && !failure ? (
           <div className="argus-loading" role="status">
             <Layers size={18} aria-hidden="true" />
             正在读取系统数据…
           </div>
-        )}
-        <div hidden={!data} className="argus-view">
-          <MonitorView
-            page={page}
-            data={data ?? {}}
-            options={options}
-            onOptionsChange={(next) => setOptions((previous) => ({ ...previous, ...next }))}
-          />
-        </div>
+        ) : data ? (
+          <div className="argus-view">
+            <MonitorView
+              page={page}
+              data={data}
+              options={options}
+              onOptionsChange={(next) => setOptions((previous) => ({ ...previous, ...next }))}
+            />
+          </div>
+        ) : null}
       </TabsContent>
     </Tabs>
   );

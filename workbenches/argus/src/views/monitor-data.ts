@@ -16,11 +16,12 @@ export type ServiceState =
   | "paused";
 
 export interface MonitorOptions {
-  grouped: boolean;
+  processView: "list" | "groups" | "tree";
   processSort: ProcessSort;
   processDirection: "ascending" | "descending";
   processSearch: string;
   pid: number | null;
+  processStartedAt: string | null;
   historyMetric: string;
   historyRange: HistoryRange;
   historySort: HistorySort;
@@ -30,11 +31,12 @@ export interface MonitorOptions {
 }
 
 export const initialMonitorOptions: MonitorOptions = {
-  grouped: false,
+  processView: "list",
   processSort: "cpu",
   processDirection: "descending",
   processSearch: "",
   pid: null,
+  processStartedAt: null,
   historyMetric: "",
   historyRange: "1h",
   historySort: "cpu",
@@ -60,6 +62,8 @@ const usage = z.object({
 });
 const processRows = usage.extend({
   description: string,
+  parentPid: number,
+  path: string,
   processes: number,
   startedAt: string,
 });
@@ -79,6 +83,9 @@ const process = usage.extend({
   sampledAt: string,
   description: string,
   startedAt: string,
+  parentPid: number,
+  path: string,
+  user: string,
   parent: z.object({ pid: number, name: z.string() }).nullish(),
   children: z.object({ count: number, names: z.array(z.string()).nullish() }).nullish(),
   basePriority: number,
@@ -87,6 +94,8 @@ const process = usage.extend({
   privateMemoryMiB: number,
   workingSetMiB: number,
   commitMiB: number,
+  ioReadKiBps: number,
+  ioWriteKiBps: number,
   gpuEngine: string,
   gpuDedicatedMiB: number,
   gpuSharedMiB: number,
@@ -99,6 +108,7 @@ const cpu = z.object({
   usagePercent: number,
   kernelPercent: number,
   busiestLogicalProcessorPercent: number,
+  logicalProcessorPercents: z.array(z.number().nullable()).nullish(),
   clockMHz: number,
   packageCelsius: number,
   packageWatts: number,
@@ -115,6 +125,7 @@ const memory = z.object({
   hottestModuleCelsius: number,
 });
 const disk = z.object({
+  id: string,
   index: number,
   model: string,
   volumes: z.array(z.string()).nullish(),
@@ -127,6 +138,7 @@ const disk = z.object({
   celsius: number,
 });
 const network = z.object({
+  id: string,
   name: string,
   description: string,
   linkMbps: number,
@@ -134,6 +146,7 @@ const network = z.object({
   sendKiBps: number,
 });
 const gpu = z.object({
+  id: string,
   name: string,
   usagePercent: number,
   dedicatedUsedMiB: number,

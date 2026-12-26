@@ -1,6 +1,7 @@
 mod commands;
 mod installation;
 mod mcp;
+mod native;
 mod output;
 
 use mcp::Mcp;
@@ -16,11 +17,14 @@ fn run() -> Result<Value, mcp::Failure> {
     let line = mcp::read_line(&mut io::stdin().lock(), output::MAX_LINE)
         .map_err(|_| mcp::Failure::InvalidInput)?;
     let command = commands::parse(&line)?;
+    if command.uses_windows() {
+        return native::execute(command);
+    }
     let Some(executable) = installation::discover() else {
         return Ok(json!({"type":"result","status":"not_installed"}));
     };
     let mut mcp = Mcp::launch(&executable, REQUEST_TIMEOUT)?;
-    commands::execute(&mut mcp, command)
+    commands::execute_history(&mut mcp, command)
 }
 
 fn main() -> io::Result<()> {

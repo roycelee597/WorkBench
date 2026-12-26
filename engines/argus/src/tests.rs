@@ -23,30 +23,22 @@ fn invoke(executable: &std::path::Path, input: Value) -> Value {
     let mut mcp = Mcp::launch(executable, REQUEST_TIMEOUT).unwrap();
     let line = serde_json::to_vec(&json!({"input":input,"paths":[],"execPaths":[]})).unwrap();
     let command = commands::parse(&line).unwrap();
-    serde_json::from_slice(&output::encode(commands::execute(&mut mcp, command))).unwrap()
+    serde_json::from_slice(&output::encode(commands::execute_history(
+        &mut mcp, command,
+    )))
+    .unwrap()
 }
 
 #[test]
-fn fake_argus_batches_processes_and_removes_paths_titles_and_raw_notes() {
+fn fake_argus_status_still_probes_history_connection() {
     let (directory, executable) = fixture();
-    let data = invoke(
-        &executable,
-        json!({"command":"processes","search":"4812","pid":4812,"sort":"diskWrite","grouped":true}),
-    );
-    assert_eq!(data["status"], "ready");
-    assert_eq!(data["overview"]["cpu"]["usagePercent"], 23.5);
-    assert_eq!(data["processes"]["processes"][0]["pid"], 4812);
-    assert_eq!(data["processes"]["shown"], 1);
-    assert_eq!(data["processes"]["matched"], 1);
-    assert!(data["processes"].get("programs").is_none());
-    assert_eq!(data["process"]["name"], "System Fixture");
-    assert!(!data.to_string().contains("private-fixture"));
-    assert!(!data.to_string().contains("synthetic raw note"));
+    let data = invoke(&executable, json!({"command":"status"}));
+    assert_eq!(data, json!({"type":"result","status":"ready"}));
     assert!(directory.path().join("stdin-closed").is_file());
 }
 
 #[test]
-fn fake_argus_batches_history_and_supports_moment_service_and_startup_reads() {
+fn fake_argus_batches_history_and_supports_moment_reads() {
     let (_directory, executable) = fixture();
     let history = invoke(
         &executable,
@@ -62,14 +54,6 @@ fn fake_argus_batches_history_and_supports_moment_service_and_startup_reads() {
         json!({"command":"history_moment","timestamp":1767225600000_i64}),
     );
     assert_eq!(moment["moment"]["system"]["cpu"], 23.5);
-    let services = invoke(
-        &executable,
-        json!({"command":"services","search":"fixture","state":"running"}),
-    );
-    assert_eq!(services["services"]["services"][0]["name"], "FixtureSvc");
-    let startup = invoke(&executable, json!({"command":"startup"}));
-    assert_eq!(startup["startup"]["items"][0]["enabled"], true);
-    assert!(!startup.to_string().contains("private-fixture"));
 }
 
 #[test]

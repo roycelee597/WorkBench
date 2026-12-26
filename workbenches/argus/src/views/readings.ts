@@ -29,6 +29,12 @@ const clock = new Intl.DateTimeFormat("zh-CN", {
   minute: "2-digit",
   hour12: false,
 });
+const preciseClock = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
 
 export function numberText(value: Reading, unit = "") {
   return value == null ? "—" : `${decimal.format(value)}${unit}`;
@@ -55,8 +61,9 @@ export function dateText(value: string | number | undefined | null) {
   return Number.isFinite(timestamp) ? date.format(timestamp) : "—";
 }
 
-export function clockText(value: number, showDate = false) {
-  return showDate ? dateText(value).slice(0, -3) : clock.format(value);
+export function clockText(value: number, showDate = false, showSeconds = false) {
+  if (showDate) return dateText(value).slice(0, -3);
+  return (showSeconds ? preciseClock : clock).format(value);
 }
 
 function parameter(label: string, value: Reading, format = numberText): Parameter {
@@ -75,11 +82,11 @@ function max(values: Reading[]): Reading {
 
 export const benchmarkTone = {
   cpu: "teal",
-  memory: "blue",
+  memory: "violet",
   disk: "amber",
   network: "green",
-  gpu: "violet",
-  battery: "pink",
+  gpu: "pink",
+  battery: "blue",
 } as const;
 
 const batteryState: Record<string, string> = {
@@ -140,7 +147,7 @@ export function devices(overview: Overview | undefined | null): Device[] {
     });
   overview.disks?.forEach((disk, index) => {
     items.push({
-      id: `disk-${disk.index ?? index}`,
+      id: `disk-${disk.id ?? disk.index ?? index}`,
       kind: "disk",
       heading: `磁盘 ${disk.index ?? index}`,
       name: disk.model ?? undefined,
@@ -162,7 +169,7 @@ export function devices(overview: Overview | undefined | null): Device[] {
   });
   overview.networkAdapters?.forEach((adapter, index) => {
     items.push({
-      id: `network-${adapter.name ?? index}`,
+      id: `network-${adapter.id ?? adapter.name ?? index}`,
       kind: "network",
       heading: "网络",
       name: adapter.name ?? adapter.description ?? undefined,
@@ -180,7 +187,7 @@ export function devices(overview: Overview | undefined | null): Device[] {
   });
   overview.gpus?.forEach((gpu, index) => {
     items.push({
-      id: `gpu-${index}-${gpu.name ?? ""}`,
+      id: `gpu-${gpu.id ?? `${index}-${gpu.name ?? ""}`}`,
       kind: "gpu",
       heading: `GPU ${index}`,
       name: gpu.name ?? undefined,

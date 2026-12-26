@@ -1,13 +1,13 @@
 {
   "id": "com.royce.workbench.argus",
   "name": "系统监控",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "bar-chart",
   "accent": "teal",
   "entry": "ui/index.html",
   "minHostVersion": "0.1.0",
   "permissions": ["storage", "engine"],
-  "description": "通过本机 Argus 查看进程、设备性能、历史记录、服务和启动项。",
+  "description": "直接读取 Windows 的进程、设备性能、服务和启动项，通过本机 Argus 查看历史记录。",
   "author": { "name": "Royce Lee" },
   "license": "MIT",
   "engine": {

@@ -102,8 +102,17 @@ export function connectArgusTheme() {
 }
 
 export function monitorError(error: unknown) {
-  if (error instanceof WorkbenchError && error.code === "PERMISSION_DENIED") {
-    return "请在设置的模块管理里检查系统监控的本地引擎权限。";
+  if (error instanceof WorkbenchError) {
+    switch (error.code) {
+      case "PERMISSION_DENIED":
+        return "请在设置的模块管理里检查系统监控的本地引擎权限。";
+      case "WINDOWS_TIMEOUT":
+        return "读取 Windows 系统数据超时，请重试。";
+      case "WINDOWS_UNAVAILABLE":
+        return "Windows 系统数据暂时不可用，请重试。";
+      case "WINDOWS_TOO_LARGE":
+        return "有一项 Windows 读数超过传输上限，请重试。";
+    }
   }
   return "暂时无法读取系统数据，请重新检测。";
 }

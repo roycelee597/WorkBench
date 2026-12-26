@@ -26,6 +26,9 @@ pub enum Failure {
     Refused,
     TooLarge,
     InvalidInput,
+    WindowsUnavailable,
+    WindowsTimeout,
+    WindowsTooLarge,
 }
 
 impl Failure {
@@ -48,6 +51,12 @@ impl Failure {
             Self::Refused => ("ARGUS_REFUSED", "Argus 暂时无法提供所请求的数据。"),
             Self::TooLarge => ("ARGUS_TOO_LARGE", "Argus 返回的数据超过大小限制。"),
             Self::InvalidInput => ("ARGUS_INVALID_INPUT", "系统监控请求的命令或参数无效。"),
+            Self::WindowsUnavailable => ("WINDOWS_UNAVAILABLE", "Windows 暂时无法提供系统数据。"),
+            Self::WindowsTimeout => ("WINDOWS_TIMEOUT", "等待 Windows 系统数据超时。"),
+            Self::WindowsTooLarge => (
+                "WINDOWS_RESULT_TOO_LARGE",
+                "Windows 返回的单项数据超过大小限制。",
+            ),
             _ => ("ARGUS_UNAVAILABLE", "Argus 暂时无法提供系统数据。"),
         }
     }

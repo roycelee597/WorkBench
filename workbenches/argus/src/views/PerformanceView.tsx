@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { MonitorData } from "./monitor-data";
-import { devices } from "./readings";
+import { devices, percent } from "./readings";
 import type { LiveSample } from "./readings";
 import { livePoints, TrendChart } from "./TrendChart";
 import { deviceIcons, EmptyView, Parameters } from "./ViewParts";
@@ -9,6 +9,8 @@ export function PerformanceView({ data, samples }: { data: MonitorData; samples:
   const [selected, setSelected] = useState("cpu");
   const available = devices(data.overview);
   const device = available.find((item) => item.id === selected) ?? available[0];
+  const logicalProcessors =
+    device?.kind === "cpu" ? data.overview?.cpu?.logicalProcessorPercents : undefined;
   return (
     <section className="monitor-view monitor-performance">
       <aside className="monitor-panel monitor-device-list" aria-label="性能设备">
@@ -70,7 +72,21 @@ export function PerformanceView({ data, samples }: { data: MonitorData; samples:
               maximum={device.maximum}
               tone={device.tone}
               format={device.format}
+              showSeconds
             />
+            {logicalProcessors?.length ? (
+              <>
+                <h3>逻辑处理器</h3>
+                <dl className="monitor-core-grid">
+                  {logicalProcessors.map((usage, index) => (
+                    <div key={index}>
+                      <dt>CPU {index}</dt>
+                      <dd>{percent(usage)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            ) : null}
             <h3>详细参数</h3>
             <Parameters items={device.parameters} />
           </div>
