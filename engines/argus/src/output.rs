@@ -64,6 +64,14 @@ fn shrink_gaps(data: &mut Value) -> bool {
 }
 
 fn fit(mut data: Value) -> Result<Vec<u8>, Failure> {
+    if data["source"] == "windows" {
+        let line = serde_json::to_vec(&data).map_err(|_| Failure::WindowsUnavailable)?;
+        return if line.len() + 1 < MAX_LINE {
+            Ok(line)
+        } else {
+            Err(Failure::WindowsTooLarge)
+        };
+    }
     loop {
         let bytes = serde_json::to_vec(&data).map_err(|_| Failure::Protocol)?;
         if bytes.len() < MAX_LINE {

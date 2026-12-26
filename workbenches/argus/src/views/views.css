@@ -381,8 +381,32 @@
   flex: 1;
 }
 
+.monitor-process-list .monitor-table-scroll {
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
+
+.monitor-process-table {
+  min-width: 520px;
+  table-layout: fixed;
+}
+
+.monitor-process-column-name {
+  width: 25%;
+}
+
+.monitor-process-column-pid,
+.monitor-process-column-percent,
+.monitor-process-column-network {
+  width: 9%;
+}
+
+.monitor-process-column-storage {
+  width: 13%;
+}
+
 .monitor-process-table :where(th, td) {
-  padding-inline: var(--space-2);
+  padding-inline: var(--space-1);
 }
 
 .monitor-process-table :where(th, td):first-child {
@@ -391,11 +415,31 @@
 }
 
 .monitor-process-table :where(th, td):not(:first-child) {
+  overflow: hidden;
   text-align: right;
+  text-overflow: ellipsis;
 }
 
 .monitor-process-table tbody th {
   padding: 0 var(--space-2) 0 var(--space-3);
+}
+
+.monitor-process-cell {
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.monitor-tree-toggle {
+  display: grid;
+  flex: 0 0 20px;
+  min-height: 26px;
+  place-items: center;
+  color: var(--muted-foreground);
+}
+
+.monitor-tree-toggle:hover:not(:disabled) {
+  color: var(--foreground);
 }
 
 .monitor-process-row {
@@ -403,7 +447,7 @@
   align-items: center;
   gap: var(--space-2);
   min-height: 35px;
-  max-width: 156px;
+  min-width: 0;
   font: inherit;
   text-align: left;
 }
@@ -610,6 +654,31 @@
   overflow: auto;
 }
 
+.monitor-core-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  gap: var(--space-2);
+  font-size: var(--type-12);
+}
+
+.monitor-core-grid > div {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--divider);
+  border-radius: var(--corner-sm);
+  background: var(--monitor-tint);
+}
+
+.monitor-core-grid dt {
+  color: var(--muted-foreground);
+}
+
+.monitor-core-grid dd {
+  color: var(--monitor-tone);
+  font-weight: var(--weight-semibold);
+}
+
 .monitor-device-detail__content .monitor-parameters {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: var(--space-6);
@@ -805,6 +874,11 @@
     gap: var(--space-2);
   }
 
+  .monitor-processes__layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(225px, 1fr) minmax(135px, 31%);
+  }
+
   .monitor-summary__card {
     padding: var(--space-2);
   }
@@ -836,6 +910,10 @@
   .monitor-processes__layout,
   .monitor-history__details {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .monitor-processes__layout {
+    grid-template-rows: auto auto;
   }
 
   .monitor-process-list .monitor-table-scroll {

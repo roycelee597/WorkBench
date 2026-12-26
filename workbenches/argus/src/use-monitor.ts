@@ -10,10 +10,6 @@ function pageRequest(page: MonitorPage, options: MonitorOptions): ArgusRequest {
     case "processes":
       return {
         command: "processes",
-        grouped: options.grouped,
-        sort: options.processSort,
-        descending: options.processDirection === "descending",
-        search: options.processSearch.trim(),
         ...(options.pid !== null && { pid: options.pid }),
       };
     case "performance":
@@ -26,17 +22,43 @@ function pageRequest(page: MonitorPage, options: MonitorOptions): ArgusRequest {
         ...(options.historyMetric && { metric: options.historyMetric }),
       };
     case "services":
-      return {
-        command: "services",
-        search: options.serviceSearch.trim(),
-        state:
-          options.serviceState === "running" || options.serviceState === "stopped"
-            ? options.serviceState
-            : "all",
-      };
+      return { command: "services" };
     case "startup":
       return { command: "startup" };
   }
+}
+
+async function readWindowsData(api: ArgusApi, input: ArgusRequest, signal: AbortSignal) {
+  async function request(params: ArgusRequest) {
+    const response = await api.request(params, signal);
+    signal.throwIfAborted();
+    if (response.status !== "ready") throw new Error("Windows 数据源暂时不可用");
+    return response;
+  }
+
+  const first = await request(input);
+  const data = parseMonitorData(first);
+  const seen = new Set<string>();
+  let cursor = first.nextCursor;
+  while (cursor != null) {
+    if (typeof cursor !== "string" || !cursor || seen.has(cursor)) {
+      throw new Error("系统监控返回了无效的分页游标");
+    }
+    seen.add(cursor);
+    const next = await request({ command: input.command, cursor });
+    const page = parseMonitorData(next);
+    if (input.command === "processes" && data.processes?.processes && page.processes?.processes) {
+      data.processes.processes.push(...page.processes.processes);
+    } else if (input.command === "services" && data.services && page.services) {
+      data.services.services.push(...page.services.services);
+    } else if (input.command === "startup" && data.startup && page.startup) {
+      data.startup.items.push(...page.startup.items);
+    } else {
+      throw new Error("系统监控返回了无效的分页数据");
+    }
+    cursor = next.nextCursor;
+  }
+  return data;
 }
 
 interface Snapshot {
@@ -49,7 +71,7 @@ interface Snapshot {
 
 export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOptions) {
   const [status, setStatus] = useState<ArgusStatus | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ page: MonitorPage; message: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [refreshVersion, setRefreshVersion] = useState(0);
@@ -57,6 +79,9 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
   const knownStatus = useRef<ArgusStatus | null>(null);
   const savedSnapshot = useRef<Snapshot | undefined>(undefined);
   const lastDetect = useRef(0);
+  const previousPage = useRef<MonitorPage | undefined>(undefined);
+  // 用户在宿主侧栏打开嵌入页时，iframe 还没有键盘焦点。
+  const focused = useRef(true);
   // 已切换的页面和新任务也使用同一队列，等待旧引擎任务完成取消。
   const queue = useRef<Promise<void>>(Promise.resolve());
   const key = JSON.stringify(pageRequest(page, options));
@@ -65,13 +90,14 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
   useEffect(() => {
     const input = JSON.parse(key) as ArgusRequest;
     const realtime = page === "processes" || page === "performance";
+    let enteringHistory = page === "history" && previousPage.current !== "history";
+    previousPage.current = page;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number | undefined;
     let pending = false;
     let resumed = false;
     let hasRun = false;
-    let focused = document.hasFocus();
 
     function visible() {
       return document.visibilityState !== "hidden";
@@ -92,7 +118,15 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
     }
 
     async function load() {
-      const check = detectVersion !== lastDetect.current || knownStatus.current !== "ready";
+      if (page !== "history") {
+        const data = await readWindowsData(api, input, signal);
+        signal.throwIfAborted();
+        setSnapshot({ page, key, refresh: refreshVersion, data });
+        return;
+      }
+
+      const check =
+        enteringHistory || detectVersion !== lastDetect.current || knownStatus.current !== "ready";
       if (check) {
         const response = await api.request({ command: "status" }, signal);
         signal.throwIfAborted();
@@ -101,7 +135,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
         if (response.status !== "ready") return;
       }
       let base = savedSnapshot.current;
-      if (page !== "history" || base?.key !== key || base.refresh !== refreshVersion) {
+      if (enteringHistory || base?.key !== key || base.refresh !== refreshVersion) {
         const response = await api.request(input, signal);
         signal.throwIfAborted();
         rememberStatus(response.status);
@@ -110,7 +144,8 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
         savedSnapshot.current = base;
         setSnapshot(base);
       }
-      if (moment === null && page === "history") setSnapshot(base);
+      enteringHistory = false;
+      if (moment === null) setSnapshot(base);
       if (moment !== null) {
         const response = await api.request(
           { command: "history_moment", timestamp: moment },
@@ -130,20 +165,24 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       pending = true;
       resumed = false;
       setLoading(true);
-      setFailure(null);
       queue.current = queue.current.then(async () => {
         const started = Date.now();
         try {
           if (!signal.aborted && visible()) {
             hasRun = true;
             await load();
+            if (!signal.aborted) setFailure(null);
           }
         } catch (error) {
           if (!signal.aborted) {
-            if (error instanceof WorkbenchError && error.code === "ENGINE_BUSY") {
+            if (
+              page === "history" &&
+              error instanceof WorkbenchError &&
+              error.code === "ENGINE_BUSY"
+            ) {
               rememberStatus("busy");
             } else {
-              setFailure(monitorError(error));
+              setFailure({ page, message: monitorError(error) });
             }
           }
         } finally {
@@ -151,8 +190,8 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
           if (!signal.aborted) {
             setLoading(false);
             if (
-              focused &&
-              (knownStatus.current === "busy" || (realtime && knownStatus.current === "ready"))
+              focused.current &&
+              (realtime || (page === "history" && knownStatus.current === "busy"))
             ) {
               plan(resumed ? 0 : Math.max(0, intervalMs - (Date.now() - started)));
             }
@@ -162,14 +201,18 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
     }
 
     function pause() {
-      focused = false;
+      focused.current = false;
       window.clearTimeout(timer);
     }
 
     function resume() {
       if (!visible()) return;
-      focused = true;
-      if (realtime || !hasRun || knownStatus.current === "busy" || knownStatus.current === null) {
+      focused.current = true;
+      if (
+        realtime ||
+        !hasRun ||
+        (page === "history" && (knownStatus.current === "busy" || knownStatus.current === null))
+      ) {
         window.clearTimeout(timer);
         if (pending) resumed = true;
         else run();
@@ -181,8 +224,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       else pause();
     }
 
-    const search = typeof input.search === "string" ? input.search : "";
-    plan(knownStatus.current === "ready" && search ? 240 : 0);
+    plan(0);
     window.addEventListener("blur", pause);
     window.addEventListener("focus", resume);
     document.addEventListener("visibilitychange", visibilityChanged);
@@ -206,7 +248,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
   return {
     data: visibleData,
     status,
-    failure,
+    failure: failure?.page === page ? failure.message : null,
     loading,
     refresh: () => setRefreshVersion((version) => version + 1),
     detect: () => setDetectVersion((version) => version + 1),

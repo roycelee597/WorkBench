@@ -22,6 +22,7 @@ const serviceModes: Record<string, string> = {
   delayed: "自动（延迟启动）",
   autoDelayed: "自动（延迟启动）",
 };
+const order = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 const locations: Record<string, string> = {
   hkcuRun: "当前用户注册表",
   hklmRun: "所有用户注册表",
@@ -68,11 +69,15 @@ export function ServicesView({
   onOptionsChange: (options: Partial<MonitorOptions>) => void;
 }) {
   const entries = data.services?.services ?? [];
-  const visible = entries.filter(
-    (entry) =>
-      (options.serviceState === "all" || entry.state === options.serviceState) &&
-      matches(options.serviceSearch, [entry.name, entry.displayName, entry.description]),
-  );
+  const visible = entries
+    .filter(
+      (entry) =>
+        (options.serviceState === "all" || entry.state === options.serviceState) &&
+        matches(options.serviceSearch, [entry.name, entry.displayName, entry.description]),
+    )
+    .sort((left, right) =>
+      order.compare(left.displayName || left.name, right.displayName || right.name),
+    );
   return (
     <section className="monitor-view monitor-inventory">
       <div className="monitor-panel">

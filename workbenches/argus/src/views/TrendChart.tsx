@@ -19,6 +19,7 @@ interface TrendChartProps {
   maximum?: number | undefined;
   mini?: boolean;
   navigator?: boolean;
+  showSeconds?: boolean;
   format?: (value: Reading) => string;
   gaps?: ChartGap[];
   range?: [number, number];
@@ -69,6 +70,7 @@ export function TrendChart({
   maximum,
   mini,
   navigator,
+  showSeconds,
   format,
   gaps = [],
   range,
@@ -90,6 +92,12 @@ export function TrendChart({
   const baseline = y(0);
   const clampX = (at: number) => Math.min(width - 3, Math.max(3, x(at)));
   const showAxis = !mini && !navigator;
+  const tick = (at: number) => {
+    const time = clockText(at, to - from > 86_400_000, showSeconds);
+    return showSeconds && Math.floor(from / 1000) === Math.floor(to / 1000)
+      ? `${time}.${String(at % 1000).padStart(3, "0")}`
+      : time;
+  };
 
   return (
     <figure className="monitor-chart" data-tone={tone} data-mini={mini} data-navigator={navigator}>
@@ -207,8 +215,8 @@ export function TrendChart({
       </div>
       {showAxis && from > 0 && to > from && (
         <figcaption className="monitor-chart__axis">
-          <time>{clockText(from, to - from > 86_400_000)}</time>
-          <time>{clockText(to, to - from > 86_400_000)}</time>
+          <time>{tick(from)}</time>
+          <time>{tick(to)}</time>
         </figcaption>
       )}
     </figure>
