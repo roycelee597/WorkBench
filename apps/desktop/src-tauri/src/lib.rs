@@ -1,4 +1,6 @@
 mod ai;
+#[cfg(all(windows, debug_assertions))]
+mod argus_overlay;
 mod database;
 mod desktop;
 mod finance;
@@ -9,7 +11,10 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(windows, debug_assertions))]
+    let builder = builder.plugin(argus_overlay::plugin());
+    builder
         .manage(desktop::ShellState::default())
         .manage(quick_create::QuickState::default())
         .manage(ai::AiState::default())
@@ -97,6 +102,16 @@ pub fn run() {
             ai::setup(app.handle());
             desktop::setup(app)?;
             quick_create::setup(app)?;
+            #[cfg(all(windows, debug_assertions))]
+            if argus_overlay::enabled(app.handle()) {
+                app.add_capability(
+                    tauri::ipc::CapabilityBuilder::new("argus-overlay-check")
+                        .window("main")
+                        .webview("main")
+                        .permission("argus-overlay:default"),
+                )?;
+                argus_overlay::recover_on_startup(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -110,7 +125,24 @@ pub fn run() {
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        #[cfg(all(windows, debug_assertions))]
+                        if argus_overlay::restore_for_main(window.app_handle()).is_err()
+                            && argus_overlay::has_live_overlay(window.app_handle())
+                        {
+                            eprintln!("Argus 覆盖还原失败，WorkBench 暂未收起");
+                            return;
+                        }
                         desktop::request(window.app_handle(), "hide");
+                    }
+                    #[cfg(all(windows, debug_assertions))]
+                    tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::Focused(_) => {
+                        argus_overlay::sync_for_window(window);
+                    }
+                    #[cfg(all(windows, debug_assertions))]
+                    tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                        argus_overlay::sync_after_scale_change(window);
                     }
                     tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                         module_engine::notify_cs2_drop(window.app_handle(), paths);
@@ -166,6 +198,14 @@ pub fn run() {
         .expect("启动 WorkBench 失败")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                #[cfg(all(windows, debug_assertions))]
+                if argus_overlay::restore_for_main(app).is_err()
+                    && argus_overlay::has_live_overlay(app)
+                {
+                    api.prevent_exit();
+                    eprintln!("Argus 覆盖还原失败，WorkBench 暂未退出");
+                    return;
+                }
                 if module_engine::defer_exit(app, code.unwrap_or(0)) {
                     api.prevent_exit();
                 }
