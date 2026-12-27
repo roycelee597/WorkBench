@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { monitorError, type ArgusApi, type ArgusRequest } from "./api";
-import { parseMonitorData, type MonitorData, type MonitorOptions, type MonitorPage } from "./views";
+import {
+  parseMonitorData,
+  type ConnectionDetail,
+  type MonitorData,
+  type MonitorOptions,
+  type MonitorPage,
+} from "./views";
 
 const intervalMs = 3_000;
 
@@ -20,6 +26,8 @@ function pageRequest(page: MonitorPage, options: MonitorOptions): ArgusRequest {
         sort: options.historySort,
         ...(options.historyMetric && { metric: options.historyMetric }),
       };
+    case "connections":
+      return { command: "connections" };
     case "services":
       return { command: "services" };
     case "startup":
@@ -37,6 +45,9 @@ async function readWindowsData(api: ArgusApi, input: ArgusRequest, signal: Abort
 
   const first = await request(input);
   const data = parseMonitorData(first);
+  if (input.command === "connections" && !data.connections) {
+    throw new Error("系统监控返回了无效的连接数据");
+  }
   const seen = new Set<string>();
   let cursor = first.nextCursor;
   while (cursor != null) {
@@ -48,6 +59,8 @@ async function readWindowsData(api: ArgusApi, input: ArgusRequest, signal: Abort
     const page = parseMonitorData(next);
     if (input.command === "processes" && data.processes?.processes && page.processes?.processes) {
       data.processes.processes.push(...page.processes.processes);
+    } else if (input.command === "connections" && data.connections && page.connections) {
+      data.connections.rows.push(...page.connections.rows);
     } else if (input.command === "services" && data.services && page.services) {
       data.services.services.push(...page.services.services);
     } else if (input.command === "startup" && data.startup && page.startup) {
@@ -73,6 +86,10 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
   const [loading, setLoading] = useState(true);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [connectionsPaused, setConnectionsPaused] = useState(false);
+  const [connectionDetail, setConnectionDetail] = useState<ConnectionDetail | null>(null);
+  const connectionPaused = useRef(false);
+  const changeConnectionSchedule = useRef<((paused: boolean) => void) | null>(null);
   const savedSnapshot = useRef<Snapshot | undefined>(undefined);
   // 用户在宿主侧栏打开嵌入页时，iframe 还没有键盘焦点。
   const focused = useRef(true);
@@ -83,7 +100,10 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
 
   useEffect(() => {
     const input = JSON.parse(key) as ArgusRequest;
-    const realtime = page === "processes" || page === "performance";
+    const polls = () =>
+      page === "processes" ||
+      page === "performance" ||
+      (page === "connections" && !connectionPaused.current);
     if (page !== "history") savedSnapshot.current = undefined;
     const controller = new AbortController();
     const { signal } = controller;
@@ -151,7 +171,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
           pending = false;
           if (!signal.aborted) {
             setLoading(false);
-            if (focused.current && realtime) {
+            if (focused.current && polls()) {
               plan(resumed ? 0 : Math.max(0, intervalMs - (Date.now() - started)));
             }
           }
@@ -167,7 +187,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
     function resume() {
       if (!visible()) return;
       focused.current = true;
-      if (realtime || !hasRun) {
+      if (polls() || !hasRun) {
         window.clearTimeout(timer);
         if (pending) resumed = true;
         else run();
@@ -179,18 +199,52 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       else pause();
     }
 
+    if (page === "connections") {
+      changeConnectionSchedule.current = (paused) => {
+        if (paused) {
+          // 暂停只取消自动刷新，允许首次读取和正在读取的快照正常结束。
+          if (hasRun) window.clearTimeout(timer);
+        } else if (!pending) {
+          plan(0);
+        }
+      };
+    }
     plan(0);
     window.addEventListener("blur", pause);
     window.addEventListener("focus", resume);
     document.addEventListener("visibilitychange", visibilityChanged);
     return () => {
       controller.abort();
+      if (page === "connections") changeConnectionSchedule.current = null;
       window.clearTimeout(timer);
       window.removeEventListener("blur", pause);
       window.removeEventListener("focus", resume);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [api, key, moment, page, refreshVersion]);
+
+  useEffect(() => {
+    if (page !== "connections" || connectionDetail?.status !== "loading") return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const { pid } = connectionDetail;
+    queue.current = queue.current.then(async () => {
+      if (signal.aborted) return;
+      try {
+        const data = await readWindowsData(api, { command: "process", pid }, signal);
+        if (!signal.aborted) {
+          setConnectionDetail(
+            data.process?.pid === pid
+              ? { pid, status: "ready", details: data.process }
+              : { pid, status: "missing" },
+          );
+        }
+      } catch {
+        if (!signal.aborted) setConnectionDetail({ pid, status: "error" });
+      }
+    });
+    return () => controller.abort();
+  }, [api, connectionDetail, page]);
 
   const activeSnapshot = snapshot?.page === page ? snapshot : undefined;
   const data = activeSnapshot?.data;
@@ -205,5 +259,15 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
     failure: failure?.page === page ? failure.message : null,
     loading,
     refresh: () => setRefreshVersion((version) => version + 1),
+    connectionsPaused,
+    changeConnectionsPaused: (paused: boolean) => {
+      if (paused === connectionPaused.current) return;
+      connectionPaused.current = paused;
+      setConnectionsPaused(paused);
+      changeConnectionSchedule.current?.(paused);
+    },
+    connectionDetail,
+    inspectConnectionProcess: (pid: number) => setConnectionDetail({ pid, status: "loading" }),
+    closeConnectionDetail: () => setConnectionDetail(null),
   };
 }

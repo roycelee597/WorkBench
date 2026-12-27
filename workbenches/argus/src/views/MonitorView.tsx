@@ -9,7 +9,7 @@ import type { LiveSample } from "./readings";
 import "./views.css";
 
 export interface MonitorViewProps {
-  page: MonitorPage;
+  page: Exclude<MonitorPage, "connections">;
   data: MonitorData;
   options: MonitorOptions;
   onOptionsChange: (options: Partial<MonitorOptions>) => void;

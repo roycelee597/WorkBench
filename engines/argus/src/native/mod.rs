@@ -2,6 +2,8 @@ use crate::{commands::Request, protocol::Failure};
 use serde_json::Value;
 
 #[cfg(windows)]
+mod connections;
+#[cfg(windows)]
 mod inventory;
 #[cfg(windows)]
 mod performance;
@@ -174,6 +176,7 @@ fn read_windows(request: Request) -> Result<Value, Failure> {
             response["process"] = processes::capture(Some(pid))?.detail.unwrap_or(Value::Null);
             Ok(response)
         }
+        Request::Connections { cursor } => connections::read(cursor.as_deref()),
         Request::Services { cursor } => {
             let rows = inventory::services()?;
             let total = rows.len();
