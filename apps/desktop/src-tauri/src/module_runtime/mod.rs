@@ -5,7 +5,7 @@ mod state;
 
 pub use archive::verify_engine;
 pub(crate) use archive::{linked, ordinary_dir};
-pub use manifest::{CS2_ID, FINANCE_ID};
+pub use manifest::{ARGUS_ID, CS2_ID, FINANCE_ID};
 pub use state::ModuleState;
 pub(crate) use state::{read_json as read_module_json, write_json as write_module_json};
 
@@ -22,7 +22,6 @@ use tauri::{
     http::{Method, Request, Response, StatusCode, Uri},
 };
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_shell::ShellExt;
 
 pub fn setup(app: &AppHandle) -> Result<(), String> {
     let parent = app
@@ -139,18 +138,6 @@ pub fn module_list(
 }
 
 #[tauri::command]
-pub fn module_open_argus_releases(window: WebviewWindow) -> Result<(), String> {
-    only_main(&window)?;
-    // 只允许受信主窗口打开固定发布页，沿用模块 iframe 的沙盒设置。
-    #[allow(deprecated)]
-    window
-        .app_handle()
-        .shell()
-        .open("https://github.com/Ray-lea/Argus/releases", None)
-        .map_err(|_| "无法打开系统浏览器".into())
-}
-
-#[tauri::command]
 pub async fn module_preview(
     window: WebviewWindow,
     official_id: Option<String>,
@@ -194,8 +181,13 @@ pub async fn install_module(window: WebviewWindow, ticket: String) -> Result<Mod
     only_main(&window)?;
     let app = window.app_handle().clone();
     async_runtime::spawn_blocking(move || {
-        app.state::<ModuleState>()
-            .with_store(|store| store.install(&ticket))
+        let record = app
+            .state::<ModuleState>()
+            .with_store(|store| store.install(&ticket))?;
+        if record.id() == ARGUS_ID {
+            crate::module_engine::wake_monitor_history(&app);
+        }
+        Ok(record)
     })
     .await
     .map_err(|_| "模块安装未完成")?
@@ -248,6 +240,9 @@ pub async fn uninstall_module(window: WebviewWindow, id: String) -> Result<(), S
     if !should_cleanup {
         return Ok(());
     }
+    if id == ARGUS_ID {
+        crate::module_engine::wake_monitor_history(&app);
+    }
     let stop_app = app.clone();
     let stop_id = id.clone();
     async_runtime::spawn_blocking(move || crate::module_engine::stop_module(&stop_app, &stop_id))
@@ -288,6 +283,9 @@ pub async fn module_revoke(
         let record = app
             .state::<ModuleState>()
             .with_store(|store| store.revoke(&id, &permission))?;
+        if id == ARGUS_ID && permission == "engine" {
+            crate::module_engine::wake_monitor_history(&app);
+        }
         if matches!(
             permission.as_str(),
             "engine" | "engine.exec_paths" | "dialog.open" | "finance"

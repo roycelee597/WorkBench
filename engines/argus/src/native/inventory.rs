@@ -1,4 +1,4 @@
-use crate::mcp::Failure;
+use crate::protocol::Failure;
 use serde_json::{Value, json};
 use std::{
     ffi::{OsString, c_void},

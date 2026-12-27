@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { WorkbenchError } from "@workbench/sdk";
-import { monitorError, type ArgusApi, type ArgusRequest, type ArgusStatus } from "./api";
+import { monitorError, type ArgusApi, type ArgusRequest } from "./api";
 import { parseMonitorData, type MonitorData, type MonitorOptions, type MonitorPage } from "./views";
 
 const intervalMs = 3_000;
@@ -70,16 +69,11 @@ interface Snapshot {
 }
 
 export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOptions) {
-  const [status, setStatus] = useState<ArgusStatus | null>(null);
   const [failure, setFailure] = useState<{ page: MonitorPage; message: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const [detectVersion, setDetectVersion] = useState(0);
-  const knownStatus = useRef<ArgusStatus | null>(null);
   const savedSnapshot = useRef<Snapshot | undefined>(undefined);
-  const lastDetect = useRef(0);
-  const previousPage = useRef<MonitorPage | undefined>(undefined);
   // 用户在宿主侧栏打开嵌入页时，iframe 还没有键盘焦点。
   const focused = useRef(true);
   // 已切换的页面和新任务也使用同一队列，等待旧引擎任务完成取消。
@@ -90,8 +84,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
   useEffect(() => {
     const input = JSON.parse(key) as ArgusRequest;
     const realtime = page === "processes" || page === "performance";
-    let enteringHistory = page === "history" && previousPage.current !== "history";
-    previousPage.current = page;
+    if (page !== "history") savedSnapshot.current = undefined;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number | undefined;
@@ -108,15 +101,6 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       if (visible()) timer = window.setTimeout(run, delay);
     }
 
-    function rememberStatus(next: ArgusStatus) {
-      knownStatus.current = next;
-      setStatus(next);
-      if (next !== "ready") {
-        savedSnapshot.current = undefined;
-        setSnapshot(undefined);
-      }
-    }
-
     async function load() {
       if (page !== "history") {
         const data = await readWindowsData(api, input, signal);
@@ -125,38 +109,24 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
         return;
       }
 
-      const check =
-        enteringHistory || detectVersion !== lastDetect.current || knownStatus.current !== "ready";
-      if (check) {
-        const response = await api.request({ command: "status" }, signal);
-        signal.throwIfAborted();
-        lastDetect.current = detectVersion;
-        rememberStatus(response.status);
-        if (response.status !== "ready") return;
-      }
       let base = savedSnapshot.current;
-      if (enteringHistory || base?.key !== key || base.refresh !== refreshVersion) {
-        const response = await api.request(input, signal);
+      if (base?.key !== key || base.refresh !== refreshVersion) {
+        const data = await readWindowsData(api, input, signal);
         signal.throwIfAborted();
-        rememberStatus(response.status);
-        if (response.status !== "ready") return;
-        base = { page, key, refresh: refreshVersion, data: parseMonitorData(response) };
+        base = { page, key, refresh: refreshVersion, data };
         savedSnapshot.current = base;
         setSnapshot(base);
       }
-      enteringHistory = false;
-      if (moment === null) setSnapshot(base);
-      if (moment !== null) {
-        const response = await api.request(
+      if (moment === null) {
+        setSnapshot(base);
+      } else {
+        const details = await readWindowsData(
+          api,
           { command: "history_moment", timestamp: moment },
           signal,
         );
         signal.throwIfAborted();
-        rememberStatus(response.status);
-        if (response.status === "ready") {
-          const details = parseMonitorData(response);
-          setSnapshot({ ...base, moment, data: { ...base.data, moment: details.moment } });
-        }
+        setSnapshot({ ...base, moment, data: { ...base.data, moment: details.moment ?? null } });
       }
     }
 
@@ -175,24 +145,13 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
           }
         } catch (error) {
           if (!signal.aborted) {
-            if (
-              page === "history" &&
-              error instanceof WorkbenchError &&
-              error.code === "ENGINE_BUSY"
-            ) {
-              rememberStatus("busy");
-            } else {
-              setFailure({ page, message: monitorError(error) });
-            }
+            setFailure({ page, message: monitorError(error) });
           }
         } finally {
           pending = false;
           if (!signal.aborted) {
             setLoading(false);
-            if (
-              focused.current &&
-              (realtime || (page === "history" && knownStatus.current === "busy"))
-            ) {
+            if (focused.current && realtime) {
               plan(resumed ? 0 : Math.max(0, intervalMs - (Date.now() - started)));
             }
           }
@@ -208,11 +167,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
     function resume() {
       if (!visible()) return;
       focused.current = true;
-      if (
-        realtime ||
-        !hasRun ||
-        (page === "history" && (knownStatus.current === "busy" || knownStatus.current === null))
-      ) {
+      if (realtime || !hasRun) {
         window.clearTimeout(timer);
         if (pending) resumed = true;
         else run();
@@ -235,22 +190,20 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       window.removeEventListener("focus", resume);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [api, detectVersion, key, moment, page, refreshVersion]);
+  }, [api, key, moment, page, refreshVersion]);
 
   const activeSnapshot = snapshot?.page === page ? snapshot : undefined;
   const data = activeSnapshot?.data;
   const currentMoment = activeSnapshot?.moment;
   let visibleData = data;
-  if (data?.moment && currentMoment !== moment) {
+  if (data?.moment !== undefined && currentMoment !== moment) {
     visibleData = { ...data };
     delete visibleData.moment;
   }
   return {
     data: visibleData,
-    status,
     failure: failure?.page === page ? failure.message : null,
     loading,
     refresh: () => setRefreshVersion((version) => version + 1),
-    detect: () => setDetectVersion((version) => version + 1),
   };
 }

@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use super::manifest::ARGUS_ID;
 use super::{
     archive::{
         StagedPackage, bundled_version, linked, module_file, ordinary_dir, stage_official_package,
@@ -52,6 +54,12 @@ pub struct ModuleRecord {
     manifest: Manifest,
     grants: Vec<String>,
     url: String,
+}
+
+impl ModuleRecord {
+    pub(super) fn id(&self) -> &str {
+        &self.manifest.id
+    }
 }
 
 #[derive(Serialize)]
@@ -143,6 +151,35 @@ impl ActiveModule {
         ordinary_dir(self.install_dir.parent().ok_or("模块目录无效")?)?;
         ensure_dir(&self.data_dir)?;
         ensure_dir(&self.cache_dir)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn supports_monitor_history(&self) -> bool {
+        self.manifest.id == ARGUS_ID
+            && self.official_migration.is_some()
+            && Version::parse(&self.manifest.version)
+                .is_ok_and(|version| version >= Version::new(0, 2, 0))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn monitor_history_path(&self) -> Result<PathBuf, String> {
+        // 校验从模块数据目录到当前实例的本机数据目录，拒绝重解析点。
+        for directory in self.data_dir.ancestors().take(4) {
+            ordinary_dir(directory)?;
+        }
+        for name in [
+            "history.sqlite",
+            "history.sqlite-wal",
+            "history.sqlite-shm",
+            "history.sqlite-journal",
+        ] {
+            match fs::symlink_metadata(self.data_dir.join(name)) {
+                Ok(metadata) if metadata.is_file() && !linked(&metadata) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                _ => return Err("系统监控历史库必须使用模块内的普通文件".into()),
+            }
+        }
+        Ok(self.data_dir.join("history.sqlite"))
     }
 }
 
@@ -980,10 +1017,10 @@ mod tests {
     }
 
     #[test]
-    fn argus_uninstall_preserves_neighbor_modules_and_external_argus_data() {
+    fn argus_uninstall_removes_history_and_preserves_neighbor_modules_and_external_argus_data() {
         use super::super::official::{ARGUS, CS2, FINANCE};
         let (dir, mut store) = fixture();
-        let package = argus_bundle(dir.path(), "0.1.0", true);
+        let package = argus_bundle(dir.path(), "0.2.0", true);
         let finance = finance_bundle(dir.path(), "0.1.6", true);
         let cs2 = cs2_bundle(dir.path(), "0.1.12", true);
         store
@@ -1002,6 +1039,20 @@ mod tests {
             )
             .unwrap();
         }
+        let module = store.active(ARGUS.id).unwrap();
+        let history = module.monitor_history_path().unwrap();
+        assert_eq!(
+            history,
+            store.root.join(ARGUS.id).join("data/history.sqlite")
+        );
+        let files = [
+            history,
+            module.data_dir.join("history.sqlite-wal"),
+            module.data_dir.join("history.sqlite-shm"),
+        ];
+        for path in &files {
+            fs::write(path, "synthetic history").unwrap();
+        }
         let external = dir.path().join("ExternalArgus");
         fs::create_dir(&external).unwrap();
         for (name, content) in [
@@ -1012,8 +1063,10 @@ mod tests {
         }
 
         assert!(store.mark_uninstall(ARGUS.id).unwrap());
+        assert!(store.active(ARGUS.id).is_err());
         store.cleanup_native(ARGUS.id).unwrap();
         store.finish_uninstall(ARGUS.id).unwrap();
+        assert!(files.iter().all(|path| !path.exists()));
         assert!(!store.root.join(ARGUS.id).exists());
         assert_eq!(
             fs::read_to_string(external.join("argus.exe")).unwrap(),
@@ -1051,11 +1104,23 @@ mod tests {
         assert!(store.install("invalid-ticket").is_err());
         store.install(&preview.ticket).unwrap();
         assert!(!store.uninstall_choice(ARGUS.id).exists());
-        assert!(
-            storage_read(store.active(ARGUS.id).unwrap())
-                .unwrap()
-                .is_empty()
-        );
+        let reinstalled = store.active(ARGUS.id).unwrap();
+        assert!(storage_read(reinstalled).unwrap().is_empty());
+        reinstalled.ensure_runtime_dirs().unwrap();
+        assert_eq!(reinstalled.monitor_history_path().unwrap(), files[0]);
+        assert!(files.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn argus_history_path_rejects_non_file_sqlite_sidecars() {
+        use super::super::official::ARGUS;
+        let (dir, mut store) = fixture();
+        let package = argus_bundle(dir.path(), "0.2.0", true);
+        store.ensure_official(&ARGUS, true, || Ok(package)).unwrap();
+        let module = store.active(ARGUS.id).unwrap();
+        module.ensure_runtime_dirs().unwrap();
+        fs::create_dir(module.data_dir.join("history.sqlite-wal")).unwrap();
+        assert!(module.monitor_history_path().is_err());
     }
 
     #[test]

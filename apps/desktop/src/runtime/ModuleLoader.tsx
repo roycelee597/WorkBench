@@ -10,6 +10,7 @@ import { argusModuleId, isModuleRemoving, moduleDataLayer, type ModuleRecord } f
 import { financeMethods, subscribeFinanceModule } from "./finance-methods";
 import { FINANCE_WORKBENCH } from "../core/finance/finance-target";
 import { subscribeCs2Drop } from "./cs2-drop";
+import { MonitorAutostartPrompt } from "./MonitorAutostartPrompt";
 
 type Notice = { title: string; body?: string };
 type Approval = { message: string; resolve: (value: boolean) => void };
@@ -55,7 +56,6 @@ function ModuleSession({
   const [caption, setCaption] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [approval, setApproval] = useState<Approval | null>(null);
-  const [releaseLinkError, setReleaseLinkError] = useState(false);
   const { id, name, icon, accent } = record.manifest;
   const [openedFrom] = useState(() => (id === argusModuleId ? document.activeElement : null));
   const attachFrame = useCallback((frame: HTMLIFrameElement | null) => {
@@ -225,26 +225,8 @@ function ModuleSession({
         title={name}
         titleIcon={<AppIcon icon={icon} accent={accent} />}
         subtitle={caption && caption !== name ? caption : undefined}
-        actions={
-          id === argusModuleId && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setReleaseLinkError(false);
-                void invoke("module_open_argus_releases").catch(() => setReleaseLinkError(true));
-              }}
-            >
-              Argus 官方发布页
-            </Button>
-          )
-        }
       />
-      {releaseLinkError && (
-        <p role="alert" className="px-6 py-2 text-sm text-destructive">
-          无法打开系统浏览器，请重试。
-        </p>
-      )}
+      {id === argusModuleId && native && !failed && <MonitorAutostartPrompt />}
       {notice && (
         <div
           role="status"

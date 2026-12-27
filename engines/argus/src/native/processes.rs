@@ -1,5 +1,5 @@
 use super::performance::Counters;
-use crate::mcp::Failure;
+use crate::{history::SampleProcess, protocol::Failure};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -311,10 +311,16 @@ struct GpuQuery {
 
 impl GpuQuery {
     fn start() -> Option<Self> {
+        Self::start_with_shared_memory(true)
+    }
+
+    fn start_with_shared_memory(include_shared: bool) -> Option<Self> {
         let mut counters = Counters::new()?;
         let busy = counters.add(r"\GPU Engine(*)\Utilization Percentage");
         let dedicated = counters.add(r"\GPU Process Memory(*)\Dedicated Usage");
-        let shared = counters.add(r"\GPU Process Memory(*)\Shared Usage");
+        let shared = include_shared
+            .then(|| counters.add(r"\GPU Process Memory(*)\Shared Usage"))
+            .flatten();
         if (busy.is_none() && dedicated.is_none() && shared.is_none()) || !counters.collect() {
             return None;
         }
@@ -363,6 +369,70 @@ impl GpuQuery {
         }
         result
     }
+}
+
+pub(super) fn history_top_processes() -> Result<Vec<SampleProcess>, Failure> {
+    let this_process = std::process::id();
+    let entries = process_entries()?;
+    let gpu = GpuQuery::start_with_shared_memory(false);
+    let before: HashMap<_, _> = entries
+        .into_iter()
+        .filter(|entry| entry.pid != 0 && entry.pid != this_process)
+        .filter_map(|entry| Some((entry.pid, process_times(&open_process(entry.pid)?)?)))
+        .collect();
+    thread::sleep(INTERVAL);
+    let logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    let gpu = gpu.map(|query| query.sample()).unwrap_or_default();
+    let mut candidates = Vec::new();
+    for entry in process_entries()? {
+        let Some(first) = before.get(&entry.pid) else {
+            continue;
+        };
+        let Some(handle) = open_process(entry.pid) else {
+            continue;
+        };
+        let Some(latest) =
+            process_times(&handle).filter(|latest| latest.creation == first.creation)
+        else {
+            continue;
+        };
+        let cpu = cpu_usage(Some(*first), Some(latest), logical);
+        let gpu = gpu.get(&entry.pid);
+        let gpu_percent = gpu
+            .and_then(|reading| reading.busiest.as_ref())
+            .map(|reading| reading.0.min(100.0));
+        let load = cpu.into_iter().chain(gpu_percent).reduce(f64::max);
+        if let Some(load) = load {
+            candidates.push((
+                load,
+                handle,
+                SampleProcess {
+                    pid: entry.pid,
+                    name: entry.name,
+                    started_at: timestamp(latest.creation),
+                    cpu_percent: cpu,
+                    memory_mib: None,
+                    gpu_percent,
+                    gpu_memory_mib: gpu.and_then(|reading| reading.dedicated),
+                },
+            ));
+        }
+    }
+    candidates.sort_unstable_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then(left.2.pid.cmp(&right.2.pid))
+    });
+    Ok(candidates
+        .into_iter()
+        .take(crate::history::TOP_PROCESSES)
+        .map(|(_, handle, mut process)| {
+            let memory = memory(&handle);
+            process.memory_mib = memory.private_working_set.or(memory.working_set);
+            process
+        })
+        .collect())
 }
 
 fn parents(entries: &[(u32, u32, Option<u64>)]) -> HashMap<u32, u32> {

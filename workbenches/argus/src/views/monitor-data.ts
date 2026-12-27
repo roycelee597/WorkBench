@@ -3,7 +3,7 @@ import { z } from "zod";
 export type MonitorPage = "processes" | "performance" | "history" | "services" | "startup";
 export type ProcessSort =
   "name" | "pid" | "cpu" | "memory" | "diskRead" | "diskWrite" | "network" | "gpu";
-export type HistorySort = "cpu" | "cpuPeak" | "memory" | "disk" | "network" | "gpu";
+export type HistorySort = "cpu" | "cpuPeak" | "memory" | "gpu";
 export type HistoryRange = "1h" | "6h" | "24h" | "7d" | "30d";
 export type ServiceState =
   | "all"
@@ -74,9 +74,6 @@ const historyRows = z.object({
   cpuAveragePercent: number,
   cpuPeakPercent: number,
   memoryPeakMiB: number,
-  diskReadMiB: number,
-  diskWriteMiB: number,
-  networkMiB: number,
   gpuAveragePercent: number,
 });
 const process = usage.extend({
