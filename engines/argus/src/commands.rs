@@ -34,6 +34,10 @@ pub enum Request {
         timestamp: i64,
     },
     HistorySample {},
+    Connections {
+        #[serde(default, deserialize_with = "connection_cursor")]
+        cursor: Option<String>,
+    },
     Services {
         cursor: Option<String>,
     },
@@ -66,6 +70,23 @@ pub enum HistoryRange {
     Week,
     #[serde(rename = "30d")]
     Month,
+}
+
+fn connection_cursor<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let key = String::deserialize(deserializer)?;
+    // 协议、两个端点的地址/范围/端口、PID 以及同键行序号，均为定宽十六进制。
+    if key.len() == 105
+        && matches!(key.as_bytes().first(), Some(b'0'..=b'3'))
+        && key
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(Some(key))
+    } else {
+        Err(serde::de::Error::custom("连接分页游标无效"))
+    }
 }
 
 pub fn parse(line: &[u8]) -> Result<Request, Failure> {
@@ -123,6 +144,14 @@ mod tests {
             r#"{"input":{"command":"history_moment","timestamp":9007199254740991}}"#,
             r#"{"input":{"command":"services","cursor":""}}"#,
             r#"{"input":{"command":"services","cursor":"\r\n"}}"#,
+            r#"{"input":{"command":"connections","cursor":null}}"#,
+            r#"{"input":{"command":"connections","cursor":1}}"#,
+            r#"{"input":{"command":"connections","pid":1}}"#,
+            r#"{"input":{"command":"connections","paths":[]}}"#,
+            r#"{"input":{"command":"connections","execPaths":[]}}"#,
+            r#"{"input":{"command":"connections"},"paths":["handle"]}"#,
+            r#"{"input":{"command":"connections"},"execPaths":["handle"]}"#,
+            r#"{"input":{"command":"connections","cursor":"\r\n"}}"#,
         ] {
             assert_eq!(
                 parse(input.as_bytes()).unwrap_err(),
@@ -143,12 +172,30 @@ mod tests {
             json!({"command":"history","range":"7d","metric":"gpu","sort":"cpuPeak"}),
             json!({"command":"history_moment","timestamp":1730000000000_i64}),
             json!({"command":"history_sample"}),
+            json!({"command":"connections"}),
+            json!({"command":"connections","cursor":"0".repeat(105)}),
             json!({"command":"services","cursor":"example-service"}),
             json!({"command":"startup"}),
         ] {
             let line =
                 serde_json::to_vec(&json!({"input":command,"paths":[],"execPaths":[]})).unwrap();
             assert!(parse(&line).is_ok(), "{command}");
+        }
+    }
+
+    #[test]
+    fn connection_cursor_is_bounded_lowercase_hex_with_a_known_protocol() {
+        for cursor in [
+            String::new(),
+            "0".repeat(106),
+            "f".repeat(105),
+            format!("0{}", "A".repeat(104)),
+            format!("{}界", "0".repeat(102)),
+        ] {
+            let line =
+                serde_json::to_vec(&json!({"input":{"command":"connections","cursor":cursor}}))
+                    .unwrap();
+            assert_eq!(parse(&line).unwrap_err(), Failure::InvalidInput);
         }
     }
 }

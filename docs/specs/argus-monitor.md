@@ -1,6 +1,6 @@
 # 系统监控
 
-系统监控是 WorkBench 随附的可卸载模块。模块和引擎版本均为 0.2.0。安装标识 `com.royce.workbench.argus` 和 `storage`、`engine` 权限沿用原值，宿主按版本原位更新。五个页面均使用 WorkBench 的本机数据采集，模块和界面采用 MIT 许可证。
+系统监控是 WorkBench 随附的可卸载模块。模块和引擎版本均为 0.3.0。安装标识 `com.royce.workbench.argus` 和 `storage`、`engine` 权限沿用原值，宿主按版本原位更新。六个页面均使用 WorkBench 的本机数据采集，模块和界面采用 MIT 许可证。
 
 ## 实时数据来源
 
@@ -10,10 +10,17 @@
 | 单进程读数       | `OpenProcess` 使用当前用户可用的查询权限。CPU 按两次 `GetProcessTimes` 的差值计算，内存由 `K32GetProcessMemoryInfo` 读取。所选进程的路径和用户使用 `QueryFullProcessImageNameW`、进程令牌和 `LookupAccountSidW`。WDDM 的 PDH 性能计数器提供可用的 GPU 利用率和显存。 |
 | CPU、内存和电池  | PDH Processor Information、`GetSystemTimes`、`GetLogicalProcessorInformationEx`、`GetActiveProcessorCount`、`GlobalMemoryStatusEx`、`GetPerformanceInfo`、`GetSystemPowerStatus`。                                                                                   |
 | 磁盘、网络和 GPU | PDH PhysicalDisk、GPU Engine 和 GPU Adapter Memory，`DeviceIoControl` 读取磁盘设备和容量，`GetIfTable2` 两次字节计数计算网卡收发速率，DXGI 枚举 GPU 适配器及可用专用显存。                                                                                           |
+| 连接与端口       | IP Helper 的 `GetExtendedTcpTable`（`TCP_TABLE_OWNER_PID_ALL`）和 `GetExtendedUdpTable`（`UDP_TABLE_OWNER_PID`）读取 IPv4 和 IPv6 表。通过 Toolhelp 的进程快照用 PID 关联进程名称。                                                                                  |
 | 服务             | SCM 的 `EnumServicesStatusExW`、`QueryServiceConfigW`、`QueryServiceConfig2W`。                                                                                                                                                                                      |
 | 启动项           | 当前用户和本机的 Run 注册表、Explorer 的 StartupApproved 记录、当前用户和公共启动文件夹。                                                                                                                                                                            |
 
-权限不足、设备或系统未提供读数时，列表保留对应条目并显示「—」。进程详情可显示 Windows 提供的总 I/O 速率，其中含非磁盘活动。启动项位置显示来源，发布者留空。计划任务、打包应用的启动任务、连接与端口及硬件传感器未纳入此阶段。[Windows PDH](https://learn.microsoft.com/windows/win32/perfctrs/collecting-performance-data)
+权限不足、设备或系统未提供读数时，列表保留对应条目并显示「—」。进程详情可显示 Windows 提供的总 I/O 速率，其中含非磁盘活动。启动项位置显示来源，发布者留空。计划任务、打包应用的启动任务及硬件传感器未纳入此阶段。[Windows PDH](https://learn.microsoft.com/windows/win32/perfctrs/collecting-performance-data)
+
+## 连接与端口
+
+「连接」位于「历史」和「服务」之间。汇总显示已读取的连接与端点总数、TCP 监听数、TCP 已建立数和 TCP、UDP 各自的数量。表格显示协议、本地端点、远端端点、TCP 状态和进程。IPv6 端点显示为 `[地址]:端口`，TCP 监听和 UDP 的远端显示 `*:*`。按进程名、PID、地址或端口搜索，并可叠加协议和状态筛选。默认将监听和已建立的连接排在前面，再按本地端口排序。点击表头可更改排序，点击进程可查看对应 PID 的只读详情。
+
+页面默认每 3 秒刷新一次，等上一轮所有分页结束再发起下一轮。可以暂停、继续或手动刷新，切离页面会停止轮询。界面读齐游标分页后才更新列表、汇总和筛选结果。Windows 连接表在翻页期间仍可变化，短暂出现或消失的端点随下一轮重新读取。连接数据只用于当前页面显示，不进入历史数据库，不执行连接或进程操作。[TCP 表接口](https://learn.microsoft.com/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable) · [UDP 表接口](https://learn.microsoft.com/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedudptable)
 
 ## 后台历史
 
@@ -37,6 +44,7 @@
 | `native_status`        | 当前原生数据源，Windows 返回 `source: "windows"`。 |
 | `overview`             | Windows 设备摘要、实时读数和逻辑核心利用率。       |
 | `processes`、`process` | Windows 进程分页或指定 PID 详情。                  |
+| `connections`          | Windows TCP/UDP 的 IPv4/IPv6 连接和端点分页。      |
 | `services`、`startup`  | Windows 服务和启动项分页。                         |
 | `history`              | 本机历史指标、图表、断档、事件和进程汇总。         |
 | `history_moment`       | 指定时刻附近整机和前十进程快照。                   |
@@ -46,15 +54,17 @@
 
 ## 依赖许可
 
-引擎新增直接依赖 `sqlx` 0.8.6（MIT 或 Apache-2.0）及 `tokio` 1.54.1（MIT），沿用宿主已使用的 SQLite 技术栈。SQLite 核心处于公有领域。实时 DXGI 绑定沿用 `windows` 0.62.2 以及 `windows-sys`，均为 MIT 或 Apache-2.0。
+历史引擎沿用 `sqlx` 0.8.6（MIT 或 Apache-2.0）及 `tokio` 1.54.1（MIT）。SQLite 核心处于公有领域。实时 DXGI 绑定沿用 `windows` 0.62.2 以及 `windows-sys`，均为 MIT 或 Apache-2.0。连接页复用 `windows-sys`，新增 WinSock feature。
 
 ## 手动验收
 
-1. 在仓库根目录执行 `uv run --no-project --python 3.12 python engines/cs2/scripts/prepare_module_check.py historycheck01`。如果后缀已用过，换一个新的。
-2. 用生成的隔离配置执行 `pnpm --filter desktop tauri dev --config <配置路径>`，确认窗口标题带有验收标识。
+1. 在仓库根目录执行 `uv run --no-project --python 3.12 python engines/cs2/scripts/prepare_module_check.py monitorconn01`。如果后缀已用过，换一个新的。
+2. 用生成的隔离配置执行 `pnpm --filter desktop tauri dev --config <配置路径>`，确认窗口标题含「CS2 验收」。
 3. 进入系统监控的历史页，观察数据出现。关窗缩到托盘，等待约 30 秒再打开，确认该时段有记录。
 4. 从验收 WorkBench 的托盘菜单退出，等待几十秒后用同一隔离配置重启。查看间隔留白，并点击曲线上有数据的点确认整机和进程详情。
 5. 在 1280×800 和 900×600 下分别查看深浅主题。使用开机自启的测试替身或独立验收标识验证提示及按钮。
 6. 从验收实例的模块管理卸载系统监控，确认隔离模块目录中的数据库和附属文件已清除。重新安装官方系统监控模块，确认重新开始记录。
+7. 在「连接」页检查 TCP4、TCP6、UDP4、UDP6，以及 IPv6 端点的方括号格式。用已知本地端口、进程名和 PID 搜索，分别筛选「监听」和「已建立」，点击进程查看详情。用本机回环测试连接也可验证四个协议。
+8. 在「连接」页暂停自动刷新，等待超过 3 秒，确认数据保持不变；用「刷新」读取一次，再继续自动刷新。切到其他标签后，连接页的轮询应停止。以 1280×800 和 900×600 分别检查深浅主题和长端点显示。
 
 若截图包含真实进程名，仅保存在本机仓库的 `dist/`。

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { MonitorData, MonitorOptions, ProcessRow, ProcessSort } from "./monitor-data";
+import { ProcessDetailCard } from "./ProcessDetailCard";
 import {
   groupProcessRows,
   matchesProcess,
@@ -16,20 +17,10 @@ import {
   visibleProcessTree,
 } from "./process-list";
 import type { ProcessListItem } from "./process-list";
-import {
-  benchmarkTone,
-  dateText,
-  liveSample,
-  memorySize,
-  numberText,
-  percent,
-  processKey,
-  rate,
-  summaries,
-} from "./readings";
-import type { LiveSample, Parameter, Reading } from "./readings";
+import { liveSample, memorySize, numberText, percent, rate, summaries } from "./readings";
+import type { LiveSample, Reading } from "./readings";
 import { livePoints, TrendChart } from "./TrendChart";
-import { deviceIcons, EmptyView, Parameters, SearchBox } from "./ViewParts";
+import { deviceIcons, EmptyView, SearchBox } from "./ViewParts";
 
 const columns: {
   key: ProcessSort;
@@ -147,96 +138,6 @@ function SummaryCards({ data, samples }: Pick<ProcessesViewProps, "data" | "samp
         );
       })}
     </div>
-  );
-}
-
-function ProcessDetailCard({
-  data,
-  options,
-  samples,
-}: Omit<ProcessesViewProps, "onOptionsChange">) {
-  const detail = data.process && isSelected(data.process, options) ? data.process : undefined;
-  const numberOrEmpty = (value: Reading, format = numberText) =>
-    value == null ? undefined : format(value);
-  const summary = data.processes?.processes?.find((row) => isSelected(row, options));
-  const name = detail?.name ?? summary?.name;
-  const cpu = detail?.cpuPercent ?? summary?.cpuPercent;
-  const memory = detail?.privateMemoryMiB ?? summary?.memoryMiB;
-  const key =
-    options.pid == null ? "" : processKey(options.pid, detail?.startedAt ?? summary?.startedAt);
-  const parameters: Parameter[] = [
-    ["PID", options.pid?.toString()],
-    ["启动时间", dateText(detail?.startedAt ?? summary?.startedAt)],
-    ["程序路径", detail?.path || "—"],
-    ["用户", detail?.user || "—"],
-    [
-      "父进程",
-      detail?.parent
-        ? `${detail.parent.name}${detail.parent.pid == null ? "" : ` · ${detail.parent.pid}`}`
-        : ((detail?.parentPid ?? summary?.parentPid)?.toString() ?? "—"),
-    ],
-    [
-      "子进程",
-      detail?.children?.count == null
-        ? undefined
-        : `${detail.children.count} 个${detail.children.names?.length ? ` · ${detail.children.names.join("、")}` : ""}`,
-    ],
-    ["优先级", numberOrEmpty(detail?.basePriority)],
-    ["线程数", numberText(detail?.threads)],
-    ["句柄数", numberText(detail?.handles)],
-    ["I/O 读取（含非磁盘）", numberOrEmpty(detail?.ioReadKiBps, rate)],
-    ["I/O 写入（含非磁盘）", numberOrEmpty(detail?.ioWriteKiBps, rate)],
-    ["GPU", percent(detail?.gpuPercent ?? summary?.gpuPercent)],
-    ["GPU 引擎", detail?.gpuEngine ?? undefined],
-    ["专用显存", numberOrEmpty(detail?.gpuDedicatedMiB ?? summary?.gpuMemoryMiB, memorySize)],
-    ["共享显存", numberOrEmpty(detail?.gpuSharedMiB, memorySize)],
-  ];
-  return (
-    <aside className="monitor-panel monitor-process-detail" aria-label="进程详情">
-      <header className="monitor-panel__header">
-        <h2>进程详情</h2>
-      </header>
-      {options.pid === null ? (
-        <EmptyView>选择一个进程查看详情。</EmptyView>
-      ) : name ? (
-        <div className="monitor-process-detail__content">
-          <div className="monitor-process-name">
-            <strong>{name}</strong>
-            {detail?.description && detail.description !== name && (
-              <span>{detail.description}</span>
-            )}
-          </div>
-          <div className="monitor-process-detail__charts">
-            <div>
-              <span>
-                CPU <b>{percent(cpu)}</b>
-              </span>
-              <TrendChart
-                label="进程 CPU 最近曲线"
-                points={livePoints(samples, `${key}/cpu`)}
-                tone={benchmarkTone.cpu}
-                maximum={100}
-                mini
-              />
-            </div>
-            <div>
-              <span>
-                内存 <b>{memorySize(memory)}</b>
-              </span>
-              <TrendChart
-                label="进程内存最近曲线"
-                points={livePoints(samples, `${key}/memory`)}
-                tone={benchmarkTone.memory}
-                mini
-              />
-            </div>
-          </div>
-          <Parameters items={parameters} />
-        </div>
-      ) : (
-        <EmptyView>所选进程暂无详情，可能已退出。</EmptyView>
-      )}
-    </aside>
   );
 }
 
@@ -428,7 +329,12 @@ export function ProcessesView({ data, options, onOptionsChange, samples }: Proce
             <p className="monitor-table-note">暂无逐进程网络读数，网络列显示「—」。</p>
           )}
         </section>
-        <ProcessDetailCard data={data} options={options} samples={samples} />
+        <ProcessDetailCard
+          pid={options.pid}
+          detail={data.process && isSelected(data.process, options) ? data.process : undefined}
+          summary={processes.find((row) => isSelected(row, options))}
+          samples={samples}
+        />
       </div>
     </section>
   );

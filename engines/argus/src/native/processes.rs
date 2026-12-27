@@ -91,6 +91,15 @@ fn process_entries() -> Result<Vec<Entry>, Failure> {
     }
 }
 
+pub(super) fn process_names() -> HashMap<u32, String> {
+    // Toolhelp 已提供名称。快照不可用时仍保留所有端点，不另外请求进程权限。
+    process_entries()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| (entry.pid, entry.name))
+        .collect()
+}
+
 fn open_process(pid: u32) -> Option<Handle> {
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     (!raw.is_null()).then(|| Handle(raw))

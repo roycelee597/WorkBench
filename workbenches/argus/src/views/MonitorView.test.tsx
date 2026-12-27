@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { initialMonitorOptions, MonitorView, parseMonitorData } from "./index";
-import type { MonitorPage } from "./index";
+import type { MonitorViewProps } from "./index";
 import type { ProcessRow } from "./monitor-data";
 
 afterEach(cleanup);
@@ -36,7 +36,7 @@ function Panel({
   rows = defaultProcesses,
   sampledAt = overview.sampledAt,
 }: {
-  page: MonitorPage;
+  page: MonitorViewProps["page"];
   rows?: ProcessRow[];
   sampledAt?: string;
 }) {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-export type MonitorPage = "processes" | "performance" | "history" | "services" | "startup";
+export type MonitorPage =
+  "processes" | "performance" | "history" | "connections" | "services" | "startup";
 export type ProcessSort =
   "name" | "pid" | "cpu" | "memory" | "diskRead" | "diskWrite" | "network" | "gpu";
 export type HistorySort = "cpu" | "cpuPeak" | "memory" | "gpu";
@@ -203,6 +204,23 @@ const service = z.object({
   pid: number,
   description: string,
 });
+const connectionPort = z.number().int().min(0).max(65_535);
+const connection = z.object({
+  protocol: z.enum(["tcp4", "tcp6", "udp4", "udp6"]),
+  localAddress: z.string().min(1),
+  localPort: connectionPort,
+  remoteAddress: z
+    .string()
+    .nullish()
+    .transform((value) => value ?? null),
+  remotePort: connectionPort.nullish().transform((value) => value ?? null),
+  state: z.string().min(1),
+  pid: z.number().int().min(0).max(0xffffffff),
+  processName: z
+    .string()
+    .nullish()
+    .transform((value) => value ?? null),
+});
 const startup = z.object({
   name: z.string(),
   publisher: string,
@@ -243,6 +261,10 @@ const monitorData = z.object({
     })
     .nullish()
     .catch(undefined),
+  connections: z
+    .object({ rows: z.array(connection) })
+    .optional()
+    .catch(undefined),
   services: z
     .object({ total: number, running: number, matched: number, services: z.array(service) })
     .nullish()
@@ -257,6 +279,10 @@ export type MonitorData = z.infer<typeof monitorData>;
 export type Overview = z.infer<typeof overview>;
 export type ProcessRow = z.infer<typeof processRows>;
 export type ProcessDetail = z.infer<typeof process>;
+export type ConnectionRow = z.infer<typeof connection>;
+export type ConnectionDetail =
+  | { pid: number; status: "loading" | "missing" | "error" }
+  | { pid: number; status: "ready"; details: ProcessDetail };
 export type HistoryMetric = z.infer<typeof metric>;
 export type HistorySeries = z.infer<typeof historySeries>;
 
