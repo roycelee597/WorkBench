@@ -1,4 +1,4 @@
-use crate::mcp::Failure;
+use crate::{history::SystemReadings, protocol::Failure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -263,7 +263,7 @@ fn physical_cores() -> Option<usize> {
     (count > 0).then_some(count)
 }
 
-fn memory() -> Option<Value> {
+fn physical_memory() -> Option<(u64, u64)> {
     let mut memory = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
@@ -271,7 +271,12 @@ fn memory() -> Option<Value> {
     if unsafe { GlobalMemoryStatusEx(&mut memory) } == 0 {
         return None;
     }
-    let used = memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys);
+    Some((memory.ullTotalPhys, memory.ullAvailPhys))
+}
+
+fn memory() -> Option<Value> {
+    let (total, available) = physical_memory()?;
+    let used = total.saturating_sub(available);
     let mut perf = PERFORMANCE_INFORMATION {
         cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
         ..Default::default()
@@ -279,8 +284,8 @@ fn memory() -> Option<Value> {
     let read_perf = unsafe { GetPerformanceInfo(&mut perf, perf.cb) } != 0;
     let mib = |pages: usize| read_perf.then(|| pages as f64 * perf.PageSize as f64 / MIB);
     Some(
-        json!({"totalMiB":memory.ullTotalPhys as f64 / MIB,"availableMiB":memory.ullAvailPhys as f64 / MIB,
-        "usedMiB":used as f64 / MIB,"usedPercent": (memory.ullTotalPhys > 0).then(|| used as f64 * 100.0 / memory.ullTotalPhys as f64),
+        json!({"totalMiB":total as f64 / MIB,"availableMiB":available as f64 / MIB,
+        "usedMiB":used as f64 / MIB,"usedPercent": (total > 0).then(|| used as f64 * 100.0 / total as f64),
         "committedMiB":mib(perf.CommitTotal), "commitLimitMiB":mib(perf.CommitLimit), "cachedMiB":mib(perf.SystemCache)}),
     )
 }
@@ -452,14 +457,9 @@ fn adapter_key(text: &str) -> Option<(u32, u32)> {
     Some((hex()?, hex()?))
 }
 
-fn gpus(
-    engines: Vec<(String, f64)>,
-    dedicated: Vec<(String, f64)>,
-    shared: Vec<(String, f64)>,
-) -> Vec<Value> {
-    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
-        return vec![];
-    };
+type AdapterEngine = ((u32, u32), String);
+
+fn gpu_engine_load(engines: Vec<(String, f64)>) -> HashMap<AdapterEngine, f64> {
     let mut by_engine = HashMap::new();
     for (name, reading) in engines {
         if let Some((key, engine)) = adapter_key(&name).zip(
@@ -469,6 +469,18 @@ fn gpus(
             *by_engine.entry((key, engine)).or_insert(0.0) += reading;
         }
     }
+    by_engine
+}
+
+fn gpus(
+    engines: Vec<(String, f64)>,
+    dedicated: Vec<(String, f64)>,
+    shared: Vec<(String, f64)>,
+) -> Vec<Value> {
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return vec![];
+    };
+    let by_engine = gpu_engine_load(engines);
     let mut gpus = vec![];
     for index in 0..64 {
         let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
@@ -496,6 +508,92 @@ fn gpus(
             "dedicatedUsedMiB":memory(&dedicated),"dedicatedTotalMiB":desc.DedicatedVideoMemory as f64/MIB,"sharedUsedMiB":memory(&shared)}));
     }
     gpus
+}
+
+pub(super) fn history_metrics() -> Result<SystemReadings, Failure> {
+    const PATHS: [&str; 4] = [
+        r"\Processor Information(_Total)\% Processor Time",
+        r"\PhysicalDisk(_Total)\Disk Read Bytes/sec",
+        r"\PhysicalDisk(_Total)\Disk Write Bytes/sec",
+        r"\GPU Engine(*)\Utilization Percentage",
+    ];
+    let mut counters = Counters::new();
+    let keys = PATHS.map(|path| counters.as_mut().and_then(|query| query.add(path)));
+    if let Some(query) = &counters {
+        query.collect();
+    }
+    let network_at = Instant::now();
+    let before_network = network_interfaces();
+    let before_cpu = system_times();
+    thread::sleep(SAMPLE_INTERVAL);
+    let after_cpu = system_times();
+    let after_network = network_interfaces();
+    let elapsed = network_at.elapsed().as_secs_f64();
+    if let Some(query) = &counters {
+        query.collect();
+    }
+    let [cpu, disk_read, disk_write, gpu] = keys.map(|key| {
+        counters
+            .as_ref()
+            .map(|query| query.get(key))
+            .unwrap_or_default()
+    });
+    let scalar = |rows: &[(String, f64)]| rows.first().map(|(_, value)| *value);
+    let fallback = (unsafe { GetActiveProcessorGroupCount() } == 1)
+        .then_some(before_cpu)
+        .flatten()
+        .zip(after_cpu)
+        .and_then(|(before, after)| cpu_delta(before, after).map(|delta| delta.0));
+    let cpu = scalar(&cpu).or(fallback).map(|value| value.min(100.0));
+    let memory = physical_memory();
+    if cpu.is_none() && memory.is_none() {
+        return Err(Failure::WindowsUnavailable);
+    }
+    let mut network_totals = [None; 2];
+    if let Some((before, after)) = before_network.zip(after_network) {
+        let before: HashMap<_, _> = before
+            .into_iter()
+            .map(|row| {
+                (
+                    unsafe { row.InterfaceLuid.Value },
+                    (row.InOctets, row.OutOctets),
+                )
+            })
+            .collect();
+        for row in after {
+            if let Some(&(received, sent)) = before.get(&unsafe { row.InterfaceLuid.Value }) {
+                let deltas = [
+                    row.InOctets.checked_sub(received),
+                    row.OutOctets.checked_sub(sent),
+                ];
+                for (total, delta) in network_totals.iter_mut().zip(deltas) {
+                    if let Some(delta) = delta {
+                        *total.get_or_insert(0.0) += delta as f64 / elapsed;
+                    }
+                }
+            }
+        }
+    }
+    let rounded = |value: f64| value.round() as i64;
+    let [net_receive, net_send] = network_totals.map(|value| value.map(rounded));
+    Ok(SystemReadings {
+        cpu,
+        memory: memory
+            .filter(|(total, _)| *total > 0)
+            .map(|(total, available)| {
+                total.saturating_sub(available) as f64 * 100.0 / total as f64
+            }),
+        mem_used: memory
+            .and_then(|(total, available)| i64::try_from(total.saturating_sub(available)).ok()),
+        disk_read: scalar(&disk_read).map(rounded),
+        disk_write: scalar(&disk_write).map(rounded),
+        net_receive,
+        net_send,
+        gpu: gpu_engine_load(gpu)
+            .into_values()
+            .reduce(f64::max)
+            .map(|value| value.min(100.0)),
+    })
 }
 
 pub(super) fn overview() -> Result<Value, Failure> {

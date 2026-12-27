@@ -1,17 +1,7 @@
 import { createWorkbenchSdk, WorkbenchError, type JsonValue } from "@workbench/sdk";
 
-export const argusStatuses = [
-  "not_installed",
-  "not_running",
-  "ai_access_off",
-  "busy",
-  "version_mismatch",
-  "ready",
-] as const;
-
-export type ArgusStatus = (typeof argusStatuses)[number];
 export type ArgusRequest = Record<string, JsonValue> & { command: string };
-export type ArgusResponse = Record<string, JsonValue> & { status: ArgusStatus };
+export type ArgusResponse = Record<string, JsonValue> & { status: "ready" };
 export interface ArgusApi {
   request(input: ArgusRequest, signal: AbortSignal): Promise<ArgusResponse>;
 }
@@ -67,9 +57,13 @@ export const argusApi: ArgusApi = {
           throw new WorkbenchError(state.error?.code ?? "ARGUS_ENGINE", "读取系统数据失败。");
         }
         const result = state.result;
-        if (result && typeof result === "object" && !Array.isArray(result)) {
-          const status = argusStatuses.find((value) => value === result.status);
-          if (status) return { ...result, status };
+        if (
+          result &&
+          typeof result === "object" &&
+          !Array.isArray(result) &&
+          result.status === "ready"
+        ) {
+          return { ...result, status: "ready" };
         }
         throw new Error("系统监控引擎返回了无法识别的数据。");
       }
@@ -106,13 +100,17 @@ export function monitorError(error: unknown) {
     switch (error.code) {
       case "PERMISSION_DENIED":
         return "请在设置的模块管理里检查系统监控的本地引擎权限。";
+      case "ENGINE_BUSY":
+        return "系统监控正在读取数据，请稍后重试。";
+      case "MONITOR_HISTORY_UNAVAILABLE":
+        return "暂时无法访问本机历史记录，请重试。";
       case "WINDOWS_TIMEOUT":
         return "读取 Windows 系统数据超时，请重试。";
       case "WINDOWS_UNAVAILABLE":
         return "Windows 系统数据暂时不可用，请重试。";
-      case "WINDOWS_TOO_LARGE":
+      case "WINDOWS_RESULT_TOO_LARGE":
         return "有一项 Windows 读数超过传输上限，请重试。";
     }
   }
-  return "暂时无法读取系统数据，请重新检测。";
+  return "暂时无法读取系统数据，请重试。";
 }

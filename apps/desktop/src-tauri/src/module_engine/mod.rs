@@ -1,13 +1,14 @@
 mod cs2;
 mod cs2_archive;
 mod cs2_drop;
+mod history;
 #[cfg(windows)]
 mod windows_job;
 
 use crate::{
     finance::{self, EngineInput, FinanceRun, RunControl},
     module_runtime::{
-        CS2_ID, FINANCE_ID, ModuleState, local_path, only_main, pick_path, verify_engine,
+        ARGUS_ID, CS2_ID, FINANCE_ID, ModuleState, local_path, only_main, pick_path, verify_engine,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,18 @@ pub struct EngineState {
     modules: Mutex<HashMap<String, ModuleTasks>>,
     demo_drop: Mutex<cs2_drop::Inbox>,
     exiting: AtomicBool,
+    history: history::Scheduler,
+}
+
+pub(crate) fn start_monitor_history(app: &AppHandle) {
+    #[cfg(windows)]
+    history::start(app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+pub(crate) fn wake_monitor_history(app: &AppHandle) {
+    app.state::<EngineState>().history.wake();
 }
 
 #[derive(Default)]
@@ -160,6 +173,7 @@ struct SelectedPath {
 #[derive(Clone)]
 struct Task {
     id: String,
+    origin: TaskOrigin,
     status: Arc<SharedStatus>,
     #[cfg(windows)]
     job: Arc<windows_job::Job>,
@@ -167,6 +181,12 @@ struct Task {
     cs2_output: Option<PathBuf>,
     cs2_extract: bool,
     updating: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskOrigin {
+    Module,
+    MonitorHistory,
 }
 
 #[derive(Default)]
@@ -592,7 +612,13 @@ fn wait_for_engine(
     grace: Duration,
 ) -> (Option<u32>, bool) {
     let Some(control) = control else {
-        return (windows_job::wait(process, None).ok().flatten(), false);
+        return match windows_job::wait(process, timeout) {
+            Ok(None) if timeout.is_some() => {
+                let _ = job.stop();
+                (windows_job::wait(process, None).ok().flatten(), true)
+            }
+            result => (result.ok().flatten(), false),
+        };
     };
     let started = Instant::now();
     let mut timed_out = false;
@@ -663,6 +689,7 @@ fn capture(
     finance: Option<FinanceRun>,
     control: Option<Arc<RunControl>>,
     cs2: Option<Cs2Capture>,
+    origin: TaskOrigin,
 ) {
     let is_cs2 = cs2.is_some();
     let finance = finance.as_ref();
@@ -716,7 +743,10 @@ fn capture(
             control.as_deref(),
             finance
                 .filter(|run| !run.updating)
-                .map(|_| finance::VERIFY_TIMEOUT),
+                .map(|_| finance::VERIFY_TIMEOUT)
+                .or_else(|| {
+                    (origin == TaskOrigin::MonitorHistory).then_some(Duration::from_secs(9))
+                }),
             if is_cs2 {
                 Duration::from_secs(60)
             } else {
@@ -746,7 +776,9 @@ fn capture(
                     .result
                     .as_ref()
                     .is_some_and(|result| result["status"] == "ok");
-            if timed_out {
+            if timed_out && origin == TaskOrigin::MonitorHistory {
+                status.error = Some(EngineError::new("ENGINE_TIMEOUT", "系统监控后台采样超时"));
+            } else if timed_out {
                 status.error = Some(EngineError::new(
                     "VERIFY_TIMEOUT",
                     "测试连接超时（约 60 秒），请检查网络后重试",
@@ -846,6 +878,10 @@ pub fn stop_module(app: &AppHandle, id: &str) -> Result<(), String> {
         let marker = *tasks.stopping.get_or_insert_with(Uuid::new_v4);
         tasks.clear_paths();
         for task in &tasks.tasks {
+            // 正常退出时允许已启动的采样完成 SQLite 提交，监控线程设有硬超时。
+            if task.origin == TaskOrigin::MonitorHistory && state.exiting.load(Ordering::SeqCst) {
+                continue;
+            }
             let mut status = task.status.state.lock().map_err(|_| "引擎任务状态不可用")?;
             // 停止文件无法写入时仍有已经启动的 Job 强制结束计时器。
             if let Err(error) = cancel(task, &mut status)
@@ -872,6 +908,7 @@ pub fn stop_module(app: &AppHandle, id: &str) -> Result<(), String> {
 
 pub(crate) fn defer_exit(app: &AppHandle, code: i32) -> bool {
     let engines = app.state::<EngineState>();
+    engines.history.stop();
     let Ok(mut all) = engines.modules.lock() else {
         return false;
     };
@@ -900,7 +937,21 @@ enum Started {
     AlreadyRunning(String),
 }
 
-fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, EngineError> {
+fn start_task(
+    app: &AppHandle,
+    id: &str,
+    params: StartParams,
+    origin: TaskOrigin,
+) -> Result<Started, EngineError> {
+    if id == ARGUS_ID
+        && params.input.get("command").and_then(Value::as_str) == Some(history::SAMPLE_COMMAND)
+        && origin != TaskOrigin::MonitorHistory
+    {
+        return Err(EngineError::new(
+            "INVALID_REQUEST",
+            "后台采样只能由 WorkBench 调度",
+        ));
+    }
     let modules = app.state::<ModuleState>();
     let state = app.state::<EngineState>();
     let is_cs2 = id == CS2_ID;
@@ -985,8 +1036,17 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                 if state.exiting.load(Ordering::SeqCst) || tasks.stopping.is_some() {
                     return Err(EngineError::new("ENGINE_BUSY", "应用或模块正在关闭"));
                 }
-                if tasks.tasks.iter().filter(|task| active(task)).count()
-                    >= usize::from(if is_cs2 { 1 } else { spec.concurrency })
+                // 采样只占一个独立后台槽，仍保持模块前台任务原来的并发限制。
+                if tasks
+                    .tasks
+                    .iter()
+                    .filter(|task| task.origin == origin && active(task))
+                    .count()
+                    >= usize::from(if is_cs2 || origin == TaskOrigin::MonitorHistory {
+                        1
+                    } else {
+                        spec.concurrency
+                    })
                 {
                     if let Some(request) = &finance
                         && request.updating()
@@ -1022,6 +1082,14 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                 #[cfg(windows)]
                 {
                     use std::os::windows::fs::OpenOptionsExt;
+                    let monitor_history = id == ARGUS_ID
+                        && matches!(
+                            params.input.get("command").and_then(Value::as_str),
+                            Some("history" | "history_moment" | history::SAMPLE_COMMAND)
+                        );
+                    if monitor_history && !module.supports_monitor_history() {
+                        return Err("当前系统监控模块版本不支持本机历史".into());
+                    }
                     // 校验后直到进程成功创建，禁止覆盖或删除引擎文件。
                     let _file = std::fs::OpenOptions::new()
                         .read(true)
@@ -1084,6 +1152,12 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                         .as_ref()
                         .map(|run| run.environment().to_vec())
                         .unwrap_or_default();
+                    if monitor_history {
+                        environment.push((
+                            "WORKBENCH_MONITOR_HISTORY_PATH",
+                            module.monitor_history_path()?.into_os_string(),
+                        ));
+                    }
                     if is_cs2 && let Some(control) = &control {
                         let cancel_file = control.cancel_file();
                         payload["cancelFile"] = json!(cancel_file);
@@ -1146,6 +1220,7 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                                 run,
                                 worker_control,
                                 capture_cs2,
+                                origin,
                             )
                         })
                         .map_err(|_| "无法创建引擎监控线程")?;
@@ -1154,13 +1229,26 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
                             tasks.paths.remove(handle);
                         }
                     }
-                    if tasks.tasks.len() >= MAX_TASKS
-                        && let Some(index) = tasks.tasks.iter().position(|task| !active(task))
+                    if origin == TaskOrigin::MonitorHistory {
+                        tasks
+                            .tasks
+                            .retain(|task| task.origin != TaskOrigin::MonitorHistory);
+                    } else if tasks
+                        .tasks
+                        .iter()
+                        .filter(|task| task.origin == TaskOrigin::Module)
+                        .count()
+                        >= MAX_TASKS
+                        && let Some(index) = tasks
+                            .tasks
+                            .iter()
+                            .position(|task| task.origin == TaskOrigin::Module && !active(task))
                     {
                         tasks.tasks.remove(index);
                     }
                     let task = Task {
                         id: Uuid::new_v4().to_string(),
+                        origin,
                         status,
                         job,
                         control,
@@ -1174,27 +1262,27 @@ fn start(app: &AppHandle, id: &str, params: StartParams) -> Result<Value, Engine
             })())
         })
         .map_err(access_error)??;
-    match started {
-        Started::AlreadyRunning(id) => Ok(json!({ "taskId": id, "alreadyRunning": true })),
-        Started::Task(task) => {
-            if finance.as_ref().is_some_and(|request| !request.updating()) {
-                let status = task.status.wait()?;
-                if status.state != State::Succeeded {
-                    return Err(status
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| EngineError::new("ENGINE_EXIT", "测试连接未完成")));
-                }
-            }
-            Ok(json!({ "taskId": task.id }))
+    if let Started::Task(task) = &started
+        && finance.as_ref().is_some_and(|request| !request.updating())
+    {
+        let status = task.status.wait()?;
+        if status.state != State::Succeeded {
+            return Err(status
+                .error
+                .clone()
+                .unwrap_or_else(|| EngineError::new("ENGINE_EXIT", "测试连接未完成")));
         }
     }
+    Ok(started)
 }
 
 fn call(app: &AppHandle, id: &str, method: &str, params: Value) -> Result<Value, EngineError> {
     if method == "start" {
         let params = serde_json::from_value(params).map_err(|_| "引擎启动参数无效")?;
-        return start(app, id, params);
+        return match start_task(app, id, params, TaskOrigin::Module)? {
+            Started::AlreadyRunning(id) => Ok(json!({ "taskId": id, "alreadyRunning": true })),
+            Started::Task(task) => Ok(json!({ "taskId": task.id })),
+        };
     }
     app.state::<ModuleState>()
         .with_active(id, "engine", |module| {
@@ -1246,10 +1334,11 @@ fn call(app: &AppHandle, id: &str, method: &str, params: Value) -> Result<Value,
                 let all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
                 let task = all.get(id).and_then(|module| {
                     module.tasks.iter().find(|task| {
-                        task_id.as_ref().map_or_else(
-                            || task.updating && active(task),
-                            |task_id| task.id == *task_id,
-                        )
+                        task.origin == TaskOrigin::Module
+                            && task_id.as_ref().map_or_else(
+                                || task.updating && active(task),
+                                |task_id| task.id == *task_id,
+                            )
                     })
                 });
                 let Some(task) = task else {
@@ -1341,6 +1430,7 @@ mod tests {
         let data = module.join("data");
         let background = Task {
             id: "synthetic".into(),
+            origin: TaskOrigin::Module,
             status: Arc::new(SharedStatus::default()),
             job: Arc::new(windows_job::Job::empty_for_test()),
             control: None,
@@ -1419,7 +1509,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn verify_timeout_requests_stop_then_forces_a_nonresponsive_job() {
+    fn verify_timeout_requests_stop_and_background_timeout_forces_a_nonresponsive_job() {
         let fixture = tempfile::tempdir().unwrap();
         let source = fixture.path().join("fixture.rs");
         let executable = fixture.path().join("fixture.exe");
@@ -1472,6 +1562,25 @@ fn main() {
             drop(control);
             assert!(!scratch.exists());
         }
+
+        let process = windows_job::launch(
+            &executable,
+            fixture.path(),
+            &["ignore".into()],
+            &[],
+            windows_job::LaunchOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            wait_for_engine(
+                &process.process,
+                &process.job,
+                None,
+                Some(Duration::from_millis(75)),
+                Duration::ZERO,
+            ),
+            (Some(1), true)
+        );
     }
 
     #[test]

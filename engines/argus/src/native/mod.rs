@@ -1,4 +1,4 @@
-use crate::{commands::Request, mcp::Failure};
+use crate::{commands::Request, protocol::Failure};
 use serde_json::Value;
 
 #[cfg(windows)]
@@ -8,7 +8,6 @@ mod performance;
 #[cfg(windows)]
 mod processes;
 
-#[cfg(windows)]
 pub fn execute(request: Request) -> Result<Value, Failure> {
     use std::{sync::mpsc, thread, time::Duration};
 
@@ -25,11 +24,6 @@ pub fn execute(request: Request) -> Result<Value, Failure> {
         })?
 }
 
-#[cfg(not(windows))]
-pub fn execute(_: Request) -> Result<Value, Failure> {
-    Err(Failure::WindowsUnavailable)
-}
-
 #[cfg(any(windows, test))]
 use serde_json::json;
 
@@ -43,7 +37,7 @@ fn result() -> Value {
 
 #[cfg(test)]
 fn fits(response: &Value) -> bool {
-    serde_json::to_vec(response).is_ok_and(|line| line.len() + 1 < crate::output::MAX_LINE)
+    crate::protocol::fits(response)
 }
 
 #[cfg(any(windows, test))]
@@ -76,7 +70,7 @@ fn page(
         };
         let next = json!(key);
         let added = wire_bytes(&row)? + usize::from(!last.is_null());
-        if used + added + wire_bytes(&next)?.max(4) >= crate::output::MAX_LINE {
+        if used + added + wire_bytes(&next)?.max(4) >= crate::protocol::MAX_LINE {
             if last.is_null() {
                 return Err(Failure::WindowsTooLarge);
             }
@@ -98,13 +92,44 @@ fn page(
     Ok(response)
 }
 
-#[cfg(windows)]
 fn read(request: Request) -> Result<Value, Failure> {
+    match request {
+        Request::History {
+            range,
+            metric,
+            sort,
+        } => crate::history::query(range, metric, sort),
+        Request::HistoryMoment { timestamp } => crate::history::moment(timestamp),
+        other => read_windows(other),
+    }
+}
+
+#[cfg(not(windows))]
+fn read_windows(_: Request) -> Result<Value, Failure> {
+    Err(Failure::WindowsUnavailable)
+}
+
+#[cfg(windows)]
+fn read_windows(request: Request) -> Result<Value, Failure> {
     let mut response = result();
     match request {
         Request::NativeStatus {} => Ok(response),
         Request::Overview {} => {
             response["overview"] = performance::overview()?;
+            Ok(response)
+        }
+        Request::HistorySample {} => {
+            let started = std::time::Instant::now();
+            let (system, processes) = std::thread::scope(|scope| {
+                let system = scope.spawn(performance::history_metrics);
+                let processes = processes::history_top_processes()?;
+                let system = system.join().map_err(|_| Failure::WindowsUnavailable)??;
+                Ok::<_, Failure>((system, processes))
+            })?;
+            let at = crate::history::now_millis()?;
+            crate::history::record(at, &system, &processes)?;
+            response["sampledAt"] = json!(crate::history::iso_time(at));
+            response["samplingMilliseconds"] = json!(started.elapsed().as_millis());
             Ok(response)
         }
         Request::Processes { cursor, pid } => {
@@ -227,7 +252,10 @@ mod tests {
                 response,
                 "services",
                 "rows",
-                vec![("service".into(), json!("x".repeat(crate::output::MAX_LINE)))],
+                vec![(
+                    "service".into(),
+                    json!("x".repeat(crate::protocol::MAX_LINE))
+                )],
                 None
             ),
             Err(Failure::WindowsTooLarge)

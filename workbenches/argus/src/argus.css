@@ -37,48 +37,6 @@ body {
   font-size: var(--type-14);
 }
 
-.argus-guide {
-  display: grid;
-  height: 100%;
-  place-items: center;
-  padding: var(--space-5);
-}
-
-.argus-guide-card {
-  display: grid;
-  justify-items: center;
-  gap: var(--space-3);
-  width: min(100%, 28rem);
-  padding: var(--space-8) var(--space-6);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
-  text-align: center;
-}
-
-.argus-guide-icon {
-  display: grid;
-  width: 3.25rem;
-  height: 3.25rem;
-  margin-bottom: var(--space-1);
-  place-items: center;
-  border-radius: var(--radius-md);
-  background: var(--primary-subtle);
-  color: var(--primary);
-}
-
-.argus-guide-card h1 {
-  font-size: var(--type-20);
-  font-weight: var(--weight-semibold);
-}
-
-.argus-guide-card p {
-  max-width: 22rem;
-  margin: 0 0 var(--space-2);
-  color: var(--muted-foreground);
-  line-height: 1.65;
-}
-
 .argus-layout {
   display: flex;
   flex-direction: column;

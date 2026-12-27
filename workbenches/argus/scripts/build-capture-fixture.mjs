@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 // 仅为隔离 Tauri 验收生成独立引擎。正式官方打包入口不调用此脚本。
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const output = resolve(root, process.argv[2] ?? "dist/argus-capture");
-const statePath = join(output, "synthetic-status.txt");
-const stamp = (minutes) => new Date(Date.UTC(2026, 11, 20, 11, minutes)).toISOString();
+const minute = 60_000;
+const base = Math.floor(Date.now() / minute) * minute - 60 * minute;
+const stamp = (minutes) => new Date(base + minutes * minute).toISOString();
 const processNames = [
   "WorkbenchDemo.exe",
   "dwm.exe",
@@ -76,7 +77,7 @@ function sample(step) {
     gpuPercent: index === 0 ? 19 + variation : index === 1 ? 7.8 : 0,
   }));
   const overview = {
-    sampledAt: new Date(Date.UTC(2026, 11, 20, 12, 0, step * 3)).toISOString(),
+    sampledAt: new Date(base + 60 * minute + step * 3000).toISOString(),
     cpu: {
       name: "AMD Ryzen 7 7840U",
       cores: 8,
@@ -161,23 +162,24 @@ function sample(step) {
   };
   return {
     overview,
-    processes: { matched: processes.length, shown: processes.length, processes },
+    processes: { matched: processes.length, listed: processes.length, processes },
     process,
   };
 }
 
 const metric = "cpu";
-const at = Array.from({ length: 61 }, (_, index) => stamp(index));
-const mean = at.map((_, index) =>
-  index >= 26 && index <= 33
-    ? null
-    : Math.round(
-        24 +
-          Math.sin(index * 0.8) * 7 +
-          Math.sin(index * 2.8) * 6 +
-          Math.exp(-Math.pow((index - 19) / 2.7, 2)) * 60 +
-          Math.exp(-Math.pow((index - 48) / 3.3, 2)) * 44,
-      ),
+const recordedMinutes = Array.from({ length: 61 }, (_, index) => index).filter(
+  (index) => index < 26 || index > 33,
+);
+const at = recordedMinutes.map(stamp);
+const mean = recordedMinutes.map((index) =>
+  Math.round(
+    24 +
+      Math.sin(index * 0.8) * 7 +
+      Math.sin(index * 2.8) * 6 +
+      Math.exp(-Math.pow((index - 19) / 2.7, 2)) * 60 +
+      Math.exp(-Math.pow((index - 48) / 3.3, 2)) * 44,
+  ),
 );
 const recent = sample(5);
 const history = {
@@ -185,73 +187,61 @@ const history = {
   from: stamp(0),
   to: stamp(60),
   metrics: {
-    metrics: [
-      { key: metric, label: "CPU 利用率", unit: "%", group: "cpu", device: "CPU" },
-      { key: "memUsed", label: "内存占用", unit: "MiB", group: "memory", device: null },
-      { key: "gpu.0.util", label: "GPU 利用率", unit: "%", group: "gpu", device: "GPU" },
-    ],
+    metrics: [{ key: metric, unit: "percent", first: at[0], last: at.at(-1) }],
   },
   series: {
     bucketSeconds: 60,
     at,
-    series: { [metric]: { unit: "%", mean, max: mean } },
-    gaps: [{ from: stamp(26), to: stamp(34), reason: "notRecorded" }],
+    series: { [metric]: { mean, max: mean } },
+    gaps: [{ from: stamp(26), to: stamp(34) }],
   },
   events: {
     events: [
       {
         kind: "highUsage",
-        resource: "CPU",
+        resource: "cpu",
         from: stamp(17),
         to: stamp(22),
         peak: 87.2,
-        unit: "%",
+        unit: "percent",
         peakAt: stamp(19),
         topProgram: { name: processNames[0], sharePercent: 62.4 },
       },
       {
         kind: "highUsage",
-        resource: "CPU",
+        resource: "cpu",
         from: stamp(46),
         to: stamp(52),
         peak: 73.6,
-        unit: "%",
+        unit: "percent",
         peakAt: stamp(48),
         topProgram: { name: "DemoRenderer.exe", sharePercent: 43 },
       },
-      { kind: "notRecorded", from: stamp(26), to: stamp(34), reason: "notRecorded" },
     ],
   },
   processes: {
-    processes: recent.processes.processes.map((row, index) => ({
+    listed: recent.processes.listed,
+    processes: recent.processes.processes.map((row) => ({
       name: row.name,
       pid: row.pid,
       startedAt: row.startedAt,
       cpuAveragePercent: row.cpuPercent * 0.7,
       cpuPeakPercent: row.cpuPercent * 2.8,
       memoryPeakMiB: row.memoryMiB * 1.12,
-      diskReadMiB: Math.max(0, 56 - 12 * index),
-      diskWriteMiB: Math.max(0, 24 - 5 * index),
-      networkMiB: null,
       gpuAveragePercent: row.gpuPercent / 2,
     })),
   },
 };
 
-const result = (payload) => JSON.stringify({ type: "result", status: "ready", ...payload });
+const result = (payload) =>
+  JSON.stringify({ type: "result", status: "ready", source: "windows", ...payload });
 const literal = (text) => `r###"${text}"###`;
-const states = ["not_installed", "not_running", "ai_access_off", "busy", "version_mismatch"];
 const responses = Array.from({ length: 16 }, (_, index) => sample(index));
 const source = `
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 fn main() {
     let request = io::stdin().lines().next().unwrap().unwrap();
-    let state = std::fs::read_to_string(${literal(statePath)}).unwrap_or_default();
-    match state.trim() {
-        ${states.map((status) => `"${status}" => { println!("{}", ${literal(JSON.stringify({ type: "result", status }))}); return; }`).join("\n        ")}
-        _ => {}
-    }
     let step = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() / 3 % 16) as usize;
     let overview = [${responses.map(({ overview }) => literal(result({ overview }))).join(",")}];
     let processes = [${responses.map(({ overview, processes, process }) => literal(result({ overview, processes, process }))).join(",")}];
@@ -267,9 +257,8 @@ fn main() {
 `;
 
 mkdirSync(output, { recursive: true });
-writeFileSync(statePath, "ready");
-const input = join(output, "synthetic-argus.rs");
-const binary = join(output, "synthetic-argus.exe");
+const input = join(output, "synthetic-monitor.rs");
+const binary = join(output, "synthetic-monitor.exe");
 writeFileSync(input, source);
 execFileSync("rustc", ["--edition", "2024", "-O", input, "-o", binary], { stdio: "inherit" });
-console.log("已生成验收专用合成引擎和状态文件");
+console.log("已生成验收专用合成引擎");

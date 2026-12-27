@@ -6,9 +6,11 @@ import { createWorkbenchSdk, MODULE_CHANNEL_PARAM } from "@workbench/sdk";
 import { ModuleLoader } from "../src/runtime/ModuleLoader";
 import { argusModuleId, type ModuleRecord } from "../src/runtime/module-api";
 
-const { invoke, isTauri, listen } = vi.hoisted(() => ({
+const { invoke, isTauri, listen, enableAutostart, autostartEnabled } = vi.hoisted(() => ({
   invoke: vi.fn(async () => undefined),
   isTauri: vi.fn<() => boolean>(),
+  enableAutostart: vi.fn<() => Promise<void>>(),
+  autostartEnabled: vi.fn<() => Promise<boolean>>(),
   listen:
     vi.fn<
       (
@@ -19,6 +21,10 @@ const { invoke, isTauri, listen } = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
+vi.mock("@tauri-apps/plugin-autostart", () => ({
+  enable: enableAutostart,
+  isEnabled: autostartEnabled,
+}));
 
 const record: ModuleRecord = {
   manifest: {
@@ -35,6 +41,10 @@ const record: ModuleRecord = {
   url: "http://wbpkg.localhost/com.example.pomodoro/synthetic-route/index.html",
 };
 const onBadge = vi.fn();
+const monitorRecord: ModuleRecord = {
+  ...record,
+  manifest: { ...record.manifest, id: argusModuleId, name: "系统监控" },
+};
 let container: HTMLDivElement;
 let root: Root;
 
@@ -43,6 +53,9 @@ beforeEach(() => {
   invoke.mockClear();
   isTauri.mockReset().mockReturnValue(false);
   listen.mockReset();
+  enableAutostart.mockReset().mockResolvedValue(undefined);
+  autostartEnabled.mockReset().mockResolvedValue(false);
+  window.sessionStorage.clear();
   onBadge.mockClear();
   container = document.createElement("div");
   document.body.append(container);
@@ -102,21 +115,64 @@ it("用 iframe 的真实窗口接收 SDK 请求，并按最新授权回复", asy
   }
 });
 
-it("系统监控从宿主页头打开固定的 Argus 发布页，保留原有 iframe 沙盒", async () => {
-  const argus = {
-    ...record,
-    manifest: { ...record.manifest, id: argusModuleId, name: "系统监控" },
-  };
-  await act(async () => root.render(<ModuleLoader record={argus} onBadge={onBadge} />));
-  const button = container.querySelector<HTMLButtonElement>('[data-slot="page-header"] button')!;
-  expect(button.textContent).toBe("Argus 官方发布页");
-  expect(frame().getAttribute("sandbox")).toBe("allow-scripts allow-forms");
-  await act(async () => button.click());
-  expect(invoke).toHaveBeenCalledExactlyOnceWith("module_open_argus_releases");
+async function mountNativeModule(module: ModuleRecord = monitorRecord) {
+  isTauri.mockReturnValue(true);
+  listen.mockResolvedValue(() => undefined);
+  await act(async () => root.render(<ModuleLoader record={module} onBadge={onBadge} />));
+}
 
-  invoke.mockRejectedValueOnce(new Error("shell test error"));
-  await act(async () => button.click());
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain("无法打开系统浏览器");
+function findButton(label: string) {
+  return Array.from(container.querySelectorAll("button")).find(
+    (button) => (button.getAttribute("aria-label") ?? button.textContent) === label,
+  );
+}
+
+it("系统监控页头提示开机自启，移除发布页入口并保留原有 iframe 沙盒", async () => {
+  await mountNativeModule();
+  expect(container.textContent).not.toContain("Argus 官方发布页");
+  expect(container.textContent).toContain("重启电脑也会在后台自动记录历史");
+  expect(frame().getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+  expect(autostartEnabled).toHaveBeenCalledTimes(1);
+  expect(enableAutostart).not.toHaveBeenCalled();
+  await act(async () => findButton("开启开机自启")?.click());
+  expect(enableAutostart).toHaveBeenCalledTimes(1);
+  expect(findButton("开启开机自启")).toBeUndefined();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("可以关闭提示，当前会话再次打开系统监控时继续隐藏", async () => {
+  await mountNativeModule();
+  expect(findButton("关闭开机自启提示")).toBeDefined();
+  await act(async () => findButton("关闭开机自启提示")?.click());
+  expect(container.textContent).not.toContain("重启电脑也会在后台自动记录历史");
+  await act(async () => root.render(null));
+  await mountNativeModule();
+  expect(findButton("关闭开机自启提示")).toBeUndefined();
+  expect(enableAutostart).not.toHaveBeenCalled();
+});
+
+it("已开启开机自启时隐藏提示", async () => {
+  autostartEnabled.mockResolvedValue(true);
+  await mountNativeModule();
+  expect(autostartEnabled).toHaveBeenCalledTimes(1);
+  expect(findButton("开启开机自启")).toBeUndefined();
+});
+
+it("只在系统监控模块检查开机自启", async () => {
+  await mountNativeModule(record);
+  expect(findButton("开启开机自启")).toBeUndefined();
+  expect(autostartEnabled).not.toHaveBeenCalled();
+});
+
+it("开启开机自启失败时允许重试", async () => {
+  enableAutostart.mockRejectedValueOnce(new Error("合成系统错误"));
+  await mountNativeModule();
+  await act(async () => findButton("开启开机自启")?.click());
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("未能开启开机自启");
+  expect(container.textContent).not.toContain("合成系统错误");
+  await act(async () => findButton("开启开机自启")?.click());
+  expect(enableAutostart).toHaveBeenCalledTimes(2);
+  expect(findButton("开启开机自启")).toBeUndefined();
 });
 
 it.each([false, true])("从侧栏打开系统监控后的焦点转移（用户转移过焦点：%s）", async (moved) => {

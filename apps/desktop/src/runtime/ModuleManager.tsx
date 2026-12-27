@@ -51,7 +51,7 @@ type Approval =
 
 function cleanupItems(manifest: ModuleManifest) {
   if (manifest.id === argusModuleId)
-    return ["系统监控模块文件、本地引擎、缓存和运行日志", "系统监控模块保存的设置"];
+    return ["系统监控模块文件、本地引擎、缓存和运行日志", "系统监控模块保存的设置和本机历史记录"];
   if (manifest.id === CS2_MODULE_ID)
     return ["CS2 模块文件、本地引擎、缓存和运行日志", "CS2 模块保存的路径授权、界面选项和其他设置"];
   if (manifest.id === FINANCE_WORKBENCH)
@@ -477,9 +477,6 @@ export function ModuleManager({
               <p className="mt-2 text-sm">
                 保留你选择的 .dem、成品目录、工作目录及其中的视频和其他文件。
               </p>
-            )}
-            {approval.record.manifest.id === argusModuleId && (
-              <p className="mt-2 text-sm">保留电脑上的 Argus 应用及其数据。</p>
             )}
           </>
         )}

@@ -7,7 +7,7 @@ import type {
   MonitorOptions,
 } from "./monitor-data";
 import { dateText, memorySize, numberText, percent, rate } from "./readings";
-import type { Reading } from "./readings";
+import type { Reading, Tone } from "./readings";
 import { TrendChart } from "./TrendChart";
 import type { ChartGap, ChartPoint } from "./TrendChart";
 import { EmptyView } from "./ViewParts";
@@ -23,10 +23,18 @@ const sorts: [HistorySort, string][] = [
   ["cpu", "平均 CPU"],
   ["cpuPeak", "CPU 峰值"],
   ["memory", "内存峰值"],
-  ["disk", "磁盘读写"],
-  ["network", "网络总量"],
   ["gpu", "平均 GPU"],
 ];
+const historyTones: Record<string, Tone> = {
+  cpu: "teal",
+  memory: "violet",
+  memUsed: "violet",
+  diskRead: "amber",
+  diskWrite: "amber",
+  netReceive: "green",
+  netSend: "green",
+  gpu: "pink",
+};
 
 const resourceNames: Record<string, string> = {
   cpu: "CPU 利用率",
@@ -156,6 +164,7 @@ function HistoryTrend({ data, options, onOptionsChange }: HistoryViewProps) {
   const metric = metrics.find((item) => item.key === key);
   const column = data.series?.series[key];
   const unit = column?.unit ?? metric?.unit;
+  const tone = historyTones[key] ?? "teal";
   const points = (data.series?.at ?? [])
     .map((value, index) => ({
       at: Date.parse(value),
@@ -165,24 +174,10 @@ function HistoryTrend({ data, options, onOptionsChange }: HistoryViewProps) {
   const from = Date.parse(data.from ?? "");
   const to = Date.parse(data.to ?? "");
   const known = points.filter((point) => point.value != null);
-  const knownStart = metric?.first ? Date.parse(metric.first) : known[0]?.at;
-  const knownEnd = metric?.last ? Date.parse(metric.last) : known.at(-1)?.at;
-  const bucket = data.series?.bucketSeconds;
-  const tolerance = Math.max(2000, (bucket ?? 0) * 1000);
-  const edges: ChartGap[] = [];
-  if ((bucket != null || metric?.first) && knownStart != null && knownStart - from > tolerance) {
-    edges.push({ from, to: knownStart });
-  }
-  if ((bucket != null || metric?.last) && knownEnd != null && to - knownEnd > tolerance) {
-    edges.push({ from: knownEnd, to });
-  }
-  const reportedGaps = [
-    ...(data.series?.gaps ?? []),
-    ...(data.events?.events?.filter((event) => event.kind === "notRecorded") ?? []),
-  ]
+  const reportedGaps = (data.series?.gaps ?? [])
     .map((gap) => ({ from: Date.parse(gap.from), to: Date.parse(gap.to) }))
     .filter((gap) => Number.isFinite(gap.from) && Number.isFinite(gap.to) && gap.to > gap.from);
-  const gaps = mergeGaps([...reportedGaps, ...missingPoints(points), ...edges]);
+  const gaps = mergeGaps([...reportedGaps, ...missingPoints(points)]);
   const starts = [...points.map((point) => point.at), ...gaps.map((gap) => gap.from)];
   const ends = [...points.map((point) => point.at), ...gaps.map((gap) => gap.to)];
   const range: [number, number] | undefined =
@@ -246,64 +241,72 @@ function HistoryTrend({ data, options, onOptionsChange }: HistoryViewProps) {
           </label>
         </div>
       </header>
-      <div className="monitor-history-trend__content">
-        <TrendChart
-          label="历史指标曲线"
-          points={points}
-          gaps={gaps}
-          selected={moment}
-          onSelect={selectMoment}
-          format={(value) => formatReading(value, unit)}
-          maximum={unit === "%" || unit === "percent" ? 100 : undefined}
-          {...(range ? { range } : {})}
-          tone="teal"
-        />
-        <div className="monitor-history-navigator">
+      {known.length === 0 ? (
+        <EmptyView>
+          {metrics.length === 0
+            ? "正在积累历史记录，每 10 秒采样一次。"
+            : "此指标在所选时间范围内暂无记录。"}
+        </EmptyView>
+      ) : (
+        <div className="monitor-history-trend__content" data-tone={tone}>
           <TrendChart
-            label="时间范围缩略条"
-            navigator
+            label="历史指标曲线"
             points={points}
             gaps={gaps}
             selected={moment}
             onSelect={selectMoment}
+            format={(value) => formatReading(value, unit)}
+            maximum={unit === "%" || unit === "percent" ? 100 : undefined}
             {...(range ? { range } : {})}
-            tone="teal"
+            tone={tone}
           />
-          {known.length > 1 && (
-            <input
-              aria-label="选择历史采样时刻"
-              type="range"
-              min={0}
-              max={known.length - 1}
-              step={1}
-              value={index < 0 ? known.length - 1 : index}
-              aria-valuetext={dateText(known[index < 0 ? known.length - 1 : index]?.at)}
-              onChange={(event) => {
-                const point = known[event.currentTarget.valueAsNumber];
-                if (point) selectMoment(point.at);
-              }}
+          <div className="monitor-history-navigator">
+            <TrendChart
+              label="时间范围缩略条"
+              navigator
+              points={points}
+              gaps={gaps}
+              selected={moment}
+              onSelect={selectMoment}
+              {...(range ? { range } : {})}
+              tone={tone}
             />
-          )}
-        </div>
-        <div className="monitor-history-legend">
-          <span>
-            <i />
-            {key ? metricLabel(key, metric) : "已记录读数"}
-          </span>
-          {gaps.length > 0 && (
+            {known.length > 1 && (
+              <input
+                aria-label="选择历史采样时刻"
+                type="range"
+                min={0}
+                max={known.length - 1}
+                step={1}
+                value={index < 0 ? known.length - 1 : index}
+                aria-valuetext={dateText(known[index < 0 ? known.length - 1 : index]?.at)}
+                onChange={(event) => {
+                  const point = known[event.currentTarget.valueAsNumber];
+                  if (point) selectMoment(point.at);
+                }}
+              />
+            )}
+          </div>
+          <div className="monitor-history-legend">
             <span>
-              <i data-gap />
-              未记录时段（{gaps.length} 段）
+              <i />
+              {key ? metricLabel(key, metric) : "已记录读数"}
             </span>
-          )}
-          {moment != null && (
-            <span>
-              <Clock3 size={13} aria-hidden />
-              {dateText(moment)}
-            </span>
-          )}
+            {gaps.length > 0 && (
+              <span>
+                <i data-gap />
+                未记录时段（{gaps.length} 段）
+              </span>
+            )}
+            {moment != null && (
+              <span>
+                <Clock3 size={13} aria-hidden />
+                {dateText(moment)}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </section>
   );
 }
@@ -363,14 +366,6 @@ function HistoryProcesses({ data, options, onOptionsChange }: HistoryViewProps) 
                 <td>{percent(row.cpuAveragePercent)}</td>
                 <td>{percent(row.cpuPeakPercent)}</td>
                 <td>{memorySize(row.memoryPeakMiB)}</td>
-                <td>
-                  {memorySize(
-                    row.diskReadMiB == null && row.diskWriteMiB == null
-                      ? null
-                      : (row.diskReadMiB ?? 0) + (row.diskWriteMiB ?? 0),
-                  )}
-                </td>
-                <td>{memorySize(row.networkMiB)}</td>
                 <td>{percent(row.gpuAveragePercent)}</td>
               </tr>
             ))}
@@ -388,6 +383,7 @@ function HistoryEvents({ data, options, onOptionsChange }: HistoryViewProps) {
   const metrics = Object.entries(moment?.system ?? {}).filter(([, value]) => value != null);
   const preferredOrder = [
     "cpu",
+    "memory",
     "memUsed",
     "gpu",
     "diskRead",
@@ -443,14 +439,14 @@ function HistoryEvents({ data, options, onOptionsChange }: HistoryViewProps) {
           {moment ? (
             <>
               <dl className="monitor-moment__system">
-                {metrics.slice(0, 6).map(([key, value]) => (
+                {metrics.map(([key, value]) => (
                   <div key={key}>
                     <dt>{metricLabel(key)}</dt>
                     <dd>
                       {formatReading(
                         value,
                         data.metrics?.metrics.find((item) => item.key === key)?.unit ??
-                          (key === "cpu" || key === "gpu"
+                          (key === "cpu" || key === "memory" || key === "gpu"
                             ? "%"
                             : key === "memUsed"
                               ? "bytes"
@@ -467,6 +463,7 @@ function HistoryEvents({ data, options, onOptionsChange }: HistoryViewProps) {
                       <th scope="col">最忙进程</th>
                       <th scope="col">CPU</th>
                       <th scope="col">内存</th>
+                      <th scope="col">GPU</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -475,6 +472,7 @@ function HistoryEvents({ data, options, onOptionsChange }: HistoryViewProps) {
                         <th scope="row">{process.name}</th>
                         <td>{percent(process.cpuPercent)}</td>
                         <td>{memorySize(process.memoryMiB)}</td>
+                        <td>{percent(process.gpuPercent)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -484,7 +482,7 @@ function HistoryEvents({ data, options, onOptionsChange }: HistoryViewProps) {
               )}
             </>
           ) : (
-            <EmptyView>该时刻暂无记录。</EmptyView>
+            <EmptyView>{moment === null ? "该时刻暂无记录。" : "等待所选时刻的数据。"}</EmptyView>
           )}
         </section>
       )}

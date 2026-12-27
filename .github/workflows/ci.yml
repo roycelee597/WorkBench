@@ -137,7 +137,7 @@ jobs:
       - name: 验证打包后的 CS2 引擎宿主协议
         run: uv run --project engines/cs2 --locked python engines/cs2/scripts/verify_sidecar.py
 
-      - name: 验证系统监控引擎及合成 MCP 响应
+      - name: 验证系统监控引擎与本机历史记录
         run: cargo test --locked --manifest-path engines/argus/Cargo.toml
 
       - name: 验证原生模块、引擎和桌面服务
