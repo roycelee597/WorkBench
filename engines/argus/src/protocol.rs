@@ -31,12 +31,20 @@ impl Failure {
 }
 
 pub fn read_line(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    read_optional_line(reader)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "无请求"))
+}
+
+pub fn read_optional_line(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     reader.take(MAX_LINE as u64).read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Ok(None);
+    }
     if line.len() >= MAX_LINE || line.last() != Some(&b'\n') {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "JSON 行无效"));
     }
-    Ok(line)
+    Ok(Some(line))
 }
 
 #[cfg(test)]
@@ -44,16 +52,18 @@ pub fn fits(response: &Value) -> bool {
     serde_json::to_vec(response).is_ok_and(|line| line.len() + 1 < MAX_LINE)
 }
 
+pub fn checked_encode(value: &Value) -> Result<Vec<u8>, Failure> {
+    let line = serde_json::to_vec(value).map_err(|_| Failure::WindowsUnavailable)?;
+    if line.len() + 1 < MAX_LINE {
+        Ok(line)
+    } else {
+        Err(Failure::WindowsTooLarge)
+    }
+}
+
 pub fn encode(response: Result<Value, Failure>) -> Vec<u8> {
     response
-        .and_then(|value| {
-            let line = serde_json::to_vec(&value).map_err(|_| Failure::WindowsUnavailable)?;
-            if line.len() + 1 < MAX_LINE {
-                Ok(line)
-            } else {
-                Err(Failure::WindowsTooLarge)
-            }
-        })
+        .and_then(|value| checked_encode(&value))
         .unwrap_or_else(|error| {
             let (code, message) = error.diagnostic();
             serde_json::to_vec(&json!({"type":"error", "code":code, "message":message}))

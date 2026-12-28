@@ -2,6 +2,7 @@ mod cs2;
 mod cs2_archive;
 mod cs2_drop;
 mod history;
+pub(crate) mod monitor;
 #[cfg(windows)]
 mod windows_job;
 
@@ -102,6 +103,7 @@ pub struct EngineState {
     demo_drop: Mutex<cs2_drop::Inbox>,
     exiting: AtomicBool,
     history: history::Scheduler,
+    monitor: monitor::MonitorState,
 }
 
 pub(crate) fn start_monitor_history(app: &AppHandle) {
@@ -870,6 +872,9 @@ fn cancel(task: &Task, status: &mut TaskStatus) -> Result<(), EngineError> {
 
 pub fn stop_module(app: &AppHandle, id: &str) -> Result<(), String> {
     let state = app.state::<EngineState>();
+    if id == ARGUS_ID {
+        state.monitor.stop(None, None)?;
+    }
     let (marker, tasks) = {
         let mut all = state.modules.lock().map_err(|_| "引擎状态不可用")?;
         let Some(tasks) = all.get_mut(id) else {
@@ -913,14 +918,17 @@ pub(crate) fn defer_exit(app: &AppHandle, code: i32) -> bool {
         return false;
     };
     let already_exiting = engines.exiting.swap(true, Ordering::SeqCst);
-    if !all.values().any(|module| module.tasks.iter().any(active)) {
+    if !engines.monitor.active() && !all.values().any(|module| module.tasks.iter().any(active)) {
         if let Some(cs2) = all.get_mut(CS2_ID) {
             cs2.clear_paths();
         }
         return false;
     }
     if !already_exiting {
-        let ids = all.keys().cloned().collect::<Vec<_>>();
+        let mut ids = all.keys().cloned().collect::<Vec<_>>();
+        if !ids.iter().any(|id| id == ARGUS_ID) {
+            ids.push(ARGUS_ID.to_owned());
+        }
         let app = app.clone();
         std::thread::spawn(move || {
             for id in ids {
@@ -943,6 +951,14 @@ fn start_task(
     params: StartParams,
     origin: TaskOrigin,
 ) -> Result<Started, EngineError> {
+    if id == ARGUS_ID
+        && params.input.get("command").and_then(Value::as_str) == Some(monitor::COMMAND)
+    {
+        return Err(EngineError::new(
+            "INVALID_REQUEST",
+            "实时采样只能由 WorkBench 会话调度",
+        ));
+    }
     if id == ARGUS_ID
         && params.input.get("command").and_then(Value::as_str) == Some(history::SAMPLE_COMMAND)
         && origin != TaskOrigin::MonitorHistory

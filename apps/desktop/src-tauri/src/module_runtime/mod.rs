@@ -6,7 +6,7 @@ mod state;
 pub use archive::verify_engine;
 pub(crate) use archive::{linked, ordinary_dir};
 pub use manifest::{ARGUS_ID, CS2_ID, FINANCE_ID};
-pub use state::ModuleState;
+pub use state::{ActiveModule, ModuleState};
 pub(crate) use state::{read_json as read_module_json, write_json as write_module_json};
 
 use archive::stage_package;

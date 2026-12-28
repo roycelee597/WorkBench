@@ -15,6 +15,8 @@ import {
   type ModuleRequest,
   type ModuleSubscription,
   type ModuleTheme,
+  type MonitorSampleEvent,
+  type MonitorSessionOptions,
   type ReminderInput,
   type ReminderPatch,
   type WorkbenchEventMap,
@@ -66,6 +68,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isEventValue(name: EventName, value: unknown) {
   if (name === "theme-changed") return value === "light" || value === "dark";
+  if (name === "monitor-visibility") return typeof value === "boolean";
+  if (name === "monitor-sample")
+    return (
+      isRecord(value) &&
+      typeof value.sessionId === "string" &&
+      /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu.test(value.sessionId) &&
+      isRecord(value.frame) &&
+      (value.frame.type === "sample" ||
+        value.frame.type === "processes" ||
+        value.frame.type === "ended")
+    );
   if (name === "cs2-demo-dropped")
     return (
       isRecord(value) &&
@@ -177,7 +190,9 @@ class BridgeClient {
           (name === "theme-changed" ||
             name === "data-changed" ||
             name === "finance-changed" ||
-            name === "cs2-demo-dropped") &&
+            name === "cs2-demo-dropped" ||
+            name === "monitor-sample" ||
+            name === "monitor-visibility") &&
           isEventValue(name, packet.value)
         ) {
           const handlers = this.listeners.get(name);
@@ -284,6 +299,12 @@ export function createWorkbenchSdk(options: WorkbenchSdkOptions = {}) {
       probe: (options: EngineProbeOptions = {}) => request("engine.probe", options),
       openOutput: (taskId: string, path?: string) =>
         request("engine.openOutput", path === undefined ? { taskId } : { taskId, path }),
+      setMonitorSession: (options: MonitorSessionOptions | null) =>
+        request("engine.setMonitorSession", { options }),
+      onMonitorSample: (listen: (event: MonitorSampleEvent) => void) =>
+        client.on("monitor-sample", listen),
+      onMonitorVisibility: (listen: (visible: boolean) => void) =>
+        client.on("monitor-visibility", listen),
     },
     // 这些端点只由官方金融模块得到授权。
     finance: {

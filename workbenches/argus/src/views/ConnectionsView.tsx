@@ -15,7 +15,7 @@ import {
 import { useMemo, useState } from "react";
 import type { ConnectionDetail, ConnectionRow } from "./monitor-data";
 import { ProcessDetailCard } from "./ProcessDetailCard";
-import { numberText } from "./readings";
+import { numberText, type LiveSample } from "./readings";
 import { EmptyView, SearchBox } from "./ViewParts";
 import "./connections.css";
 
@@ -28,6 +28,7 @@ interface ConnectionsViewProps {
   onInspect: (pid: number) => void;
   onCloseDetail: () => void;
   detail: ConnectionDetail | null;
+  samples?: readonly LiveSample[];
 }
 
 const order = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
@@ -187,6 +188,7 @@ export function ConnectionsView({
   onInspect,
   onCloseDetail,
   detail,
+  samples,
 }: ConnectionsViewProps) {
   const [search, setSearch] = useState("");
   const [protocol, setProtocol] = useState("all");
@@ -385,6 +387,7 @@ export function ConnectionsView({
             pid={detail.pid}
             detail={detail.status === "ready" ? detail.details : undefined}
             status={detail.status}
+            samples={samples}
             onClose={onCloseDetail}
             onRetry={() => onInspect(detail.pid)}
           />

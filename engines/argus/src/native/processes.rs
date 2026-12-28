@@ -324,13 +324,18 @@ impl GpuQuery {
     }
 
     fn start_with_shared_memory(include_shared: bool) -> Option<Self> {
+        let query = Self::new(include_shared)?;
+        query.counters.collect().then_some(query)
+    }
+
+    fn new(include_shared: bool) -> Option<Self> {
         let mut counters = Counters::new()?;
         let busy = counters.add(r"\GPU Engine(*)\Utilization Percentage");
         let dedicated = counters.add(r"\GPU Process Memory(*)\Dedicated Usage");
         let shared = include_shared
             .then(|| counters.add(r"\GPU Process Memory(*)\Shared Usage"))
             .flatten();
-        if (busy.is_none() && dedicated.is_none() && shared.is_none()) || !counters.collect() {
+        if busy.is_none() && dedicated.is_none() && shared.is_none() {
             return None;
         }
         Some(Self {
@@ -342,11 +347,16 @@ impl GpuQuery {
     }
 
     fn sample(&self) -> HashMap<u32, Gpu> {
+        self.read(true).unwrap_or_default()
+    }
+
+    fn read(&self, include_busy: bool) -> Option<HashMap<u32, Gpu>> {
         let mut result = HashMap::<u32, Gpu>::new();
         if !self.counters.collect() {
-            return result;
+            return None;
         }
-        for (name, value) in self.counters.get(self.busy) {
+        let busy = self.busy.filter(|_| include_busy);
+        for (name, value) in self.counters.get(busy) {
             if let Some(pid) = instance_pid(&name) {
                 let gpu = result.entry(pid).or_default();
                 if value.is_finite()
@@ -376,7 +386,7 @@ impl GpuQuery {
                 }
             }
         }
-        result
+        Some(result)
     }
 }
 
@@ -519,6 +529,21 @@ struct Reading {
 }
 
 impl Reading {
+    fn metadata(entry: Entry, related: bool) -> Self {
+        let times = related
+            .then(|| open_process(entry.pid))
+            .flatten()
+            .as_ref()
+            .and_then(process_times);
+        Self {
+            entry,
+            times,
+            memory: Memory::default(),
+            gpu: Gpu::default(),
+            extra: Extra::default(),
+        }
+    }
+
     fn measure(entry: Entry, detail: bool, first: Option<TimedSample>, gpu: Gpu) -> Self {
         let handle = open_process(entry.pid);
         let times = handle.as_ref().and_then(process_times);
@@ -620,9 +645,91 @@ pub(super) struct ProcessSnapshot {
     pub detail: Option<Value>,
 }
 
+pub(super) struct ProcessSampler {
+    previous: HashMap<u32, TimedSample>,
+    previous_io: Option<(u32, TimedSample, (u64, u64))>,
+    gpu: Option<GpuQuery>,
+    gpu_has_previous: bool,
+}
+
+impl ProcessSampler {
+    pub(super) fn new() -> Self {
+        Self {
+            previous: HashMap::new(),
+            previous_io: None,
+            gpu: GpuQuery::new(true),
+            gpu_has_previous: false,
+        }
+    }
+
+    pub(super) fn pause(&mut self) {
+        // 切到不需要进程读数的页面后不跨停采区间计算差值。
+        self.previous.clear();
+        self.previous_io = None;
+        self.gpu_has_previous = false;
+    }
+
+    pub(super) fn sample(
+        &mut self,
+        include_processes: bool,
+        selected: Option<u32>,
+    ) -> Result<ProcessSnapshot, Failure> {
+        let entries = process_entries()?;
+        let graphics = self
+            .gpu
+            .as_ref()
+            .and_then(|query| query.read(self.gpu_has_previous));
+        self.gpu_has_previous = graphics.is_some();
+        let mut graphics = graphics.unwrap_or_default();
+        let selected_parent = selected.and_then(|pid| {
+            entries
+                .iter()
+                .find(|entry| entry.pid == pid)
+                .map(|entry| entry.parent_pid)
+        });
+        let all = entries
+            .into_iter()
+            .map(|entry| {
+                let pid = entry.pid;
+                let detail = selected == Some(pid);
+                if include_processes || detail {
+                    Reading::measure(
+                        entry,
+                        detail,
+                        self.previous.get(&pid).copied(),
+                        graphics.remove(&pid).unwrap_or_default(),
+                    )
+                } else {
+                    // 仅查看某个 PID 时，保留关联名称及身份校验，跳过其他进程的内存和详细读数。
+                    let related =
+                        selected_parent == Some(pid) || selected == Some(entry.parent_pid);
+                    Reading::metadata(entry, related)
+                }
+            })
+            .collect::<Vec<_>>();
+        let previous_io = self
+            .previous_io
+            .filter(|(pid, _, _)| selected == Some(*pid))
+            .map(|(_, times, io)| (times, io));
+        self.previous_io = all
+            .iter()
+            .find(|entry| selected == Some(entry.entry.pid))
+            .and_then(|entry| Some((entry.entry.pid, entry.times?, entry.extra.io?)));
+        let latest = all
+            .iter()
+            .filter_map(|entry| Some((entry.entry.pid, entry.times?)))
+            .collect();
+        let previous = std::mem::replace(&mut self.previous, latest);
+        let mut snapshot = process_snapshot(all, &previous, selected, previous_io);
+        if !include_processes {
+            snapshot.rows.clear();
+        }
+        Ok(snapshot)
+    }
+}
+
 pub(super) fn capture(selected: Option<u32>) -> Result<ProcessSnapshot, Failure> {
     let gpu_query = GpuQuery::start();
-    let logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
     let mut before = HashMap::new();
     let mut selected_io = None;
     for entry in process_entries()? {
@@ -638,7 +745,7 @@ pub(super) fn capture(selected: Option<u32>) -> Result<ProcessSnapshot, Failure>
 
     thread::sleep(INTERVAL);
     let mut gpu = gpu_query.map_or_else(HashMap::new, |query| query.sample());
-    let mut all = process_entries()?
+    let all = process_entries()?
         .into_iter()
         .map(|entry| {
             let detail = selected == Some(entry.pid);
@@ -646,7 +753,17 @@ pub(super) fn capture(selected: Option<u32>) -> Result<ProcessSnapshot, Failure>
             let graphics = gpu.remove(&entry.pid).unwrap_or_default();
             Reading::measure(entry, detail, first, graphics)
         })
-        .collect::<Vec<_>>();
+        .collect();
+    Ok(process_snapshot(all, &before, selected, selected_io))
+}
+
+fn process_snapshot(
+    mut all: Vec<Reading>,
+    before: &HashMap<u32, TimedSample>,
+    selected: Option<u32>,
+    selected_io: Option<(TimedSample, (u64, u64))>,
+) -> ProcessSnapshot {
+    let logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
     all.sort_unstable_by_key(|item| item.entry.pid);
     let links = all
         .iter()
@@ -674,7 +791,7 @@ pub(super) fn capture(selected: Option<u32>) -> Result<ProcessSnapshot, Failure>
         let selected = rows.binary_search_by_key(&pid, |row| row.pid).ok()?;
         Some(all[selected].details(&rows[selected], &rows, selected_io))
     });
-    Ok(ProcessSnapshot { rows, detail })
+    ProcessSnapshot { rows, detail }
 }
 
 #[cfg(test)]

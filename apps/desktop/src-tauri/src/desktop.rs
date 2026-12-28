@@ -109,7 +109,10 @@ mod window_title {
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-            WindowsAndMessaging::{WM_NCDESTROY, WM_SETTEXT},
+            WindowsAndMessaging::{
+                IsIconic, IsWindowVisible, SIZE_MINIMIZED, WM_NCDESTROY, WM_SETTEXT, WM_SHOWWINDOW,
+                WM_SIZE,
+            },
         },
     };
 
@@ -134,21 +137,32 @@ mod window_title {
         reference: usize,
     ) -> LRESULT {
         // 先克隆句柄，默认处理可能同步进入另一条窗口消息。
-        let app =
-            (message == WM_SETTEXT).then(|| unsafe { (&*(reference as *const AppHandle)).clone() });
+        let app = matches!(message, WM_SETTEXT | WM_SIZE | WM_SHOWWINDOW | WM_NCDESTROY)
+            .then(|| unsafe { (&*(reference as *const AppHandle)).clone() });
         if message == WM_NCDESTROY
             && unsafe { RemoveWindowSubclass(hwnd, Some(on_message), subclass) } != 0
         {
             unsafe { drop(Box::from_raw(reference as *mut AppHandle)) };
         }
         let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-        if result != 0
-            && let Some(app) = app
-        {
+        if let Some(app) = app {
+            let visible = match message {
+                WM_SIZE => {
+                    Some(wparam != SIZE_MINIMIZED as usize && unsafe { IsWindowVisible(hwnd) != 0 })
+                }
+                WM_SHOWWINDOW => Some(wparam != 0 && unsafe { IsIconic(hwnd) == 0 }),
+                WM_NCDESTROY => Some(false),
+                _ => None,
+            };
+            if let Some(visible) = visible {
+                crate::module_engine::monitor::window_visibility(&app, visible);
+            }
             // 在回调外发送事件，避免在原生消息处理期间重入 WebView。
-            tauri::async_runtime::spawn(async move {
-                let _ = app.emit_to(EventTarget::window("main"), "window-title-changed", ());
-            });
+            if message == WM_SETTEXT && result != 0 {
+                tauri::async_runtime::spawn(async move {
+                    let _ = app.emit_to(EventTarget::window("main"), "window-title-changed", ());
+                });
+            }
         }
         result
     }

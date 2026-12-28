@@ -19,7 +19,7 @@ import {
 import type { ProcessListItem } from "./process-list";
 import { liveSample, memorySize, numberText, percent, rate, summaries } from "./readings";
 import type { LiveSample, Reading } from "./readings";
-import { livePoints, TrendChart } from "./TrendChart";
+import { LiveTrendChart } from "./LiveTrendChart";
 import { deviceIcons, EmptyView, SearchBox } from "./ViewParts";
 
 const columns: {
@@ -100,7 +100,7 @@ interface ProcessesViewProps {
   data: MonitorData;
   options: MonitorOptions;
   onOptionsChange: (options: Partial<MonitorOptions>) => void;
-  samples: LiveSample[];
+  samples: readonly LiveSample[];
 }
 
 function isSelected(row: ProcessRow, options: MonitorOptions) {
@@ -127,9 +127,10 @@ function SummaryCards({ data, samples }: Pick<ProcessesViewProps, "data" | "samp
               {name}
             </span>
             <strong>{format(latest?.values[sampleKey])}</strong>
-            <TrendChart
+            <LiveTrendChart
               label={`${name}最近曲线`}
-              points={livePoints(samples, sampleKey)}
+              samples={samples}
+              reading={sampleKey}
               tone={tone}
               maximum={maximum}
               mini

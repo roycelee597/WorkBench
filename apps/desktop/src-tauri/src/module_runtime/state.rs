@@ -161,6 +161,13 @@ impl ActiveModule {
                 .is_ok_and(|version| version >= Version::new(0, 2, 0))
     }
 
+    pub(crate) fn supports_monitor_session(&self) -> bool {
+        self.manifest.id == ARGUS_ID
+            && self.official_migration.is_some()
+            && Version::parse(&self.manifest.version)
+                .is_ok_and(|version| version >= Version::new(0, 4, 0))
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn monitor_history_path(&self) -> Result<PathBuf, String> {
         // 校验从模块数据目录到当前实例的本机数据目录，拒绝重解析点。
@@ -969,6 +976,35 @@ mod tests {
         let engine = installed.manifest.engine.as_ref().unwrap();
         assert_eq!(engine.path, "engine/argus-engine.exe");
         assert!(verify_engine(&installed.install_dir, engine).is_ok());
+    }
+
+    #[test]
+    fn realtime_monitor_requires_the_new_official_version_and_active_engine_grant() {
+        use super::super::official::ARGUS;
+        let (dir, mut store) = fixture();
+        let legacy = argus_bundle(dir.path(), "0.3.0", true);
+        store.ensure_official(&ARGUS, true, || Ok(legacy)).unwrap();
+        assert!(!store.active(ARGUS.id).unwrap().supports_monitor_session());
+        let update = argus_bundle(dir.path(), "0.4.0", true);
+        store.ensure_official(&ARGUS, true, || Ok(update)).unwrap();
+        let state = ModuleState(Mutex::new(Some(store)));
+        assert!(
+            state
+                .with_active(ARGUS.id, "engine", |module| Ok(
+                    module.supports_monitor_session()
+                ))
+                .unwrap()
+        );
+        state
+            .with_store(|store| store.revoke(ARGUS.id, "engine"))
+            .unwrap();
+        assert!(state.with_active(ARGUS.id, "engine", |_| Ok(())).is_err());
+        assert!(
+            state
+                .with_store(|store| store.mark_uninstall(ARGUS.id))
+                .unwrap()
+        );
+        assert!(state.with_active(ARGUS.id, "engine", |_| Ok(())).is_err());
     }
 
     #[test]

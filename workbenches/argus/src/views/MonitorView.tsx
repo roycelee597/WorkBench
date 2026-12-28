@@ -1,10 +1,8 @@
-import { useEffect, useState } from "react";
 import { HistoryView } from "./HistoryView";
 import { ServicesView, StartupView } from "./InventoryView";
 import type { MonitorData, MonitorOptions, MonitorPage } from "./monitor-data";
 import { PerformanceView } from "./PerformanceView";
 import { ProcessesView } from "./ProcessesView";
-import { liveSample } from "./readings";
 import type { LiveSample } from "./readings";
 import "./views.css";
 
@@ -13,25 +11,10 @@ export interface MonitorViewProps {
   data: MonitorData;
   options: MonitorOptions;
   onOptionsChange: (options: Partial<MonitorOptions>) => void;
+  samples: readonly LiveSample[];
 }
 
-export function MonitorView({ page, data, options, onOptionsChange }: MonitorViewProps) {
-  const [samples, setSamples] = useState<LiveSample[]>([]);
-  useEffect(() => {
-    if (page !== "processes" && page !== "performance") return;
-    const sample = liveSample(data, page === "processes");
-    if (!sample) return;
-    setSamples((previous) => {
-      const latest = previous.at(-1);
-      if (!latest || sample.timestamp > latest.timestamp) return [...previous.slice(-39), sample];
-      if (sample.timestamp < latest.timestamp) return [sample];
-      return [
-        ...previous.slice(0, -1),
-        { ...sample, values: { ...latest.values, ...sample.values } },
-      ];
-    });
-  }, [data, page]);
-
+export function MonitorView({ page, data, options, onOptionsChange, samples }: MonitorViewProps) {
   switch (page) {
     case "processes":
       return (

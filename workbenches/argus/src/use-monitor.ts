@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { monitorError, type ArgusApi, type ArgusRequest } from "./api";
+import { useRealtimeMonitor } from "./use-realtime-monitor";
 import {
   parseMonitorData,
   type ConnectionDetail,
@@ -74,20 +75,29 @@ async function readWindowsData(api: ArgusApi, input: ArgusRequest, signal: Abort
 }
 
 interface Snapshot {
-  page: MonitorPage;
   key: string;
   refresh: number;
   data: MonitorData;
   moment?: number;
 }
 
+function mostRecent(left: MonitorData | undefined, right: MonitorData | undefined) {
+  const leftAt = Date.parse(left?.overview?.sampledAt ?? "");
+  const rightAt = Date.parse(right?.overview?.sampledAt ?? "");
+  return Number.isFinite(rightAt) && (!Number.isFinite(leftAt) || rightAt >= leftAt) ? right : left;
+}
+
 export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOptions) {
   const [failure, setFailure] = useState<{ page: MonitorPage; message: string } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [snapshots, setSnapshots] = useState<Partial<Record<MonitorPage, Snapshot>>>({});
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [connectionsPaused, setConnectionsPaused] = useState(false);
-  const [connectionDetail, setConnectionDetail] = useState<ConnectionDetail | null>(null);
+  const [connectionSelection, setConnectionSelection] = useState<{ pid: number } | null>(null);
+  const [fallbackDetail, setFallbackDetail] = useState<{
+    selection: { pid: number };
+    detail: ConnectionDetail;
+  }>();
   const connectionPaused = useRef(false);
   const changeConnectionSchedule = useRef<((paused: boolean) => void) | null>(null);
   const savedSnapshot = useRef<Snapshot | undefined>(undefined);
@@ -97,14 +107,23 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
   const queue = useRef<Promise<void>>(Promise.resolve());
   const key = JSON.stringify(pageRequest(page, options));
   const moment = page === "history" ? options.historyTimestamp : null;
+  const livePage = page === "processes" || page === "performance";
+  const selectedPid =
+    page === "processes"
+      ? options.pid
+      : page === "connections"
+        ? (connectionSelection?.pid ?? null)
+        : null;
+  const realtime = useRealtimeMonitor(api.realtime, page === "processes", selectedPid);
+  const { useSession, liveVisible, snapshot: liveSnapshot } = realtime;
+  const sessionOwnsPage = livePage && useSession;
+  const pausedLivePage = livePage && !liveVisible;
 
   useEffect(() => {
-    const input = JSON.parse(key) as ArgusRequest;
-    const polls = () =>
-      page === "processes" ||
-      page === "performance" ||
-      (page === "connections" && !connectionPaused.current);
     if (page !== "history") savedSnapshot.current = undefined;
+    if (sessionOwnsPage || pausedLivePage) return;
+    const input = JSON.parse(key) as ArgusRequest;
+    const polls = () => livePage || (page === "connections" && !connectionPaused.current);
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number | undefined;
@@ -121,11 +140,15 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       if (visible()) timer = window.setTimeout(run, delay);
     }
 
+    function publish(snapshot: Snapshot) {
+      setSnapshots((previous) => ({ ...previous, [page]: snapshot }));
+    }
+
     async function load() {
       if (page !== "history") {
         const data = await readWindowsData(api, input, signal);
         signal.throwIfAborted();
-        setSnapshot({ page, key, refresh: refreshVersion, data });
+        publish({ key, refresh: refreshVersion, data });
         return;
       }
 
@@ -133,12 +156,12 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       if (base?.key !== key || base.refresh !== refreshVersion) {
         const data = await readWindowsData(api, input, signal);
         signal.throwIfAborted();
-        base = { page, key, refresh: refreshVersion, data };
+        base = { key, refresh: refreshVersion, data };
         savedSnapshot.current = base;
-        setSnapshot(base);
+        publish(base);
       }
       if (moment === null) {
-        setSnapshot(base);
+        publish(base);
       } else {
         const details = await readWindowsData(
           api,
@@ -146,7 +169,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
           signal,
         );
         signal.throwIfAborted();
-        setSnapshot({ ...base, moment, data: { ...base.data, moment: details.moment ?? null } });
+        publish({ ...base, moment, data: { ...base.data, moment: details.moment ?? null } });
       }
     }
 
@@ -171,7 +194,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
           pending = false;
           if (!signal.aborted) {
             setLoading(false);
-            if (focused.current && polls()) {
+            if ((page !== "connections" || focused.current) && polls()) {
               plan(resumed ? 0 : Math.max(0, intervalMs - (Date.now() - started)));
             }
           }
@@ -210,8 +233,11 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       };
     }
     plan(0);
-    window.addEventListener("blur", pause);
-    window.addEventListener("focus", resume);
+    // 连接页沿用失焦时暂停的方式，性能和进程的回退只看窗口可见性。
+    if (page === "connections") {
+      window.addEventListener("blur", pause);
+      window.addEventListener("focus", resume);
+    }
     document.addEventListener("visibilitychange", visibilityChanged);
     return () => {
       controller.abort();
@@ -221,43 +247,83 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       window.removeEventListener("focus", resume);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [api, key, moment, page, refreshVersion]);
+  }, [api, key, livePage, moment, page, pausedLivePage, refreshVersion, sessionOwnsPage]);
 
   useEffect(() => {
-    if (page !== "connections" || connectionDetail?.status !== "loading") return;
+    if (page !== "connections" || !connectionSelection || useSession || !liveVisible) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const { pid } = connectionDetail;
+    const { pid } = connectionSelection;
     queue.current = queue.current.then(async () => {
       if (signal.aborted) return;
       try {
         const data = await readWindowsData(api, { command: "process", pid }, signal);
         if (!signal.aborted) {
-          setConnectionDetail(
-            data.process?.pid === pid
-              ? { pid, status: "ready", details: data.process }
-              : { pid, status: "missing" },
-          );
+          setFallbackDetail({
+            selection: connectionSelection,
+            detail:
+              data.process?.pid === pid
+                ? { pid, status: "ready", details: data.process }
+                : { pid, status: "missing" },
+          });
         }
       } catch {
-        if (!signal.aborted) setConnectionDetail({ pid, status: "error" });
+        if (!signal.aborted) {
+          setFallbackDetail({ selection: connectionSelection, detail: { pid, status: "error" } });
+        }
       }
     });
     return () => controller.abort();
-  }, [api, connectionDetail, page]);
+  }, [api, connectionSelection, liveVisible, page, useSession]);
 
-  const activeSnapshot = snapshot?.page === page ? snapshot : undefined;
+  const activeSnapshot = snapshots[page];
   const data = activeSnapshot?.data;
   const currentMoment = activeSnapshot?.moment;
   let visibleData = data;
+  const streamData = liveSnapshot?.data;
+  if (
+    livePage &&
+    streamData &&
+    (useSession || !data || mostRecent(data, streamData) === streamData)
+  ) {
+    visibleData =
+      page === "processes"
+        ? {
+            overview: streamData.overview,
+            processes: liveSnapshot.lastProcesses ?? data?.processes,
+            process: liveSnapshot.pid === selectedPid ? streamData.process : undefined,
+          }
+        : { overview: streamData.overview };
+  }
   if (data?.moment !== undefined && currentMoment !== moment) {
     visibleData = { ...data };
     delete visibleData.moment;
   }
+  const liveData = mostRecent(
+    mostRecent(snapshots.processes?.data, snapshots.performance?.data),
+    streamData,
+  );
+  let connectionDetail: ConnectionDetail | null = null;
+  if (page === "connections" && connectionSelection) {
+    const { pid } = connectionSelection;
+    if (!useSession && fallbackDetail?.selection === connectionSelection) {
+      connectionDetail = fallbackDetail.detail;
+    } else if (liveSnapshot?.pid === pid) {
+      connectionDetail =
+        streamData?.process?.pid === pid
+          ? { pid, status: "ready", details: streamData.process }
+          : { pid, status: "missing" };
+    } else {
+      connectionDetail = { pid, status: "loading" };
+    }
+  }
   return {
     data: visibleData,
-    failure: failure?.page === page ? failure.message : null,
-    loading,
+    liveData,
+    liveVisible,
+    liveIntervalMs: liveData && liveData === streamData ? 1_000 : intervalMs,
+    failure: failure?.page === page && !sessionOwnsPage ? failure.message : null,
+    loading: sessionOwnsPage ? !visibleData : loading,
     refresh: () => setRefreshVersion((version) => version + 1),
     connectionsPaused,
     changeConnectionsPaused: (paused: boolean) => {
@@ -267,7 +333,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       changeConnectionSchedule.current?.(paused);
     },
     connectionDetail,
-    inspectConnectionProcess: (pid: number) => setConnectionDetail({ pid, status: "loading" }),
-    closeConnectionDetail: () => setConnectionDetail(null),
+    inspectConnectionProcess: (pid: number) => setConnectionSelection({ pid }),
+    closeConnectionDetail: () => setConnectionSelection(null),
   };
 }

@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { clockText } from "./readings";
-import type { LiveSample, Reading, Tone } from "./readings";
+import type { Reading, Tone } from "./readings";
 
 export interface ChartPoint {
   at: number;
@@ -30,20 +30,6 @@ interface TrendChartProps {
 const width = 800;
 const height = 160;
 const axisSteps = [0, 0.25, 0.5, 0.75, 1];
-
-export function livePoints(samples: LiveSample[], key: string): ChartPoint[] {
-  return samples
-    .map((item, index) => {
-      const previous = samples[index - 1]?.timestamp;
-      return previous !== undefined && item.timestamp > previous + 9000
-        ? [
-            { at: previous + 1, value: null },
-            { at: item.timestamp, value: item.values[key] },
-          ]
-        : [{ at: item.timestamp, value: item.values[key] }];
-    })
-    .flat();
-}
 
 export function splitTrend(points: ChartPoint[], gaps: ChartGap[]) {
   const lines: { at: number; value: number }[][] = [];

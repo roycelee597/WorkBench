@@ -11,7 +11,7 @@ import {
   rate,
 } from "./readings";
 import type { LiveSample, Parameter, Reading } from "./readings";
-import { livePoints, TrendChart } from "./TrendChart";
+import { LiveTrendChart } from "./LiveTrendChart";
 import { EmptyView, Parameters } from "./ViewParts";
 
 export type ProcessDetailStatus = "loading" | "missing" | "error" | "ready";
@@ -20,7 +20,7 @@ interface ProcessDetailCardProps {
   pid: number | null;
   detail?: ProcessDetail | undefined;
   summary?: ProcessRow | undefined;
-  samples?: LiveSample[];
+  samples?: readonly LiveSample[] | undefined;
   status?: ProcessDetailStatus;
   onClose?: () => void;
   onRetry?: () => void;
@@ -105,9 +105,10 @@ export function ProcessDetailCard({
                 CPU <b>{percent(cpu)}</b>
               </span>
               {samples && (
-                <TrendChart
+                <LiveTrendChart
                   label="进程 CPU 最近曲线"
-                  points={livePoints(samples, `${key}/cpu`)}
+                  samples={samples}
+                  reading={`${key}/cpu`}
                   tone={benchmarkTone.cpu}
                   maximum={100}
                   mini
@@ -119,9 +120,10 @@ export function ProcessDetailCard({
                 内存 <b>{memorySize(memory)}</b>
               </span>
               {samples && (
-                <TrendChart
+                <LiveTrendChart
                   label="进程内存最近曲线"
-                  points={livePoints(samples, `${key}/memory`)}
+                  samples={samples}
+                  reading={`${key}/memory`}
                   tone={benchmarkTone.memory}
                   mini
                 />
