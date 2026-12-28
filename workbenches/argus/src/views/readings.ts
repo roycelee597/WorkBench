@@ -243,10 +243,15 @@ export const summaries: {
 
 export interface LiveSample {
   timestamp: number;
+  intervalMs: number;
   values: Record<string, Reading>;
 }
 
-export function liveSample(data: MonitorData, includeProcess: boolean): LiveSample | null {
+export function liveSample(
+  data: MonitorData,
+  includeProcess: boolean,
+  intervalMs = 3_000,
+): LiveSample | null {
   const { overview, process } = data;
   const timestamp = Date.parse(overview?.sampledAt ?? "");
   if (!overview || !Number.isFinite(timestamp)) return null;
@@ -260,6 +265,9 @@ export function liveSample(data: MonitorData, includeProcess: boolean): LiveSamp
     overview.networkAdapters?.flatMap((item) => [item.receiveKiBps, item.sendKiBps]) ?? [],
   );
   values["summary-gpu"] = max(overview.gpus?.map((item) => item.usagePercent) ?? []);
+  overview.cpu?.logicalProcessorPercents?.forEach((usage, index) => {
+    values[logicalProcessorKey(index)] = usage;
+  });
   if (includeProcess) {
     for (const row of data.processes?.processes ?? []) {
       if (row.pid == null) continue;
@@ -274,7 +282,11 @@ export function liveSample(data: MonitorData, includeProcess: boolean): LiveSamp
         process.privateMemoryMiB ?? process.memoryMiB ?? values[`${key}/memory`];
     }
   }
-  return { timestamp, values };
+  return { timestamp, intervalMs, values };
+}
+
+export function logicalProcessorKey(index: number) {
+  return `cpu-logical-${index}`;
 }
 
 export function processKey(pid: number, startedAt: string | undefined | null) {

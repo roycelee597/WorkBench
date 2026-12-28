@@ -3,9 +3,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { fireEvent, within } from "@testing-library/dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WorkbenchError } from "@workbench/sdk";
+import { WorkbenchError, type JsonValue } from "@workbench/sdk";
 import { ArgusWorkbench } from "./ArgusWorkbench";
-import type { ArgusApi, ArgusResponse } from "./api";
+import type { ArgusApi, ArgusRealtimeApi, ArgusResponse } from "./api";
 import type { ConnectionRow } from "./views/monitor-data";
 
 let container: HTMLDivElement;
@@ -288,7 +288,7 @@ describe("系统监控页面", () => {
     expect(requestCounts(api, "services")).toBe(3);
   });
 
-  it("以三秒为间隔刷新，失焦和最小化时暂停，恢复时立即读取", async () => {
+  it("三秒回退轮询在窗口可见时不受失焦影响，隐藏暂停并在恢复时立即读取", async () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
     const api = mockApi();
     await mount(api);
@@ -298,19 +298,19 @@ describe("系统监控页面", () => {
     expect(requestCounts(api, "processes")).toBe(2);
     act(() => window.dispatchEvent(new Event("blur")));
     await advance(6_000);
-    expect(requestCounts(api, "processes")).toBe(2);
+    expect(requestCounts(api, "processes")).toBe(4);
     act(() => window.dispatchEvent(new Event("focus")));
     await advance();
-    expect(requestCounts(api, "processes")).toBe(3);
+    expect(requestCounts(api, "processes")).toBe(4);
     vi.mocked(document.hasFocus).mockReturnValue(false);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     await advance(6_000);
-    expect(requestCounts(api, "processes")).toBe(3);
+    expect(requestCounts(api, "processes")).toBe(4);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     await advance();
-    expect(requestCounts(api, "processes")).toBe(4);
+    expect(requestCounts(api, "processes")).toBe(5);
   });
 
   it("等待当前请求结束再开始下一轮", async () => {
@@ -365,6 +365,225 @@ describe("系统监控页面", () => {
     expect(requestCounts(api, "history")).toBe(2);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).toContain("正在积累历史记录");
+  });
+});
+
+function mockRealtime(respond?: ArgusApi["request"], failedStart?: () => never) {
+  type FrameListener = Parameters<ArgusRealtimeApi["subscribe"]>[0];
+  let listener: FrameListener | undefined;
+  let onVisibility: ((visible: boolean) => void) | undefined;
+  let consecutive = 0;
+  let sessionId: string | undefined;
+  const configure = vi.fn<ArgusRealtimeApi["configure"]>(async (options) => {
+    if (options === null) {
+      sessionId = undefined;
+      return null;
+    }
+    if (failedStart) failedStart();
+    sessionId ??= `会话-${++consecutive}`;
+    return { sessionId };
+  });
+  const realtime: ArgusRealtimeApi = {
+    configure,
+    subscribe(callback) {
+      listener = callback;
+      return () => {
+        listener = undefined;
+      };
+    },
+    subscribeVisibility(callback) {
+      onVisibility = callback;
+      return () => {
+        onVisibility = undefined;
+      };
+    },
+  };
+  return {
+    ...mockApi(respond),
+    realtime,
+    configure,
+    get sessionId() {
+      return sessionId;
+    },
+    emit(frame: JsonValue, from = sessionId) {
+      act(() => {
+        if (from) listener?.({ sessionId: from, frame });
+      });
+    },
+    visibility(visible: boolean) {
+      act(() => onVisibility?.(visible));
+    },
+  };
+}
+
+function sampleFrame(seq: number, update: Record<string, JsonValue> = {}) {
+  return {
+    type: "sample",
+    seq,
+    sampledAt: 1_780_000_000_000 + seq * 1_000,
+    overview: {
+      cpu: { name: "合成实时 CPU", usagePercent: 27, logicalProcessorPercents: [15, 35] },
+    },
+    processesRequested: true,
+    pid: null,
+    process: null,
+    processPages: 0,
+    ...update,
+  };
+}
+
+function processPage(seq: number, index: number, name: string, pid: number) {
+  return { type: "processes", seq, index, rows: [{ name, pid, cpuPercent: 3 }] };
+}
+
+describe("系统监控实时会话", () => {
+  it("收齐同一轮分片再替换列表，切页保留曲线数据且不再发起单次查询", async () => {
+    const api = mockRealtime();
+    await mount(api);
+    expect(api.configure).toHaveBeenCalledExactlyOnceWith({ processes: true, pid: null });
+    api.emit(sampleFrame(1, { processPages: 1 }));
+    api.emit(processPage(1, 0, "旧合成进程", 42));
+    expect(container.textContent).toContain("旧合成进程");
+
+    api.emit(sampleFrame(2, { processPages: 2 }));
+    api.emit(processPage(2, 1, "实时后页", 43));
+    api.emit(processPage(1, 0, "过期分片", 44));
+    expect(container.textContent).toContain("旧合成进程");
+    expect(container.textContent).not.toContain("实时后页");
+    api.emit(processPage(2, 0, "实时首页", 42));
+    expect(container.textContent).toContain("实时首页");
+    expect(container.textContent).toContain("实时后页");
+    expect(container.textContent).not.toContain("旧合成进程");
+    expect(container.textContent).not.toContain("过期分片");
+
+    const sessionId = api.sessionId;
+    await choose("性能");
+    expect(api.configure).toHaveBeenLastCalledWith({ processes: false, pid: null });
+    expect(api.sessionId).toBe(sessionId);
+    expect(container.textContent).toContain("合成实时 CPU");
+    expect(container.textContent).not.toContain("正在读取系统数据");
+    expect(within(container).getByRole("img", { name: /CPU\s*性能曲线/ }).tagName).toBe("CANVAS");
+    await choose("历史");
+    api.emit(
+      sampleFrame(3, {
+        processesRequested: false,
+        overview: { cpu: { name: "跨标签更新的合成 CPU", usagePercent: 23 } },
+      }),
+    );
+    await choose("性能");
+    expect(container.textContent).toContain("跨标签更新的合成 CPU");
+    await choose("进程");
+    expect(container.textContent).toContain("实时首页");
+    expect(api.request.mock.calls.map(([input]) => input.command)).toEqual(["history"]);
+  });
+
+  it("可见窗口失焦时继续推送，隐藏停止旧会话，恢复后丢弃迟到帧", async () => {
+    const api = mockRealtime();
+    await mount(api);
+    const previous = api.sessionId;
+    api.emit(sampleFrame(1, { processPages: 1 }));
+    api.emit(processPage(1, 0, "初始合成进程", 50));
+    act(() => window.dispatchEvent(new Event("blur")));
+    await advance(1_000);
+    api.emit(sampleFrame(2, { processPages: 1 }));
+    api.emit(processPage(2, 0, "失焦继续采样", 50));
+    expect(container.textContent).toContain("失焦继续采样");
+    expect(api.configure).toHaveBeenCalledTimes(1);
+
+    api.visibility(false);
+    await advance();
+    expect(api.configure).toHaveBeenLastCalledWith(null);
+    await advance(8_000);
+    expect(api.configure).toHaveBeenCalledTimes(2);
+    expect(api.request).not.toHaveBeenCalled();
+    api.visibility(true);
+    await advance();
+    expect(api.sessionId).not.toBe(previous);
+    api.emit({ type: "ended" }, previous);
+    api.emit(sampleFrame(1, { processPages: 1 }));
+    api.emit(processPage(1, 0, "恢复后采样", 50));
+    expect(container.textContent).toContain("恢复后采样");
+
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await advance();
+    expect(api.configure).toHaveBeenLastCalledWith(null);
+  });
+
+  it("在启动应答返回前隐藏，等待应答后停止，并丢弃对应帧", async () => {
+    const api = mockRealtime();
+    let resolve!: (result: { sessionId: string }) => void;
+    const delayedStart = new Promise<{ sessionId: string }>((accept) => {
+      resolve = accept;
+    });
+    api.configure.mockImplementationOnce(() => delayedStart);
+    await mount(api);
+    api.visibility(false);
+    await advance();
+    expect(api.configure).toHaveBeenCalledTimes(1);
+
+    await act(async () => resolve({ sessionId: "迟到的合成会话" }));
+    expect(api.configure).toHaveBeenLastCalledWith(null);
+    api.emit(sampleFrame(1, { processPages: 1 }), "迟到的合成会话");
+    api.emit(processPage(1, 0, "合成迟到记录", 53), "迟到的合成会话");
+    expect(container.textContent).not.toContain("合成迟到记录");
+    expect(api.request).not.toHaveBeenCalled();
+  });
+
+  it("宿主不支持会话时回退到现有读取方式", async () => {
+    const api = mockRealtime(
+      async () => ({ ...ready, processes: { processes: [{ name: "轮询合成进程", pid: 51 }] } }),
+      () => {
+        throw new WorkbenchError("INVALID_REQUEST", "旧宿主");
+      },
+    );
+    await mount(api);
+    await advance(10);
+    expect(container.textContent).toContain("轮询合成进程");
+    expect(requestCounts(api, "processes")).toBe(1);
+    await advance(7_000);
+    expect(api.configure.mock.calls.filter(([options]) => options).length).toBe(1);
+    expect(requestCounts(api, "processes")).toBeGreaterThan(1);
+  });
+
+  it("会话异常退出后回退，并且每次可见期间最多自动重启一次", async () => {
+    const api = mockRealtime();
+    await mount(api);
+    api.emit(sampleFrame(1));
+    api.emit({ type: "ended" });
+    await advance(1_010);
+    expect(api.configure.mock.calls.filter(([options]) => options).length).toBe(2);
+    api.emit(sampleFrame(1));
+    api.emit({ type: "ended" });
+    await advance(10_000);
+    expect(api.configure.mock.calls.filter(([options]) => options).length).toBe(2);
+    expect(requestCounts(api, "processes")).toBeGreaterThan(0);
+  });
+
+  it("连接页仍用单次任务读列表，所属进程详情走同一实时会话", async () => {
+    const api = mockRealtime(async (input) =>
+      input.command === "connections" ? connections() : ready,
+    );
+    await mount(api);
+    api.emit(sampleFrame(1));
+    const sessionId = api.sessionId;
+    await choose("连接");
+    expect(requestCounts(api, "connections")).toBe(1);
+    press(/查看.*监听示例\.exe.*8181.*详情/, connectionTable());
+    await advance();
+    expect(api.configure).toHaveBeenLastCalledWith({ processes: false, pid: 8181 });
+    expect(api.sessionId).toBe(sessionId);
+    api.emit(
+      sampleFrame(2, {
+        processesRequested: false,
+        pid: 8181,
+        process: { name: "实时详情合成进程", pid: 8181, threads: 7 },
+      }),
+    );
+    expect(within(container).getByLabelText("进程详情").textContent).toContain("实时详情合成进程");
+    expect(requestCounts(api, "process")).toBe(0);
+    await advance(3_000);
+    expect(requestCounts(api, "connections")).toBe(2);
   });
 });
 

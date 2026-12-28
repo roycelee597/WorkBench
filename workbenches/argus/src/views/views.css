@@ -192,6 +192,28 @@
   border-radius: inherit;
 }
 
+.monitor-live-chart canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.monitor-live-chart__canvas--moving {
+  will-change: transform;
+}
+
+.monitor-live-chart [data-live-grid="true"] {
+  background-image:
+    linear-gradient(to right, var(--divider) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--divider) 1px, transparent 1px);
+  background-size: 25% 25%;
+}
+
+.monitor-chart__empty[hidden] {
+  display: none;
+}
+
 .monitor-chart[data-mini="true"] .monitor-chart__graph {
   width: 100%;
   height: 27px;
@@ -656,7 +678,7 @@
 
 .monitor-core-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
   gap: var(--space-2);
   font-size: var(--type-12);
 }
@@ -675,8 +697,13 @@
 }
 
 .monitor-core-grid dd {
+  min-width: 0;
   color: var(--monitor-tone);
   font-weight: var(--weight-semibold);
+}
+
+.monitor-core-grid .monitor-chart {
+  margin: var(--space-1) 0 0;
 }
 
 .monitor-device-detail__content .monitor-parameters {
@@ -684,7 +711,7 @@
   column-gap: var(--space-6);
 }
 
-.monitor-device-detail__content .monitor-chart {
+.monitor-device-detail__content > .monitor-chart {
   margin-bottom: var(--space-3);
 }
 

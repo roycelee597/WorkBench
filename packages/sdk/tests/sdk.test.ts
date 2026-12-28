@@ -202,4 +202,50 @@ describe("模块 SDK", () => {
     wb.dispose();
     port.close();
   });
+
+  it("配置实时采样并从共享事件端口接收会话帧和窗口状态", async () => {
+    const { wb, sent } = transport();
+    const sessionId = "83e97d4f-4272-4c6a-bdbf-54de2df713bb";
+    const handler = vi.fn();
+    const frame = new Promise((resolve) =>
+      wb.engine.onMonitorSample((event) => {
+        handler(event);
+        resolve(event);
+      }),
+    );
+    const visibility = new Promise((resolve) => wb.engine.onMonitorVisibility(resolve));
+    const configured = wb.engine.setMonitorSession({ processes: true, pid: 19 });
+    const { port: events } = sent[0]!;
+    const { message, port } = sent[1]!;
+    expect(message).toMatchObject({
+      method: "engine.setMonitorSession",
+      params: { options: { processes: true, pid: 19 } },
+    });
+    if (message.kind !== "request") throw new Error("需要请求消息");
+    port.postMessage({
+      protocol: MODULE_PROTOCOL,
+      kind: "response",
+      id: message.id,
+      ok: true,
+      value: { sessionId },
+    });
+    await expect(configured).resolves.toEqual({ sessionId });
+    const send = (name: string, value: unknown) =>
+      events.postMessage({
+        protocol: MODULE_PROTOCOL,
+        kind: "event",
+        event: name,
+        value,
+      });
+    send("monitor-sample", { sessionId: "malformed", frame: { type: "sample" } });
+    send("monitor-sample", { sessionId, frame: { type: "path" } });
+    send("monitor-sample", { sessionId, frame: { type: "ended" } });
+    send("monitor-visibility", false);
+    await expect(frame).resolves.toEqual({ sessionId, frame: { type: "ended" } });
+    await expect(visibility).resolves.toBe(false);
+    expect(handler).toHaveBeenCalledTimes(1);
+    wb.dispose();
+    events.close();
+    port.close();
+  });
 });

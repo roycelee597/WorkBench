@@ -2,8 +2,20 @@ import { createWorkbenchSdk, WorkbenchError, type JsonValue } from "@workbench/s
 
 export type ArgusRequest = Record<string, JsonValue> & { command: string };
 export type ArgusResponse = Record<string, JsonValue> & { status: "ready" };
+export interface MonitorSessionOptions {
+  processes: boolean;
+  pid: number | null;
+}
+
+export interface ArgusRealtimeApi {
+  configure(options: MonitorSessionOptions | null): Promise<{ sessionId: string } | null>;
+  subscribe(listener: (event: { sessionId: string; frame: JsonValue }) => void): () => void;
+  subscribeVisibility?(listener: (visible: boolean) => void): () => void;
+}
+
 export interface ArgusApi {
   request(input: ArgusRequest, signal: AbortSignal): Promise<ArgusResponse>;
+  realtime?: ArgusRealtimeApi;
 }
 
 const sdk = createWorkbenchSdk();
@@ -38,6 +50,11 @@ async function cancelTask(taskId: string) {
 }
 
 export const argusApi: ArgusApi = {
+  realtime: {
+    configure: (options) => sdk.engine.setMonitorSession(options),
+    subscribe: (listener) => sdk.engine.onMonitorSample(listener),
+    subscribeVisibility: (listener) => sdk.engine.onMonitorVisibility(listener),
+  },
   async request(input, signal) {
     signal.throwIfAborted();
     let taskId: string | undefined;

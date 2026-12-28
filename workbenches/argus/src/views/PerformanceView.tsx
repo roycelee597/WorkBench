@@ -1,11 +1,17 @@
 import { useState } from "react";
+import { LiveTrendChart } from "./LiveTrendChart";
 import type { MonitorData } from "./monitor-data";
-import { devices, percent } from "./readings";
+import { benchmarkTone, devices, logicalProcessorKey, percent } from "./readings";
 import type { LiveSample } from "./readings";
-import { livePoints, TrendChart } from "./TrendChart";
 import { deviceIcons, EmptyView, Parameters } from "./ViewParts";
 
-export function PerformanceView({ data, samples }: { data: MonitorData; samples: LiveSample[] }) {
+export function PerformanceView({
+  data,
+  samples,
+}: {
+  data: MonitorData;
+  samples: readonly LiveSample[];
+}) {
   const [selected, setSelected] = useState("cpu");
   const available = devices(data.overview);
   const device = available.find((item) => item.id === selected) ?? available[0];
@@ -35,9 +41,10 @@ export function PerformanceView({ data, samples }: { data: MonitorData; samples:
                       {item.name && <span title={item.name}>{item.name}</span>}
                     </span>
                     <span className="monitor-device-reading">{item.format(item.value)}</span>
-                    <TrendChart
+                    <LiveTrendChart
                       label={`${item.heading}迷你曲线`}
-                      points={livePoints(samples, item.id)}
+                      samples={samples}
+                      reading={item.id}
                       maximum={item.maximum}
                       tone={item.tone}
                       mini
@@ -66,13 +73,13 @@ export function PerformanceView({ data, samples }: { data: MonitorData; samples:
           </header>
           <div className="monitor-device-detail__content">
             <h3>最近采样</h3>
-            <TrendChart
+            <LiveTrendChart
               label={`${device.heading}性能曲线`}
-              points={livePoints(samples, device.id)}
+              samples={samples}
+              reading={device.id}
               maximum={device.maximum}
               tone={device.tone}
               format={device.format}
-              showSeconds
             />
             {logicalProcessors?.length ? (
               <>
@@ -81,7 +88,17 @@ export function PerformanceView({ data, samples }: { data: MonitorData; samples:
                   {logicalProcessors.map((usage, index) => (
                     <div key={index}>
                       <dt>CPU {index}</dt>
-                      <dd>{percent(usage)}</dd>
+                      <dd>
+                        <strong>{percent(usage)}</strong>
+                        <LiveTrendChart
+                          label={`CPU ${index} 最近曲线`}
+                          samples={samples}
+                          reading={logicalProcessorKey(index)}
+                          tone={benchmarkTone.cpu}
+                          maximum={100}
+                          mini
+                        />
+                      </dd>
                     </div>
                   ))}
                 </dl>

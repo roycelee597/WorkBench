@@ -11,6 +11,7 @@ import { financeMethods, subscribeFinanceModule } from "./finance-methods";
 import { FINANCE_WORKBENCH } from "../core/finance/finance-target";
 import { subscribeCs2Drop } from "./cs2-drop";
 import { MonitorAutostartPrompt } from "./MonitorAutostartPrompt";
+import { createMonitorSession } from "./monitor-session";
 
 type Notice = { title: string; body?: string };
 type Approval = { message: string; resolve: (value: boolean) => void };
@@ -145,13 +146,26 @@ function ModuleSession({
       setTitle: setCaption,
       setBadge: (count) => onBadge(id, count),
     };
+    const monitor =
+      native && id === argusModuleId && record.grants.includes("engine")
+        ? createMonitorSession({
+            allowed: () => surface.active() && surface.permissions().includes("engine"),
+            publish: (event) => bridge.publish("monitor-sample", event),
+            visibility: (visible) => bridge.publish("monitor-visibility", visible),
+          })
+        : undefined;
     const bridge = new ModuleBridge({
       source: () => (surface.active() ? (element.current?.contentWindow ?? null) : null),
       channel,
       permissions: surface.permissions,
       limiter,
-      methods: { ...moduleMethods(id, surface), ...financeMethods(id, surface) },
+      methods: {
+        ...moduleMethods(id, surface),
+        ...financeMethods(id, surface),
+        ...monitor?.methods,
+      },
     });
+    monitor?.observeVisibility();
     const stopFinance =
       id === FINANCE_WORKBENCH && record.grants.includes("finance")
         ? subscribeFinanceModule((snapshot) => {
@@ -206,11 +220,12 @@ function ModuleSession({
       stopChanges?.();
       stopFinance?.();
       stopDrop?.();
+      monitor?.close();
       pendingApproval.current?.resolve(false);
       pendingApproval.current = null;
       onBadge(id, 0);
     };
-  }, [channel, id, onBadge, record]);
+  }, [channel, id, native, onBadge, record]);
   function settle(approved: boolean) {
     if (!pendingApproval.current) return;
     pendingApproval.current.resolve(approved);

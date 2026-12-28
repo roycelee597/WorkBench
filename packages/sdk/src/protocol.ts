@@ -30,6 +30,8 @@ export interface WorkbenchEventMap {
   "data-changed": { domain: "memos" | "reminders" | "calendar" };
   "finance-changed": FinanceModuleSnapshot;
   "cs2-demo-dropped": Cs2DemoHandle;
+  "monitor-sample": MonitorSampleEvent;
+  "monitor-visibility": boolean;
 }
 
 export const MODULE_ERROR_CODES = [
@@ -119,6 +121,16 @@ export interface EngineStartInput {
 
 export interface EngineTask {
   taskId: string;
+}
+
+export interface MonitorSessionOptions {
+  processes: boolean;
+  pid: number | null;
+}
+
+export interface MonitorSampleEvent {
+  sessionId: string;
+  frame: JsonValue;
 }
 
 export interface EngineWarning {
@@ -218,6 +230,10 @@ export interface WorkbenchMethods {
   "engine.logs": Rpc<EngineTask, string[]>;
   "engine.probe": Rpc<EngineProbeOptions, EngineProbe>;
   "engine.openOutput": Rpc<EngineTask & { path?: string }, null>;
+  "engine.setMonitorSession": Rpc<
+    { options: MonitorSessionOptions | null },
+    { sessionId: string } | null
+  >;
   "finance.snapshot": Rpc<Empty, FinanceModuleSnapshot>;
   "finance.cacheStatus": Rpc<Empty, FinanceCacheStatus>;
   "finance.listIndicators": Rpc<Empty, FinanceIndicator[]>;

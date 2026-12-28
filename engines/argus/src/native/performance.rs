@@ -1,11 +1,14 @@
-use crate::{history::SystemReadings, protocol::Failure};
+use crate::{
+    history::{SystemReadings, iso_time, now_millis},
+    protocol::Failure,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     mem::size_of,
     ptr::{null, null_mut},
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows_sys::Win32::{
@@ -45,11 +48,6 @@ use windows_sys::Win32::{
 
 const MIB: f64 = 1024.0 * 1024.0;
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(350);
-
-pub(super) fn timestamp() -> String {
-    chrono::DateTime::<chrono::Utc>::from(SystemTime::now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
@@ -321,24 +319,29 @@ fn network_interfaces() -> Option<Vec<MIB_IF_ROW2>> {
 }
 
 fn network(
-    before: Option<Vec<MIB_IF_ROW2>>,
-    after: Option<Vec<MIB_IF_ROW2>>,
-    elapsed: f64,
+    before: Option<&[MIB_IF_ROW2]>,
+    after: Option<&[MIB_IF_ROW2]>,
+    elapsed: Option<Duration>,
 ) -> Option<Vec<Value>> {
     let before: HashMap<_, _> = before
         .unwrap_or_default()
-        .into_iter()
+        .iter()
         .map(|row| (unsafe { row.InterfaceLuid.Value }, row))
         .collect();
-    Some(after?.into_iter().map(|row| {
+    Some(after?.iter().map(|row| {
         let id = unsafe { row.InterfaceLuid.Value };
         let previous = before.get(&id);
-        let rate = |counter: u64, previous: Option<u64>| counter.checked_sub(previous?).map(|delta| delta as f64 / elapsed / 1024.0);
+        let rate = |counter: u64, previous: Option<u64>| kib_rate(previous?, counter, elapsed?);
         let speed = [row.ReceiveLinkSpeed, row.TransmitLinkSpeed].into_iter().filter(|&value| value > 0 && value != u64::MAX).max();
         json!({"id":format!("net-{id:016x}"), "name":text(&row.Alias),"description":text(&row.Description),
             "linkMbps":speed.map(|bps| bps as f64 / 1_000_000.0),
             "receiveKiBps":rate(row.InOctets, previous.map(|row| row.InOctets)),"sendKiBps":rate(row.OutOctets, previous.map(|row| row.OutOctets))})
     }).collect())
+}
+
+fn kib_rate(before: u64, after: u64, elapsed: Duration) -> Option<f64> {
+    let delta = after.checked_sub(before)?;
+    (!elapsed.is_zero()).then(|| delta as f64 / elapsed.as_secs_f64() / 1024.0)
 }
 
 fn battery() -> Vec<Value> {
@@ -357,7 +360,9 @@ fn battery() -> Vec<Value> {
     ]
 }
 
-fn disk_metadata(index: u32) -> (Option<String>, Option<f64>) {
+type DiskMetadata = (Option<String>, Option<f64>);
+
+fn disk_metadata(index: u32) -> DiskMetadata {
     let name = wide(&format!(r"\\.\PhysicalDrive{index}"));
     let handle = unsafe {
         CreateFileW(
@@ -433,6 +438,7 @@ fn disks(
     read: Vec<(String, f64)>,
     write: Vec<(String, f64)>,
     response: Vec<(String, f64)>,
+    metadata: &mut HashMap<u32, DiskMetadata>,
 ) -> Vec<Value> {
     let names: BTreeMap<_, _> = [&active, &read, &write, &response]
         .into_iter()
@@ -442,9 +448,10 @@ fn disks(
             Some((index, name))
         })
         .collect();
+    metadata.retain(|index, _| names.contains_key(index));
     names.into_iter().map(|(index,name)| {
         let find = |readings: &[(String,f64)]| readings.iter().find(|(item,_)| item == name).map(|(_,value)| *value);
-        let (model,size) = disk_metadata(index);
+        let (model,size) = metadata.entry(index).or_insert_with(|| disk_metadata(index));
         let volumes: Vec<_> = name.split_whitespace().skip(1).filter(|volume| volume.len() == 2 && volume.as_bytes()[0].is_ascii_alphabetic() && volume.ends_with(':')).collect();
         json!({"id":format!("disk-{index}"),"index":index,"model":model,"sizeGiB":size,"volumes":volumes,
             "activePercent":find(&active).map(|v| v.min(100.0)),"readKiBps":find(&read).map(|v| v/1024.0),"writeKiBps":find(&write).map(|v| v/1024.0),"responseMs":find(&response).map(|v| v*1000.0)})
@@ -473,11 +480,12 @@ fn gpu_engine_load(engines: Vec<(String, f64)>) -> HashMap<AdapterEngine, f64> {
 }
 
 fn gpus(
+    factory: Option<&IDXGIFactory1>,
     engines: Vec<(String, f64)>,
     dedicated: Vec<(String, f64)>,
     shared: Vec<(String, f64)>,
 ) -> Vec<Value> {
-    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+    let Some(factory) = factory else {
         return vec![];
     };
     let by_engine = gpu_engine_load(engines);
@@ -596,91 +604,146 @@ pub(super) fn history_metrics() -> Result<SystemReadings, Failure> {
     })
 }
 
-pub(super) fn overview() -> Result<Value, Failure> {
-    const PATHS: [&str; 10] = [
-        r"\Processor Information(*)\% Processor Time",
-        r"\Processor Information(_Total)\% Privileged Time",
-        r"\Processor Information(_Total)\Processor Frequency",
-        r"\PhysicalDisk(*)\% Disk Time",
-        r"\PhysicalDisk(*)\Disk Read Bytes/sec",
-        r"\PhysicalDisk(*)\Disk Write Bytes/sec",
-        r"\PhysicalDisk(*)\Avg. Disk sec/Transfer",
-        r"\GPU Engine(*)\Utilization Percentage",
-        r"\GPU Adapter Memory(*)\Dedicated Usage",
-        r"\GPU Adapter Memory(*)\Shared Usage",
-    ];
-    let mut counters = Counters::new();
-    let keys = PATHS.map(|path| counters.as_mut().and_then(|query| query.add(path)));
-    if let Some(query) = &counters {
-        query.collect();
-    }
-    let network_at = Instant::now();
-    let before_network = network_interfaces();
-    let before_cpu = system_times();
-    thread::sleep(SAMPLE_INTERVAL);
-    let after_cpu = system_times();
-    let after_network = network_interfaces();
-    let elapsed = network_at.elapsed().as_secs_f64();
-    if let Some(query) = &counters {
-        query.collect();
-    }
-    let [
-        processors,
-        kernel,
-        frequency,
-        disk_active,
-        disk_read,
-        disk_write,
-        disk_response,
-        gpu_engines,
-        gpu_dedicated,
-        gpu_shared,
-    ] = keys.map(|key| {
-        counters
-            .as_ref()
-            .map(|query| query.get(key))
-            .unwrap_or_default()
-    });
-    let groups = unsafe { GetActiveProcessorGroupCount() };
-    // GetSystemTimes 在多处理器组系统上只覆盖调用线程所在的组。
-    let fallback = (groups == 1)
-        .then_some(before_cpu)
-        .flatten()
-        .zip(after_cpu)
-        .and_then(|(before, after)| cpu_delta(before, after));
-    let total = processors
-        .iter()
-        .find(|(name, _)| name == "_Total")
-        .map(|(_, reading)| *reading)
-        .or(fallback.map(|delta| delta.0));
-    let mut core_loads: BTreeMap<(u32, u32), f64> = BTreeMap::new();
-    for (name, value) in processors {
-        if let Some((group, index)) = name
-            .split_once(',')
-            .and_then(|(group, index)| Some((group.parse().ok()?, index.parse().ok()?)))
-        {
-            core_loads.insert((group, index), value);
+const OVERVIEW_COUNTERS: [&str; 10] = [
+    r"\Processor Information(*)\% Processor Time",
+    r"\Processor Information(_Total)\% Privileged Time",
+    r"\Processor Information(_Total)\Processor Frequency",
+    r"\PhysicalDisk(*)\% Disk Time",
+    r"\PhysicalDisk(*)\Disk Read Bytes/sec",
+    r"\PhysicalDisk(*)\Disk Write Bytes/sec",
+    r"\PhysicalDisk(*)\Avg. Disk sec/Transfer",
+    r"\GPU Engine(*)\Utilization Percentage",
+    r"\GPU Adapter Memory(*)\Dedicated Usage",
+    r"\GPU Adapter Memory(*)\Shared Usage",
+];
+
+struct OverviewReading {
+    at: Instant,
+    cpu: Option<CpuTimes>,
+    network: Option<Vec<MIB_IF_ROW2>>,
+    pdh_collected: bool,
+}
+
+pub(super) struct OverviewSampler {
+    counters: Option<Counters>,
+    keys: [Option<usize>; OVERVIEW_COUNTERS.len()],
+    previous: Option<OverviewReading>,
+    name: Option<String>,
+    physical_cores: Option<usize>,
+    group_loads: Vec<(u32, u32)>,
+    disk_metadata: HashMap<u32, DiskMetadata>,
+    graphics: Option<IDXGIFactory1>,
+}
+
+impl OverviewSampler {
+    pub(super) fn new() -> Self {
+        let mut counters = Counters::new();
+        let keys =
+            OVERVIEW_COUNTERS.map(|path| counters.as_mut().and_then(|query| query.add(path)));
+        let groups = unsafe { GetActiveProcessorGroupCount() };
+        let group_loads = (0..groups)
+            .flat_map(|group| {
+                let count = unsafe { GetActiveProcessorCount(group) };
+                (0..count).map(move |index| (u32::from(group), index))
+            })
+            .collect();
+        Self {
+            counters,
+            keys,
+            previous: None,
+            name: cpu_name(),
+            physical_cores: physical_cores(),
+            group_loads,
+            disk_metadata: HashMap::new(),
+            graphics: unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok(),
         }
     }
-    let logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
-    // 对照系统的组和逻辑核心编号，避免一个缺失核心令随后的读数错位。
-    let mut per_core = Vec::with_capacity(logical as usize);
-    for group in 0..groups {
-        let count = unsafe { GetActiveProcessorCount(group) };
-        per_core
-            .extend((0..count).map(|index| core_loads.get(&(u32::from(group), index)).copied()));
+
+    fn read(&self) -> OverviewReading {
+        OverviewReading {
+            at: Instant::now(),
+            cpu: system_times(),
+            network: network_interfaces(),
+            pdh_collected: self.counters.as_ref().is_some_and(Counters::collect),
+        }
     }
-    let memory = memory();
-    if total.is_none() && memory.is_none() {
-        return Err(Failure::WindowsUnavailable);
-    }
-    Ok(
-        json!({"sampledAt":timestamp(), "cpu":{"name":cpu_name(),"cores":physical_cores(), "logicalProcessors":logical,
+
+    pub(super) fn sample(&mut self, sampled_at: i64) -> Result<Value, Failure> {
+        let reading = self.read();
+        let previous = self.previous.replace(reading);
+        let reading = self.previous.as_ref().expect("已记录本轮采样");
+        let has_rates = previous.as_ref().is_some_and(|sample| sample.pdh_collected);
+        let counters = self.counters.as_ref().filter(|_| reading.pdh_collected);
+        let mut values = self
+            .keys
+            .map(|key| counters.map(|query| query.get(key)).unwrap_or_default());
+        if !has_rates {
+            // 需要上一轮数据的计数器不得将首读或采样失败误报为 0。
+            for index in [0, 1, 3, 4, 5, 6, 7] {
+                values[index].clear();
+            }
+        }
+        let [
+            processors,
+            kernel,
+            frequency,
+            disk_active,
+            disk_read,
+            disk_write,
+            disk_response,
+            gpu_engines,
+            gpu_dedicated,
+            gpu_shared,
+        ] = values;
+        let groups = unsafe { GetActiveProcessorGroupCount() };
+        // GetSystemTimes 在多处理器组系统上只覆盖调用线程所在的组。
+        let fallback = (groups == 1)
+            .then(|| previous.as_ref().and_then(|sample| sample.cpu))
+            .flatten()
+            .zip(reading.cpu)
+            .and_then(|(before, after)| cpu_delta(before, after));
+        let total = processors
+            .iter()
+            .find(|(name, _)| name == "_Total")
+            .map(|(_, reading)| *reading)
+            .or(fallback.map(|delta| delta.0));
+        let mut core_loads: BTreeMap<(u32, u32), f64> = BTreeMap::new();
+        for (name, value) in processors {
+            if let Some((group, index)) = name
+                .split_once(',')
+                .and_then(|(group, index)| Some((group.parse().ok()?, index.parse().ok()?)))
+            {
+                core_loads.insert((group, index), value);
+            }
+        }
+        // 对照系统的组和逻辑核心编号，避免一个缺失核心令随后的读数错位。
+        let per_core: Vec<_> = self
+            .group_loads
+            .iter()
+            .map(|core| core_loads.get(core).copied())
+            .collect();
+        let logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        let memory = memory();
+        if total.is_none() && memory.is_none() {
+            return Err(Failure::WindowsUnavailable);
+        }
+        Ok(
+            json!({"sampledAt":iso_time(sampled_at), "cpu":{"name":self.name,"cores":self.physical_cores, "logicalProcessors":logical,
         "usagePercent":total,"kernelPercent":kernel.first().map(|(_,v)|*v).or(fallback.map(|delta| delta.1)),
         "clockMHz":frequency.first().map(|(_,v)|*v).filter(|v|*v>0.0), "logicalProcessorPercents":per_core,
-        "busiestLogicalProcessorPercent":core_loads.values().copied().reduce(f64::max)}, "memory":memory,"disks":disks(disk_active,disk_read,disk_write,disk_response),
-        "networkAdapters":network(before_network,after_network,elapsed),"gpus":gpus(gpu_engines,gpu_dedicated,gpu_shared),"batteries":battery(),"perProcessNetwork":false}),
-    )
+        "busiestLogicalProcessorPercent":core_loads.values().copied().reduce(f64::max)}, "memory":memory,
+        "disks":disks(disk_active,disk_read,disk_write,disk_response,&mut self.disk_metadata),
+        "networkAdapters":network(previous.as_ref().and_then(|sample| sample.network.as_deref()),reading.network.as_deref(),previous.as_ref().and_then(|sample| reading.at.checked_duration_since(sample.at))),
+        "gpus":gpus(self.graphics.as_ref(),gpu_engines,gpu_dedicated,gpu_shared),"batteries":battery(),"perProcessNetwork":false}),
+        )
+    }
+}
+
+pub(super) fn overview() -> Result<Value, Failure> {
+    let mut sampler = OverviewSampler::new();
+    sampler.previous = Some(sampler.read());
+    thread::sleep(SAMPLE_INTERVAL);
+    sampler.sample(now_millis()?)
 }
 
 #[cfg(test)]
@@ -726,5 +789,12 @@ mod tests {
             Some((2, 0x003cc216))
         );
         assert_eq!(adapter_key("_Total"), None);
+    }
+
+    #[test]
+    fn counter_rate_uses_elapsed_time_and_rejects_resets() {
+        assert_eq!(kib_rate(2048, 5120, Duration::from_millis(1500)), Some(2.));
+        assert_eq!(kib_rate(10, 1, Duration::from_secs(1)), None);
+        assert_eq!(kib_rate(10, 30, Duration::ZERO), None);
     }
 }

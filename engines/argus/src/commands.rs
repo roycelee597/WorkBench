@@ -34,6 +34,10 @@ pub enum Request {
         timestamp: i64,
     },
     HistorySample {},
+    MonitorSession {
+        processes: bool,
+        pid: Option<u32>,
+    },
     Connections {
         #[serde(default, deserialize_with = "connection_cursor")]
         cursor: Option<String>,
@@ -44,6 +48,24 @@ pub enum Request {
     Startup {
         cursor: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonitorSelection {
+    pub processes: bool,
+    pub pid: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum MonitorControl {
+    Select { processes: bool, pid: Option<u32> },
+}
+
+pub fn parse_monitor_control(line: &[u8]) -> Result<MonitorSelection, Failure> {
+    match serde_json::from_slice(line).map_err(|_| Failure::InvalidInput)? {
+        MonitorControl::Select { processes, pid } => Ok(MonitorSelection { processes, pid }),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -137,6 +159,10 @@ mod tests {
             r#"{"input":{"command":"history_sample"},"execPaths":["anything"]}"#,
             r#"{"input":{"command":"process","pid":-1}}"#,
             r#"{"input":{"command":"process"}}"#,
+            r#"{"input":{"command":"monitor_session","pid":2040}}"#,
+            r#"{"input":{"command":"monitor_session","processes":true,"pid":-1}}"#,
+            r#"{"input":{"command":"monitor_session","processes":true,"cursor":"next"}}"#,
+            r#"{"input":{"command":"monitor_session","processes":false},"execPaths":["handle"]}"#,
             r#"{"input":{"command":"processes","cursor":"not-a-pid"}}"#,
             r#"{"input":{"command":"history","range":"400d"}}"#,
             r#"{"input":{"command":"history","range":"1h","metric":" "}}"#,
@@ -172,6 +198,8 @@ mod tests {
             json!({"command":"history","range":"7d","metric":"gpu","sort":"cpuPeak"}),
             json!({"command":"history_moment","timestamp":1730000000000_i64}),
             json!({"command":"history_sample"}),
+            json!({"command":"monitor_session","processes":false}),
+            json!({"command":"monitor_session","processes":true,"pid":2040}),
             json!({"command":"connections"}),
             json!({"command":"connections","cursor":"0".repeat(105)}),
             json!({"command":"services","cursor":"example-service"}),
@@ -196,6 +224,36 @@ mod tests {
                 serde_json::to_vec(&json!({"input":{"command":"connections","cursor":cursor}}))
                     .unwrap();
             assert_eq!(parse(&line).unwrap_err(), Failure::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn monitor_control_accepts_only_process_selection() {
+        assert_eq!(
+            parse_monitor_control(br#"{"type":"select","processes":true,"pid":2040}"#),
+            Ok(MonitorSelection {
+                processes: true,
+                pid: Some(2040)
+            }),
+        );
+        assert_eq!(
+            parse_monitor_control(br#"{"type":"select","processes":false,"pid":null}"#),
+            Ok(MonitorSelection {
+                processes: false,
+                pid: None
+            }),
+        );
+        for invalid in [
+            r#"{"type":"select","pid":2040}"#,
+            r#"{"type":"select","processes":false,"pid":-1}"#,
+            r#"{"type":"select","processes":false,"pid":4294967296}"#,
+            r#"{"type":"select","processes":true,"paths":[]}"#,
+            r#"{"type":"kill_process","processes":true,"pid":2040}"#,
+        ] {
+            assert_eq!(
+                parse_monitor_control(invalid.as_bytes()),
+                Err(Failure::InvalidInput)
+            );
         }
     }
 }

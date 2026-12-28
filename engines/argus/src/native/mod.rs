@@ -9,6 +9,19 @@ mod inventory;
 mod performance;
 #[cfg(windows)]
 mod processes;
+#[cfg(windows)]
+mod session;
+
+#[cfg(windows)]
+pub use session::monitor_session;
+
+#[cfg(not(windows))]
+pub fn monitor_session(
+    _: crate::commands::MonitorSelection,
+    _: &mut impl std::io::Write,
+) -> Result<(), Failure> {
+    Err(Failure::WindowsUnavailable)
+}
 
 pub fn execute(request: Request) -> Result<Value, Failure> {
     use std::{sync::mpsc, thread, time::Duration};

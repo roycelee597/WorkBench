@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { initialMonitorOptions, MonitorView, parseMonitorData } from "./index";
 import type { MonitorViewProps } from "./index";
 import type { ProcessRow } from "./monitor-data";
+import { useLiveSamples } from "./use-live-samples";
 
 afterEach(cleanup);
 
@@ -109,10 +110,13 @@ function Panel({
       ],
     },
   };
+  const parsed = parseMonitorData(data);
+  const samples = useLiveSamples(parsed);
   return (
     <MonitorView
       page={page}
-      data={parseMonitorData(data)}
+      data={parsed}
+      samples={samples}
       options={options}
       onOptionsChange={(updates) => setOptions((previous) => ({ ...previous, ...updates }))}
     />
@@ -226,6 +230,8 @@ describe("系统监控页面", () => {
     expect(screen.getByText("4,200 MHz")).toBeTruthy();
     expect(screen.getByText("CPU 0")).toBeTruthy();
     expect(screen.getByText("30%")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "CPU 0 最近曲线" })).toBeInstanceOf(HTMLCanvasElement);
+    expect(screen.getByRole("img", { name: "CPU 1 最近曲线" })).toBeInstanceOf(HTMLCanvasElement);
     view.rerender(<Panel page="performance" sampledAt="2026-12-20T05:00:03Z" />);
     const times = screen
       .getByRole("img", { name: "CPU性能曲线" })
@@ -242,6 +248,7 @@ describe("系统监控页面", () => {
   it("断开并标记未记录的历史时段，选择事件后展示最忙进程", () => {
     render(<Panel page="history" />);
     const chart = screen.getByRole("img", { name: "历史指标曲线" });
+    expect(chart).toBeInstanceOf(SVGElement);
     expect(chart.querySelectorAll("polyline")).toHaveLength(2);
     expect(within(chart).getByTestId("history-gap")).toBeTruthy();
     expect(screen.getByText("未记录时段（1 段）")).toBeTruthy();
