@@ -31,6 +31,7 @@ use windows_sys::Win32::{
             PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
             PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
             PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
+            PdhRemoveCounter,
         },
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION},
@@ -81,6 +82,15 @@ impl Counters {
         let index = self.handles.len();
         self.handles.push((counter, path.contains('*')));
         Some(index)
+    }
+
+    pub(super) fn remove_last(&mut self, index: usize) {
+        // 只移除临时追加的计数器，保留同一查询中其他计数器的索引和历史值。
+        if index + 1 == self.handles.len()
+            && let Some((handle, _)) = self.handles.pop()
+        {
+            unsafe { PdhRemoveCounter(handle) };
+        }
     }
 
     pub(super) fn collect(&self) -> bool {

@@ -234,6 +234,8 @@ describe("系统监控页面", () => {
         processes: { processes: [{ name: "进程末页", pid: 11, cpuPercent: 10 }] },
       });
     });
+    const viewPicker = within(container).getByRole("group", { name: "进程显示方式" });
+    act(() => fireEvent.click(within(viewPicker).getByRole("button", { name: "列表" })));
     expect(
       [...container.querySelectorAll('th[scope="row"]')].map((cell) => cell.textContent),
     ).toEqual(["进程末页", "第一页"]);

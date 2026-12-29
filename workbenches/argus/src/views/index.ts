@@ -8,6 +8,10 @@ export type {
   MonitorData,
   MonitorOptions,
   MonitorPage,
+  ProcessColumn,
+  ProcessPreferences,
   ProcessSort,
+  ProcessType,
+  ProcessView,
   ServiceState,
 } from "./monitor-data";

@@ -1,0 +1,123 @@
+.monitor-process-controls,
+.monitor-process-actions {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.monitor-process-controls .monitor-search input {
+  width: clamp(100px, 23vw, 153px);
+}
+
+.monitor-process-actions [role="switch"][aria-checked="true"] {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-subtle);
+}
+
+.monitor-process-column-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+  gap: var(--space-1) var(--space-2);
+}
+
+.monitor-process-column-picker label {
+  display: flex;
+  min-height: var(--space-8);
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--type-13);
+}
+
+.monitor-process-column-picker input {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  accent-color: var(--primary);
+}
+
+.monitor-process-table {
+  table-layout: fixed;
+}
+
+.monitor-process-table thead th:first-child,
+.monitor-process-table tbody th[scope="row"]:not([colspan]) {
+  position: sticky;
+  left: 0;
+  background: var(--card);
+}
+
+.monitor-process-table thead th:first-child {
+  z-index: 2;
+}
+
+.monitor-process-table tbody th[scope="row"]:not([colspan]) {
+  z-index: 1;
+}
+
+.monitor-process-table tbody tr:hover th[scope="row"]:not([colspan]) {
+  background: var(--muted);
+}
+
+.monitor-process-table tbody tr[data-selected="true"] th[scope="row"]:not([colspan]) {
+  background: var(--primary-subtle);
+}
+
+.monitor-process-table .monitor-sort svg {
+  flex: none;
+}
+
+.monitor-process-category {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.monitor-process-category__toggle {
+  position: sticky;
+  left: var(--space-3);
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: var(--weight-semibold);
+}
+
+.monitor-process-category__toggle .monitor-count {
+  background: var(--background);
+}
+
+.monitor-process-category__toggle:focus-visible,
+.monitor-process-table .monitor-tree-toggle:focus-visible,
+.monitor-process-table .monitor-process-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.monitor-process-window__title {
+  position: sticky;
+  left: calc(var(--space-3) + var(--space-5));
+  display: flex;
+  width: fit-content;
+  max-width: min(42ch, 58vw);
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-start: var(--space-5);
+  color: var(--muted-foreground);
+}
+
+.monitor-process-window__title svg {
+  flex: none;
+}
+
+.monitor-process-window__title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 550px) {
+  .monitor-process-controls .monitor-segments svg {
+    display: none;
+  }
+}

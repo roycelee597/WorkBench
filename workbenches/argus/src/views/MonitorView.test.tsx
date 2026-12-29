@@ -43,7 +43,10 @@ function Panel({
   rows?: ProcessRow[];
   sampledAt?: string;
 }) {
-  const [options, setOptions] = useState(initialMonitorOptions);
+  const [options, setOptions] = useState<MonitorViewProps["options"]>({
+    ...initialMonitorOptions,
+    processView: "list",
+  });
   const data = {
     overview: { ...overview, sampledAt },
     processes:
@@ -167,10 +170,19 @@ describe("系统监控页面", () => {
     fireEvent.change(query, { target: { value: "200" } });
     expect(names()).toEqual(["Sample.exe"]);
     fireEvent.change(query, { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "按程序分组" }));
-    expect(names()).toEqual(["Reader.exe 1 个进程", "Sample.exe 2 个进程"]);
+    fireEvent.click(screen.getByRole("button", { name: "按应用" }));
+    const namesOf = (kind: string) =>
+      within(table)
+        .getAllByRole("rowheader")
+        .filter((cell) => cell.closest("tr")?.dataset.rowKind === kind)
+        .map((cell) => cell.textContent);
+    expect(namesOf("application")).toEqual(["Reader.exe1 个进程", "Sample.exe2 个进程"]);
+    fireEvent.click(screen.getByRole("button", { name: "展开 Sample.exe" }));
+    expect(namesOf("process")).toEqual(["Sample.exe", "Sample.exe"]);
     fireEvent.click(screen.getByRole("button", { name: "Sample.exe 2 个进程" }));
-    expect(names()).toEqual(["Sample.exe", "Sample.exe"]);
+    expect(
+      within(screen.getByRole("complementary", { name: "进程详情" })).getByText("Sample.exe"),
+    ).toBeTruthy();
   });
 
   it("折叠展开进程树，搜索子进程时自动保留逐级父节点", () => {

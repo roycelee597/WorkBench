@@ -6,7 +6,7 @@ use std::{
     ffi::{OsStr, c_void},
     fs::{self, File},
     hash::{Hash, Hasher},
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     os::windows::{ffi::OsStrExt, fs::MetadataExt},
     path::{Component, Path, Prefix},
     ptr::null_mut,
@@ -33,6 +33,8 @@ const SIDE: usize = 32;
 const IMAGE_BYTES: usize = SIDE * SIDE * 4;
 const VERSION_LIMIT: u32 = 512 * 1024;
 const LINK_LIMIT: u64 = 256 * 1024;
+// 保证一次性查询最满一批仍有足够空间携带图标和版本资源。
+const METADATA_PATH_LIMIT: usize = 1_024;
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +45,12 @@ struct Metadata {
     description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     publisher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    architecture: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     png: Option<String>,
 }
@@ -365,14 +373,21 @@ pub(super) fn link_command(path: &Path) -> Option<String> {
         .flatten()
 }
 
-fn version_values(path: &[u16]) -> (Option<String>, Option<String>) {
+#[derive(Default)]
+struct VersionValues {
+    description: Option<String>,
+    publisher: Option<String>,
+    file_version: Option<String>,
+}
+
+fn version_values(path: &[u16]) -> VersionValues {
     let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), null_mut()) };
     if size == 0 || size > VERSION_LIMIT {
-        return (None, None);
+        return VersionValues::default();
     }
     let mut buffer = vec![0_u8; size as usize];
     if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, buffer.as_mut_ptr().cast()) } == 0 {
-        return (None, None);
+        return VersionValues::default();
     }
 
     // VerQueryValue 给出指向资源内部的地址。验证范围再读取长度受控的文本。
@@ -391,14 +406,12 @@ fn version_values(path: &[u16]) -> (Option<String>, Option<String>) {
             return None;
         }
         let offset = (value as usize).checked_sub(buffer.as_ptr() as usize)?;
-        buffer.get(offset..offset.checked_add(count as usize * bytes_per_unit)?)
+        buffer.get(offset..offset.checked_add((count as usize).checked_mul(bytes_per_unit)?)?)
     };
     version_fields(query)
 }
 
-fn version_fields<'a>(
-    query: impl Fn(&str, usize) -> Option<&'a [u8]>,
-) -> (Option<String>, Option<String>) {
+fn version_fields<'a>(query: impl Fn(&str, usize) -> Option<&'a [u8]>) -> VersionValues {
     let translations = query(r"\VarFileInfo\Translation", 1)
         .unwrap_or(&[])
         .as_chunks::<4>()
@@ -435,10 +448,58 @@ fn version_fields<'a>(
             (!text.is_empty()).then_some(text)
         })
     };
-    (
-        property("FileDescription").or_else(|| property("ProductName")),
-        property("CompanyName"),
-    )
+    VersionValues {
+        description: property("FileDescription").or_else(|| property("ProductName")),
+        publisher: property("CompanyName"),
+        file_version: property("FileVersion").or_else(|| fixed_version(query(r"\", 1)?)),
+    }
+}
+
+fn fixed_version(bytes: &[u8]) -> Option<String> {
+    let field = |index: usize| {
+        let start = index * 4;
+        let bytes: [u8; 4] = bytes.get(start..start + 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(bytes))
+    };
+    if field(0)? != 0xfeef_04bd {
+        return None;
+    }
+    let high = field(2)?;
+    let low = field(3)?;
+    Some(format!(
+        "{}.{}.{}.{}",
+        high >> 16,
+        high & 65535,
+        low >> 16,
+        low & 65535
+    ))
+}
+
+fn pe_architecture(image: &mut (impl Read + Seek)) -> Option<&'static str> {
+    let mut dos = [0_u8; 64];
+    image.read_exact(&mut dos).ok()?;
+    if !dos.starts_with(b"MZ") {
+        return None;
+    }
+    let offset = u32::from_le_bytes(dos[60..].try_into().ok()?);
+    if !(64..=1_048_576).contains(&offset) {
+        return None;
+    }
+    image.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+    let mut pe = [0_u8; 6];
+    image.read_exact(&mut pe).ok()?;
+    if !pe.starts_with(b"PE\0\0") {
+        return None;
+    }
+    match u16::from_le_bytes([pe[4], pe[5]]) {
+        0x014c => Some("x86"),
+        0x8664 => Some("x64"),
+        0x01c0 | 0x01c4 => Some("ARM"),
+        0xaa64 => Some("ARM64"),
+        0xa641 => Some("ARM64EC"),
+        0xa64e => Some("ARM64X"),
+        _ => None,
+    }
 }
 
 struct Icon(HICON);
@@ -613,15 +674,28 @@ fn base64(input: &[u8]) -> String {
 }
 
 fn read_file(path: &Path) -> Metadata {
+    let image_path = path
+        .to_str()
+        .filter(|path| path.len() <= METADATA_PATH_LIMIT)
+        .map(str::to_owned);
     if !local_file(path) {
-        return Metadata::default();
+        return Metadata {
+            image_path,
+            ..Default::default()
+        };
     }
+    let architecture = File::open(path)
+        .ok()
+        .and_then(|mut image| pe_architecture(&mut image));
     let path = wide(path);
-    let (description, publisher) = version_values(&path);
+    let version = version_values(&path);
     let png = rgba_icon(&path).map(|pixels| base64(&encode_png(&pixels)));
     Metadata {
-        description,
-        publisher,
+        description: version.description,
+        publisher: version.publisher,
+        file_version: version.file_version,
+        architecture,
+        image_path,
         png,
         ..Default::default()
     }
@@ -643,17 +717,52 @@ mod tests {
     fn version_info_uses_translated_description_and_company_name() {
         let name = wide_bytes(" 示例应用\r\n ");
         let company = wide_bytes("示例发布者");
-        let (description, publisher) = version_fields(|key, unit| match (key, unit) {
+        let version_text = wide_bytes("1.2.3.4");
+        let version = version_fields(|key, unit| match (key, unit) {
             (r"\VarFileInfo\Translation", 1) => Some(&[0x04, 0x08, 0xb0, 0x04]),
             (r"\StringFileInfo\080404b0\FileDescription", 2) => Some(&name),
             (r"\StringFileInfo\080404b0\CompanyName", 2) => Some(&company),
+            (r"\StringFileInfo\080404b0\FileVersion", 2) => Some(&version_text),
             _ => None,
         });
-        assert_eq!(description.as_deref(), Some("示例应用"));
-        assert_eq!(publisher.as_deref(), Some("示例发布者"));
-        let (description, _) =
-            version_fields(|key, _| key.ends_with(r"\ProductName").then_some(&name));
-        assert_eq!(description.as_deref(), Some("示例应用"));
+        assert_eq!(version.description.as_deref(), Some("示例应用"));
+        assert_eq!(version.publisher.as_deref(), Some("示例发布者"));
+        assert_eq!(version.file_version.as_deref(), Some("1.2.3.4"));
+        let fixed = [0xfeef_04bd_u32, 0x0001_0000, 0x0002_0008, 0x0000_0001]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let version = version_fields(|key, _| {
+            if key == r"\" {
+                Some(&fixed)
+            } else {
+                key.ends_with(r"\ProductName").then_some(&name)
+            }
+        });
+        assert_eq!(version.description.as_deref(), Some("示例应用"));
+        assert_eq!(version.file_version.as_deref(), Some("2.8.0.1"));
+    }
+
+    #[test]
+    fn machine_type_is_read_from_a_bounded_pe_header() {
+        let mut image = vec![0_u8; 70];
+        image[..2].copy_from_slice(b"MZ");
+        image[60] = 64;
+        image[64..68].copy_from_slice(b"PE\0\0");
+        for (machine, label) in [
+            (0x014c_u16, "x86"),
+            (0x8664, "x64"),
+            (0xaa64, "ARM64"),
+            (0xa641, "ARM64EC"),
+        ] {
+            image[68..70].copy_from_slice(&machine.to_le_bytes());
+            assert_eq!(
+                pe_architecture(&mut std::io::Cursor::new(&image)),
+                Some(label)
+            );
+        }
+        image[61] = 0xff;
+        assert_eq!(pe_architecture(&mut std::io::Cursor::new(&image)), None);
     }
 
     #[test]

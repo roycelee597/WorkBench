@@ -8,6 +8,8 @@ mod inventory;
 #[cfg(windows)]
 mod performance;
 #[cfg(windows)]
+mod process_windows;
+#[cfg(windows)]
 mod processes;
 #[cfg(windows)]
 mod programs;
@@ -158,7 +160,7 @@ fn read_windows(request: Request) -> Result<Value, Failure> {
             let snapshot = if cursor.is_none() {
                 std::thread::scope(|scope| {
                     let overview = scope.spawn(performance::overview);
-                    let snapshot = processes::capture(pid)?;
+                    let snapshot = processes::capture(pid, true)?;
                     response["overview"] = overview
                         .join()
                         .ok()
@@ -167,7 +169,7 @@ fn read_windows(request: Request) -> Result<Value, Failure> {
                     Ok::<_, Failure>(snapshot)
                 })?
             } else {
-                processes::capture(None)?
+                processes::capture(None, true)?
             };
             if cursor.is_none() {
                 response["process"] = snapshot.detail.unwrap_or(Value::Null);
@@ -193,7 +195,9 @@ fn read_windows(request: Request) -> Result<Value, Failure> {
             )
         }
         Request::Process { pid } => {
-            response["process"] = processes::capture(Some(pid))?.detail.unwrap_or(Value::Null);
+            response["process"] = processes::capture(Some(pid), false)?
+                .detail
+                .unwrap_or(Value::Null);
             Ok(response)
         }
         Request::Connections { cursor } => connections::read(cursor.as_deref()),
