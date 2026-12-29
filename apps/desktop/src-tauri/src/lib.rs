@@ -162,6 +162,7 @@ pub fn run() {
             module_engine::module_close_cs2_demo,
             module_engine::module_engine_call,
             module_engine::monitor::module_monitor_set_session,
+            module_engine::monitor::module_monitor_request_programs,
         ])
         .build(tauri::generate_context!())
         .expect("启动 WorkBench 失败")

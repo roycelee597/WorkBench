@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { MonitorSampleEvent, MonitorSessionOptions } from "@workbench/sdk";
+import type { MonitorSampleEvent } from "@workbench/sdk";
 import { z } from "zod";
 import { BridgeError, method } from "./bridge";
 import { argusModuleId } from "./module-api";
@@ -10,6 +10,7 @@ const input = z.strictObject({
     .strictObject({
       processes: z.boolean(),
       pid: z.number().int().min(0).max(0xffff_ffff).nullable(),
+      connections: z.boolean().optional(),
     })
     .nullable(),
 });
@@ -19,6 +20,25 @@ const diagnostic = z.object({
   message: z.string().max(512),
 });
 const windowVisibility = z.strictObject({ visible: z.boolean(), epoch: z.number().int().min(0) });
+const programRequest = z.strictObject({
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
+  targets: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z.strictObject({
+          kind: z.literal("process"),
+          pid: z.number().int().min(1).max(0xffff_ffff),
+          startedAt: z.iso.datetime({ offset: true }).max(35),
+        }),
+        z.strictObject({
+          kind: z.literal("startup"),
+          id: z.string().regex(/^startup-[a-f0-9]{16}$/u),
+        }),
+      ]),
+    )
+    .min(1)
+    .max(12),
+});
 
 // 同一主窗口先回收已离开的页面，再允许新页面打开引擎。
 let pending = Promise.resolve();
@@ -44,26 +64,26 @@ export function createMonitorSession({
   const owner = crypto.randomUUID();
   let closed = false;
   let attempted = false;
+  let active = false;
   let stopListening: (() => void) | undefined;
 
-  async function configure(selection: MonitorSessionOptions | null) {
-    const events = new Channel<MonitorSampleEvent>((sample) => {
-      if (!closed && allowed()) publish(sample);
-    });
+  async function call<T>(command: string, args: Record<string, unknown>) {
     try {
-      return result.parse(
-        await invoke("module_monitor_set_session", {
-          id: argusModuleId,
-          owner,
-          selection,
-          events,
-        }),
-      );
+      return await invoke<T>(command, { ...args, id: argusModuleId, owner });
     } catch (error) {
       const response = diagnostic.safeParse(error);
       if (response.success) throw new BridgeError(response.data.code, response.data.message);
       throw error;
     }
+  }
+
+  async function configure(selection: z.infer<typeof input>["options"]) {
+    const events = new Channel<MonitorSampleEvent>((sample) => {
+      if (!closed && allowed()) publish(sample);
+    });
+    const session = result.parse(await call("module_monitor_set_session", { selection, events }));
+    active = session !== null;
+    return session;
   }
 
   return {
@@ -79,6 +99,18 @@ export function createMonitorSession({
             const response = await configure(options);
             if (options === null) attempted = false;
             return response;
+          }),
+        "engine",
+      ),
+      "engine.requestMonitorPrograms": method(
+        programRequest,
+        "engine",
+        (request) =>
+          sequence(async () => {
+            if (closed || !allowed()) throw new BridgeError("DISCONNECTED", "实时采样页面已关闭");
+            if (!active) throw new BridgeError("ENGINE_BUSY", "实时采样尚未启动");
+            await call("module_monitor_request_programs", { request });
+            return null;
           }),
         "engine",
       ),

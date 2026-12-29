@@ -10,6 +10,8 @@ mod performance;
 #[cfg(windows)]
 mod processes;
 #[cfg(windows)]
+mod programs;
+#[cfg(windows)]
 mod session;
 
 #[cfg(windows)]
@@ -26,13 +28,18 @@ pub fn monitor_session(
 pub fn execute(request: Request) -> Result<Value, Failure> {
     use std::{sync::mpsc, thread, time::Duration};
 
+    let timeout = if matches!(&request, Request::ProgramMetadata { .. }) {
+        Duration::from_millis(1_500)
+    } else {
+        Duration::from_secs(8)
+    };
     let (sender, receiver) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let _ = sender.send(read(request));
     });
     // 进程每次只服务一个请求。主线程输出超时后退出，宿主仍可通过 Job 取消整次任务。
     receiver
-        .recv_timeout(Duration::from_secs(8))
+        .recv_timeout(timeout)
         .map_err(|error| match error {
             mpsc::RecvTimeoutError::Timeout => Failure::WindowsTimeout,
             mpsc::RecvTimeoutError::Disconnected => Failure::WindowsUnavailable,
@@ -190,6 +197,10 @@ fn read_windows(request: Request) -> Result<Value, Failure> {
             Ok(response)
         }
         Request::Connections { cursor } => connections::read(cursor.as_deref()),
+        Request::ProgramMetadata { targets } => {
+            response["programs"] = json!(programs::ProgramCache::default().read(targets));
+            Ok(response)
+        }
         Request::Services { cursor } => {
             let rows = inventory::services()?;
             let total = rows.len();

@@ -1,0 +1,89 @@
+.monitor-process-order-status {
+  color: var(--muted-foreground);
+  font-size: var(--type-12);
+  white-space: nowrap;
+}
+
+.monitor-process-table .monitor-process-row {
+  gap: var(--space-1);
+  height: 28px;
+  min-height: 0;
+  max-width: 100%;
+}
+
+.monitor-process-row .monitor-process-filename {
+  flex: 0 1 auto;
+  max-width: 45%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.monitor-inventory > .monitor-panel {
+  min-height: 0;
+  height: 100%;
+}
+
+.monitor-service-table,
+.monitor-startup-table {
+  min-width: 610px;
+  table-layout: fixed;
+}
+
+.monitor-service-table :where(th, td),
+.monitor-startup-table :where(th, td) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.monitor-service-table thead th:nth-child(1),
+.monitor-startup-table thead th:nth-child(1) {
+  width: 22%;
+}
+
+.monitor-service-table thead th:nth-child(2),
+.monitor-startup-table thead th:nth-child(2) {
+  width: 17%;
+}
+
+.monitor-service-table thead th:nth-child(3) {
+  width: 9%;
+}
+
+.monitor-service-table thead th:nth-child(4) {
+  width: 14%;
+}
+
+.monitor-service-table thead th:nth-child(5),
+.monitor-startup-table thead th:nth-child(3) {
+  width: 12%;
+}
+
+.monitor-startup-table thead th:nth-child(4) {
+  width: 23%;
+}
+
+.monitor-startup-name,
+.monitor-list-heading-filter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.monitor-startup-name > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.monitor-list-heading-filter select {
+  flex: 1;
+  min-width: 0;
+  padding-inline: var(--space-1);
+  border: 1px solid var(--divider);
+  border-radius: var(--corner-sm);
+  color: var(--foreground);
+  background: var(--card);
+  font: inherit;
+  text-overflow: ellipsis;
+}

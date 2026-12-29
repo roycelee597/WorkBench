@@ -1,16 +1,36 @@
-import { createWorkbenchSdk, WorkbenchError, type JsonValue } from "@workbench/sdk";
+import {
+  createWorkbenchSdk,
+  WorkbenchError,
+  type JsonValue,
+  type ProgramMetadataRequest,
+  type ProgramMetadataTarget,
+  type MonitorSessionOptions,
+} from "@workbench/sdk";
+
+export type { MonitorSessionOptions, ProgramMetadataTarget } from "@workbench/sdk";
 
 export type ArgusRequest = Record<string, JsonValue> & { command: string };
 export type ArgusResponse = Record<string, JsonValue> & { status: "ready" };
-export interface MonitorSessionOptions {
-  processes: boolean;
-  pid: number | null;
+export interface ProgramMetadataItem {
+  target: ProgramMetadataTarget;
+  programKey?: string | undefined;
+  description?: string | undefined;
+  publisher?: string | undefined;
+  png?: string | undefined;
+}
+
+export interface ProgramMetadataSource {
+  read(
+    targets: readonly ProgramMetadataTarget[],
+    signal: AbortSignal,
+  ): Promise<ProgramMetadataItem[]>;
 }
 
 export interface ArgusRealtimeApi {
   configure(options: MonitorSessionOptions | null): Promise<{ sessionId: string } | null>;
   subscribe(listener: (event: { sessionId: string; frame: JsonValue }) => void): () => void;
   subscribeVisibility?(listener: (visible: boolean) => void): () => void;
+  requestPrograms?(request: ProgramMetadataRequest): Promise<null>;
 }
 
 export interface ArgusApi {
@@ -54,6 +74,7 @@ export const argusApi: ArgusApi = {
     configure: (options) => sdk.engine.setMonitorSession(options),
     subscribe: (listener) => sdk.engine.onMonitorSample(listener),
     subscribeVisibility: (listener) => sdk.engine.onMonitorVisibility(listener),
+    requestPrograms: (request) => sdk.engine.requestMonitorPrograms(request),
   },
   async request(input, signal) {
     signal.throwIfAborted();

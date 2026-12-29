@@ -1,59 +1,16 @@
-.monitor-connections {
-  display: grid;
-  grid-template-rows: auto minmax(260px, 1fr);
-  gap: var(--space-4);
-}
-
-.monitor-connections__summary {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  padding-block: var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--corner-lg);
-  background: var(--card);
-}
-
-.monitor-connections__summary > div {
-  display: grid;
-  align-content: start;
-  gap: var(--space-1);
-  min-width: 0;
-  padding: var(--space-1) var(--space-4);
-}
-
-.monitor-connections__summary > div + div {
-  border-inline-start: 1px solid var(--divider);
-}
-
-.monitor-connections__summary dt {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--muted-foreground);
-  font-size: var(--type-12);
-  line-height: 1.35;
-}
-
-.monitor-connections__summary svg {
-  flex: none;
-  color: var(--monitor-tone);
-}
-
-.monitor-connections__summary dd {
-  font-size: var(--type-20);
-  font-weight: var(--weight-semibold);
-  line-height: 1.3;
-}
-
+.monitor-connections,
 .monitor-connections__layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
   min-height: 0;
 }
 
+.monitor-connections__layout {
+  gap: var(--space-3);
+}
+
 .monitor-connections__layout[data-detail="true"] {
-  grid-template-columns: minmax(0, 1fr) minmax(210px, 24%);
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 22%);
 }
 
 .monitor-connections__list {
@@ -63,133 +20,109 @@
 }
 
 .monitor-connections__header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  flex: none;
-  column-gap: var(--space-3);
-}
-
-.monitor-connections__actions {
-  grid-column: 3;
-  grid-row: 1;
   display: flex;
+  flex: none;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  align-items: center;
   gap: var(--space-2);
 }
 
-.monitor-connections__filters {
-  grid-column: 2;
-  grid-row: 1;
+.monitor-connections__header h2 {
+  white-space: nowrap;
+}
+
+.monitor-connections__header .monitor-search {
+  flex: 1 1 190px;
   min-width: 0;
 }
 
-.monitor-connections__filters .monitor-search {
-  flex: 1 1 178px;
-  min-width: 0;
-}
-
-.monitor-connections__filters .monitor-search input {
+.monitor-connections__header .monitor-search input {
   width: 100%;
   min-width: 0;
 }
 
-.monitor-connections__filters .monitor-search svg {
-  flex: none;
+.monitor-connections__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-inline-start: auto;
+  gap: var(--space-2);
 }
 
 .monitor-connections__scroll {
   flex: 1;
-}
-
-.monitor-connections__scroll:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
+  overflow-anchor: none;
 }
 
 .monitor-connections__table {
-  min-width: 480px;
+  min-width: 640px;
   table-layout: fixed;
 }
 
-.monitor-connections__protocol-column {
-  width: 64px;
+.monitor-connections__name-col {
+  width: 23%;
+}
+.monitor-connections__pid-col {
+  width: 53px;
+}
+.monitor-connections__protocol-col {
+  width: 65px;
+}
+.monitor-connections__port-col {
+  width: 70px;
+}
+.monitor-connections__state-col {
+  width: 67px;
 }
 
-.monitor-connections__state-column {
-  width: 118px;
+.monitor-connections__table :is(th, td) {
+  padding-inline: var(--space-2);
 }
 
-.monitor-connections__process-column {
-  width: 25%;
-}
-
-.monitor-connections__protocol {
-  color: var(--muted-foreground);
-  font-weight: var(--weight-semibold);
-}
-
-.monitor-connections__table .monitor-connections__endpoint {
-  font-family: ui-monospace, Consolas, monospace;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
-.monitor-connections__state {
-  --state-indicator: var(--muted-foreground);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  max-width: 100%;
-  color: var(--muted-foreground);
-  font-size: var(--type-12);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
-.monitor-connections__state[data-tone] {
-  --state-indicator: var(--monitor-tone);
-  color: var(--foreground);
-}
-
-.monitor-connections__state::before {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: var(--corner-full);
-  background: var(--state-indicator);
-  content: "";
-}
-
-.monitor-connections__process {
+.monitor-connections__head {
   display: grid;
-  gap: 1px;
+  justify-items: start;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.monitor-connections__head select {
   width: 100%;
   min-width: 0;
-  border-radius: var(--corner-sm);
+  padding: 1px 2px;
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--corner-xs);
+}
+
+.monitor-connection-address {
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.monitor-connection-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
   text-align: start;
 }
 
-.monitor-connections__process span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.monitor-connections__process:hover span,
-.monitor-connections__process[aria-pressed="true"] span {
-  color: var(--primary);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.monitor-connections__process small {
+.monitor-connection-label small {
   color: var(--muted-foreground);
-  font-size: var(--type-12);
   font-weight: var(--weight-normal);
+}
+
+.monitor-connections__table tr[data-kind="group"] {
+  background: var(--muted);
+}
+
+.monitor-connection-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--corner-full);
+  background-color: var(--monitor-tone, var(--muted-foreground));
 }
 
 .monitor-connections .monitor-process-detail__error {
@@ -199,44 +132,8 @@
 }
 
 @media (max-width: 900px) {
-  .monitor-connections,
-  .monitor-connections__layout {
-    gap: var(--space-2);
-  }
-
-  .monitor-connections__header {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .monitor-connections__actions {
-    grid-column: 2;
-  }
-
-  .monitor-connections__filters {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
   .monitor-connections__layout[data-detail="true"] {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(200px, 1fr) minmax(126px, 36%);
-  }
-
-  .monitor-connections__summary > div {
-    padding-inline: var(--space-3);
-  }
-}
-
-@media (max-width: 550px) {
-  .monitor-connections__summary {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .monitor-connections__summary > div:nth-child(4) {
-    border-inline-start: 0;
-  }
-
-  .monitor-connections__summary dt {
-    gap: var(--space-1);
+    grid-template-rows: minmax(230px, 1fr) minmax(125px, 32%);
   }
 }

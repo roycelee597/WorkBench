@@ -17,6 +17,7 @@ import {
   type ModuleTheme,
   type MonitorSampleEvent,
   type MonitorSessionOptions,
+  type ProgramMetadataRequest,
   type ReminderInput,
   type ReminderPatch,
   type WorkbenchEventMap,
@@ -77,6 +78,8 @@ function isEventValue(name: EventName, value: unknown) {
       isRecord(value.frame) &&
       (value.frame.type === "sample" ||
         value.frame.type === "processes" ||
+        value.frame.type === "connections" ||
+        value.frame.type === "programs" ||
         value.frame.type === "ended")
     );
   if (name === "cs2-demo-dropped")
@@ -301,6 +304,8 @@ export function createWorkbenchSdk(options: WorkbenchSdkOptions = {}) {
         request("engine.openOutput", path === undefined ? { taskId } : { taskId, path }),
       setMonitorSession: (options: MonitorSessionOptions | null) =>
         request("engine.setMonitorSession", { options }),
+      requestMonitorPrograms: (input: ProgramMetadataRequest) =>
+        request("engine.requestMonitorPrograms", input),
       onMonitorSample: (listen: (event: MonitorSampleEvent) => void) =>
         client.on("monitor-sample", listen),
       onMonitorVisibility: (listen: (visible: boolean) => void) =>

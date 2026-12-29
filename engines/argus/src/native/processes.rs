@@ -1,4 +1,4 @@
-use super::performance::Counters;
+use super::{performance::Counters, programs};
 use crate::{history::SampleProcess, protocol::Failure};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
@@ -91,15 +91,6 @@ fn process_entries() -> Result<Vec<Entry>, Failure> {
     }
 }
 
-pub(super) fn process_names() -> HashMap<u32, String> {
-    // Toolhelp 已提供名称。快照不可用时仍保留所有端点，不另外请求进程权限。
-    process_entries()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|entry| (entry.pid, entry.name))
-        .collect()
-}
-
 fn open_process(pid: u32) -> Option<Handle> {
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     (!raw.is_null()).then(|| Handle(raw))
@@ -115,6 +106,22 @@ fn timestamp(creation: u64) -> Option<String> {
         .then(|| DateTime::from_timestamp_millis(millis))
         .flatten()
         .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+fn exact_start(creation: u64) -> Option<DateTime<Utc>> {
+    let seconds = i64::try_from(creation / 10_000_000).ok()? - FILETIME_UNIX_OFFSET / 1_000;
+    let nanos = (creation % 10_000_000) as u32 * 100;
+    DateTime::from_timestamp(seconds, nanos).filter(|_| seconds >= 0)
+}
+
+fn identity_text(creation: u64) -> Option<String> {
+    exact_start(creation).map(|time| time.to_rfc3339_opts(SecondsFormat::Nanos, true))
+}
+
+fn same_identity(creation: u64, started_at: &str) -> bool {
+    exact_start(creation)
+        .zip(DateTime::parse_from_rfc3339(started_at).ok())
+        .is_some_and(|(expected, received)| expected == received)
 }
 
 #[derive(Clone, Copy)]
@@ -212,15 +219,102 @@ fn all_io(process: &Handle) -> Option<(u64, u64)> {
 }
 
 fn image_path(process: &Handle) -> Option<String> {
-    let mut text = vec![0; 32_768];
-    let mut size = text.len() as u32;
-    let ok = unsafe { QueryFullProcessImageNameW(process.0, 0, text.as_mut_ptr(), &mut size) };
-    if ok == 0 {
+    let mut ordinary = [0; 1_024];
+    let query = |text: &mut [u16]| {
+        let mut size = text.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(process.0, 0, text.as_mut_ptr(), &mut size) };
+        if ok == 0 {
+            return None;
+        }
+        let name = wide_text(text.get(..size as usize)?);
+        // 超长路径可能单独占满一条协议消息，无法完整交付时保留为空。
+        (!name.is_empty() && name.len() <= 8 * 1024).then_some(name)
+    };
+    if let Some(path) = query(&mut ordinary) {
+        return Some(path);
+    }
+    if unsafe { GetLastError() } == windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER {
+        query(&mut vec![0; 32_768])
+    } else {
+        None
+    }
+}
+
+pub(super) fn verified_program_path(pid: u32, started_at: &str) -> Option<String> {
+    let process = open_process(pid)?;
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let ok =
+        unsafe { GetProcessTimes(process.0, &mut creation, &mut exit, &mut kernel, &mut user) };
+    // 使用同一进程句柄核对完整 FILETIME 并查询路径，避免 PID 复用读取到另一个程序。
+    if ok == 0 || filetime(exit) != 0 || !same_identity(filetime(creation), started_at) {
         return None;
     }
-    let name = wide_text(text.get(..size as usize)?);
-    // 超长路径可能单独占满一条协议消息，无法完整交付时保留为空。
-    (!name.is_empty() && name.len() <= 8 * 1024).then_some(name)
+    image_path(&process)
+}
+
+#[derive(Default)]
+pub(super) struct ExecutableKeys(HashMap<u32, (u64, Option<String>)>);
+
+impl ExecutableKeys {
+    fn get(&mut self, pid: u32, handle: &Handle, creation: u64) -> Option<String> {
+        // 图标和文件描述按需在另一个线程读取。这里仅缓存内核返回的程序名称标识。
+        const LIMIT: usize = 4_096;
+        if let Some((cached, key)) = self.0.get(&pid)
+            && *cached == creation
+        {
+            return key.clone();
+        }
+        if self.0.len() >= LIMIT
+            && let Some(old) = self.0.keys().next().copied()
+        {
+            self.0.remove(&old);
+        }
+        let key = image_path(handle)
+            .as_deref()
+            .and_then(programs::program_key);
+        self.0.insert(pid, (creation, key.clone()));
+        key
+    }
+}
+
+pub(super) struct ConnectionOwner {
+    pub name: String,
+    pub started_at: Option<String>,
+    pub program_key: Option<String>,
+}
+
+pub(super) fn connection_owners(
+    pids: &HashSet<u32>,
+    keys: &mut ExecutableKeys,
+) -> HashMap<u32, ConnectionOwner> {
+    if pids.is_empty() {
+        return HashMap::new();
+    }
+    // Toolhelp 快照失败或进程已退出时，保留连接，不补造可用于文件查询的身份。
+    process_entries()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| pids.contains(&entry.pid))
+        .map(|entry| {
+            let handle = open_process(entry.pid);
+            let identity = handle
+                .as_ref()
+                .and_then(|handle| Some((process_times(handle)?.creation, handle)));
+            let started_at = identity.and_then(|(time, _)| identity_text(time));
+            let program_key = identity.and_then(|(time, handle)| keys.get(entry.pid, handle, time));
+            (
+                entry.pid,
+                ConnectionOwner {
+                    name: entry.name,
+                    started_at,
+                    program_key,
+                },
+            )
+        })
+        .collect()
 }
 
 fn account(process: &Handle) -> Option<String> {
@@ -505,6 +599,8 @@ pub(super) struct ProcessRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     started_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    program_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cpu_percent: Option<f64>,
     #[serde(rename = "memoryMiB", skip_serializing_if = "Option::is_none")]
     memory_mib: Option<f64>,
@@ -526,6 +622,7 @@ struct Reading {
     memory: Memory,
     gpu: Gpu,
     extra: Extra,
+    program_key: Option<String>,
 }
 
 impl Reading {
@@ -541,12 +638,23 @@ impl Reading {
             memory: Memory::default(),
             gpu: Gpu::default(),
             extra: Extra::default(),
+            program_key: None,
         }
     }
 
-    fn measure(entry: Entry, detail: bool, first: Option<TimedSample>, gpu: Gpu) -> Self {
+    fn measure(
+        entry: Entry,
+        detail: bool,
+        first: Option<TimedSample>,
+        gpu: Gpu,
+        keys: &mut ExecutableKeys,
+    ) -> Self {
         let handle = open_process(entry.pid);
         let times = handle.as_ref().and_then(process_times);
+        let program_key = handle
+            .as_ref()
+            .zip(times)
+            .and_then(|(handle, sample)| keys.get(entry.pid, handle, sample.creation));
         let gpu = if first
             .zip(times)
             .is_some_and(|(first, second)| first.creation != second.creation)
@@ -567,6 +675,7 @@ impl Reading {
             memory,
             gpu,
             extra,
+            program_key,
         }
     }
 
@@ -575,7 +684,8 @@ impl Reading {
             pid: self.entry.pid,
             parent_pid,
             name: self.entry.name.clone(),
-            started_at: self.times.and_then(|sample| timestamp(sample.creation)),
+            started_at: self.times.and_then(|sample| identity_text(sample.creation)),
+            program_key: self.program_key.clone(),
             cpu_percent: cpu_usage(first, self.times, logical),
             memory_mib: self.memory.private_working_set.or(self.memory.working_set),
             // Windows 的进程 I/O 计数混合磁盘、网络和其他设备，不能拆成磁盘及网络列。
@@ -673,6 +783,7 @@ impl ProcessSampler {
         &mut self,
         include_processes: bool,
         selected: Option<u32>,
+        keys: &mut ExecutableKeys,
     ) -> Result<ProcessSnapshot, Failure> {
         let entries = process_entries()?;
         let graphics = self
@@ -698,6 +809,7 @@ impl ProcessSampler {
                         detail,
                         self.previous.get(&pid).copied(),
                         graphics.remove(&pid).unwrap_or_default(),
+                        keys,
                     )
                 } else {
                     // 仅查看某个 PID 时，保留关联名称及身份校验，跳过其他进程的内存和详细读数。
@@ -745,13 +857,14 @@ pub(super) fn capture(selected: Option<u32>) -> Result<ProcessSnapshot, Failure>
 
     thread::sleep(INTERVAL);
     let mut gpu = gpu_query.map_or_else(HashMap::new, |query| query.sample());
+    let mut keys = ExecutableKeys::default();
     let all = process_entries()?
         .into_iter()
         .map(|entry| {
             let detail = selected == Some(entry.pid);
             let first = before.get(&entry.pid).copied();
             let graphics = gpu.remove(&entry.pid).unwrap_or_default();
-            Reading::measure(entry, detail, first, graphics)
+            Reading::measure(entry, detail, first, graphics, &mut keys)
         })
         .collect();
     Ok(process_snapshot(all, &before, selected, selected_io))
@@ -855,6 +968,7 @@ mod tests {
             memory: Memory::default(),
             gpu: Gpu::default(),
             extra: Extra::default(),
+            program_key: None,
         };
         let row = unavailable.row(None, Some(8), 8);
         let detail = unavailable.details(&row, &[], None);
@@ -874,6 +988,17 @@ mod tests {
         ] {
             assert!(detail[field].is_null(), "{field}");
         }
+    }
+
+    #[test]
+    fn program_identity_preserves_filetime_ticks_across_pid_reuse() {
+        let epoch = FILETIME_UNIX_OFFSET as u64 * 10_000;
+        let creation = epoch + 12_345_677;
+        let encoded = identity_text(creation).unwrap();
+        assert_eq!(encoded, "1970-01-01T00:00:01.234567700Z");
+        assert!(same_identity(creation, &encoded));
+        assert!(!same_identity(creation + 1, &encoded));
+        assert!(!same_identity(creation, "1970-01-01T00:00:01.234Z"));
     }
 
     #[test]

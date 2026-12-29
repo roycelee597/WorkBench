@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Profiler, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ProgramMetadataProvider } from "../program-metadata";
+import type { ProgramMetadataSource } from "../api";
 import { initialMonitorOptions, MonitorView, parseMonitorData } from "./index";
 import type { MonitorViewProps } from "./index";
 import type { ProcessRow } from "./monitor-data";
@@ -105,8 +107,21 @@ function Panel({
     },
     startup: {
       items: [
-        { name: "测试应用", publisher: "示例公司", enabled: true, location: "hkcuRun" },
-        { name: "示例程序", enabled: false, location: "userTask" },
+        {
+          id: "startup-0000000000000002",
+          name: "示例程序",
+          enabled: false,
+          location: "userTask",
+          command: "example-agent.exe",
+        },
+        {
+          id: "startup-0000000000000001",
+          name: "测试应用",
+          publisher: "示例公司",
+          enabled: true,
+          location: "hkcuRun",
+          command: "example-launcher.exe --demo",
+        },
       ],
     },
   };
@@ -223,6 +238,90 @@ describe("系统监控页面", () => {
     ]);
   });
 
+  it("暂停排序时保留旧行，按当轮前驱插入新行并移除已退出的行", () => {
+    const prior = [
+      { name: "原先靠前", pid: 40, cpuPercent: 90 },
+      { name: "已退出", pid: 41, cpuPercent: 50 },
+      { name: "原先靠后", pid: 42, cpuPercent: 20 },
+    ];
+    const commits = vi.fn();
+    const view = render(
+      <Profiler id="进程" onRender={commits}>
+        <Panel page="processes" rows={prior} />
+      </Profiler>,
+    );
+    const labels = () => screen.getAllByRole("rowheader").map((cell) => cell.textContent);
+    const list = screen.getByRole("region", { name: "进程表格" });
+    const beforeHover = commits.mock.calls.length;
+    fireEvent.pointerEnter(list);
+    expect(screen.getByRole("status").textContent).toBe("排序已暂停");
+    expect(commits).toHaveBeenCalledTimes(beforeHover);
+    view.rerender(
+      <Profiler id="进程" onRender={commits}>
+        <Panel
+          page="processes"
+          rows={[
+            { name: "新的首行", pid: 43, cpuPercent: 99 },
+            { name: "原先靠后", pid: 42, cpuPercent: 95 },
+            { name: "插在前驱旁", pid: 44, cpuPercent: 75 },
+            { name: "原先靠前", pid: 40, cpuPercent: 60 },
+          ]}
+        />
+      </Profiler>,
+    );
+    expect(labels()).toEqual(["新的首行", "原先靠前", "原先靠后", "插在前驱旁"]);
+    expect(screen.getByRole("row", { name: /原先靠后/ }).textContent).toContain("95%");
+    fireEvent.pointerLeave(list);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(labels()).toEqual(["新的首行", "原先靠后", "插在前驱旁", "原先靠前"]);
+  });
+
+  it("1200 行进程只挂载一小段，键盘能跨越当前可见范围并继续逐行选择", () => {
+    const rows = Array.from({ length: 1200 }, (_, index) => ({
+      name: `模拟程序-${index}`,
+      pid: index + 100,
+      cpuPercent: 1200 - index,
+    }));
+    render(<Panel page="processes" rows={rows} />);
+    const list = screen.getByRole("region", { name: "进程表格" });
+    expect(screen.getByRole("table").getAttribute("aria-rowcount")).toBe("1201");
+    expect(screen.getAllByRole("rowheader").length).toBeLessThan(30);
+    expect(screen.queryByRole("rowheader", { name: "模拟程序-1199" })).toBeNull();
+    fireEvent.keyDown(list, { key: "End" });
+    fireEvent.scroll(list);
+    expect(screen.getByRole("button", { name: "模拟程序-1199", pressed: true })).toBeTruthy();
+    expect(screen.getAllByRole("rowheader").length).toBeLessThan(30);
+    fireEvent.keyDown(list, { key: "ArrowUp" });
+    expect(screen.getByRole("button", { name: "模拟程序-1198", pressed: true })).toBeTruthy();
+    fireEvent.keyDown(list, { key: "Home" });
+    fireEvent.scroll(list);
+    expect(screen.getByRole("button", { name: "模拟程序-0", pressed: true })).toBeTruthy();
+  });
+
+  it("用已读描述显示程序名称，搜索仍匹配名称和原文件名", async () => {
+    const rows = [{ name: "example-worker.exe", pid: 101, startedAt: overview.sampledAt }];
+    const read = vi
+      .fn<ProgramMetadataSource["read"]>()
+      .mockImplementation(async (targets) =>
+        targets.map((target) => ({ target, description: "模拟工作程序" })),
+      );
+    render(
+      <ProgramMetadataProvider source={{ read }}>
+        <Panel page="processes" rows={rows} />
+      </ProgramMetadataProvider>,
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "模拟工作程序（example-worker.exe）" }),
+      ).toBeTruthy(),
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    for (const value of ["工作程序", "example-worker"]) {
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+      expect(screen.getByText("example-worker.exe")).toBeTruthy();
+    }
+  });
+
   it("按设备切换性能图，省略没有传感器数据的详细参数", () => {
     const view = render(<Panel page="performance" />);
     expect(screen.getByRole("img", { name: "CPU性能曲线" })).toBeTruthy();
@@ -272,22 +371,58 @@ describe("系统监控页面", () => {
 
   it("按服务名称和状态过滤并保留描述列", () => {
     render(<Panel page="services" />);
+    expect(screen.getByRole("table").querySelector(".monitor-program-icon")).toBeNull();
     expect(screen.getByRole("columnheader", { name: "描述" })).toBeTruthy();
     expect(screen.getByText("示例服务的详细描述")).toBeTruthy();
     const state = screen.getByLabelText("服务状态");
+    expect(state.closest("thead")).toBeTruthy();
     fireEvent.change(state, { target: { value: "running" } });
     expect(screen.queryByText("TestStopped")).toBeNull();
     expect(screen.getByText("TestRunning")).toBeTruthy();
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "缺失服务" } });
     expect(screen.getByText("没有匹配的服务。")).toBeTruthy();
+    expect(screen.getByText("正在运行 1 / 共 2 个服务")).toBeTruthy();
   });
 
   it("按发布者筛启动项并显示中文位置，无启停开关", () => {
     render(<Panel page="startup" />);
+    expect(screen.getAllByRole("rowheader").map((cell) => cell.textContent)).toEqual([
+      "测试应用",
+      "示例程序",
+    ]);
+    expect(screen.getByRole("columnheader", { name: "命令" })).toBeTruthy();
+    const location = screen.getByLabelText("启动项位置");
+    expect(location.closest("thead")).toBeTruthy();
+    fireEvent.change(location, { target: { value: "userTask" } });
+    expect(screen.getByText("example-agent.exe")).toBeTruthy();
+    expect(screen.queryByText("example-launcher.exe --demo")).toBeNull();
+    fireEvent.change(location, { target: { value: "" } });
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "示例公司" } });
-    expect(screen.getByText("当前用户注册表")).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "当前用户注册表" })).toBeTruthy();
     expect(screen.queryByText("示例程序")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByText("已启用 1 / 共 2 项")).toBeTruthy();
+  });
+
+  it("按稳定启动项标识读取发布者并在搜索中使用", async () => {
+    const read = vi.fn<ProgramMetadataSource["read"]>().mockImplementation(async (targets) =>
+      targets.map((target) => ({
+        target,
+        ...(target.kind === "startup" && target.id === "startup-0000000000000001"
+          ? { publisher: "从文件读取的发行者" }
+          : {}),
+      })),
+    );
+    render(
+      <ProgramMetadataProvider source={{ read }}>
+        <Panel page="startup" />
+      </ProgramMetadataProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("从文件读取的发行者")).toBeTruthy());
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "从文件读取" } });
+    expect(screen.getByRole("rowheader", { name: "测试应用" })).toBeTruthy();
+    expect(screen.queryByRole("rowheader", { name: "示例程序" })).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("切换页时只渲染当前视图的数据", () => {

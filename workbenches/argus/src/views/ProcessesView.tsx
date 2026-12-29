@@ -7,20 +7,29 @@ import {
   List,
   ListTree,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  processProgram,
+  ProgramIcon,
+  useProgramInfo,
+  useVisiblePrograms,
+} from "../program-metadata";
 import type { MonitorData, MonitorOptions, ProcessRow, ProcessSort } from "./monitor-data";
 import { ProcessDetailCard } from "./ProcessDetailCard";
 import {
   groupProcessRows,
   matchesProcess,
   processRowKey,
+  stabilizeProcessOrder,
   visibleProcessTree,
 } from "./process-list";
-import type { ProcessListItem } from "./process-list";
+import type { ProcessDisplayRow, ProcessListItem } from "./process-list";
 import { liveSample, memorySize, numberText, percent, rate, summaries } from "./readings";
 import type { LiveSample, Reading } from "./readings";
 import { LiveTrendChart } from "./LiveTrendChart";
 import { deviceIcons, EmptyView, SearchBox } from "./ViewParts";
+import { useVirtualRows, VirtualSpacer } from "./virtual-table";
+import "./list-views.css";
 
 const columns: {
   key: ProcessSort;
@@ -81,20 +90,48 @@ const processViews = [
   { id: "tree", name: "进程树", icon: ListTree },
 ] as const;
 
-function sortedProcesses(rows: ProcessRow[], options: MonitorOptions) {
-  const column = columns.find((item) => item.key === options.processSort);
+function sortedProcesses(
+  rows: ProcessDisplayRow[],
+  sort: ProcessSort,
+  direction: MonitorOptions["processDirection"],
+  label: (row: ProcessDisplayRow) => string,
+) {
+  const column = columns.find((item) => item.key === sort);
   if (!column) return rows;
   return [...rows].sort((left, right) => {
-    const a = column.value(left);
-    const b = column.value(right);
+    const a = sort === "name" ? label(left) : column.value(left);
+    const b = sort === "name" ? label(right) : column.value(right);
     if (a == null || b == null) return Number(a == null) - Number(b == null);
     const comparison =
       typeof a === "number" && typeof b === "number"
         ? a - b
         : sortText.compare(String(a), String(b));
-    return options.processDirection === "ascending" ? comparison : -comparison;
+    return direction === "ascending" ? comparison : -comparison;
   });
 }
+
+const kernelNames = new Set([
+  "[system process]",
+  "system",
+  "system idle process",
+  "system interrupts",
+  "secure system",
+  "registry",
+  "memory compression",
+]);
+
+function fallbackIcon(row: ProcessRow) {
+  const name = row.name.toLocaleLowerCase();
+  if (name === "svchost.exe" || name === "svchost") return "service";
+  if (!row.path && (row.pid === 0 || row.pid === 4 || kernelNames.has(name))) return "kernel";
+  return "application";
+}
+
+function candidateFor(row: ProcessDisplayRow) {
+  return processProgram(row.representative ?? row);
+}
+
+const itemKey = ({ row }: ProcessListItem) => processRowKey(row);
 
 interface ProcessesViewProps {
   data: MonitorData;
@@ -144,21 +181,82 @@ function SummaryCards({ data, samples }: Pick<ProcessesViewProps, "data" | "samp
 
 export function ProcessesView({ data, options, onOptionsChange, samples }: ProcessesViewProps) {
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
-  const [hoverRows, setHoverRows] = useState<{ list: ProcessRow[]; groups: ProcessRow[] }>();
+  const [sortRevision, setSortRevision] = useState(0);
+  const [programSelection, setProgramSelection] = useState<string | null>(null);
+  const hover = useRef(false);
+  const pauseLabel = useRef<HTMLSpanElement>(null);
+  const lastOrder = useRef<{ scope: string; keys: string[]; changed: boolean }>(null);
+  const programInfo = useProgramInfo();
   const search = options.processSearch.trim().toLocaleLowerCase();
   const showGroups = options.processView === "groups" && !/^\d+$/.test(search);
   const showTree = options.processView === "tree";
   const processes = data.processes?.processes ?? emptyProcesses;
   const programs = useMemo(() => groupProcessRows(processes), [processes]);
   const currentRows = showGroups ? programs : processes;
-  const currentByKey = new Map(currentRows.map((row) => [processRowKey(row), row]));
-  // 指针停在表格上时冻结排序和树结构，可以更新同一行的实时数值。
-  const rows = (showGroups ? hoverRows?.groups : hoverRows?.list) ?? currentRows;
-  const sorted = sortedProcesses(rows, options);
-  const visible: ProcessListItem[] = showTree
-    ? visibleProcessTree(sorted, search, expandedKeys)
-    : sorted.filter((row) => matchesProcess(row, search)).map((row) => ({ row, depth: 0 }));
+  const nameOf = useCallback(
+    (row: ProcessDisplayRow) =>
+      programInfo(candidateFor(row))?.description || row.description || row.name,
+    [programInfo],
+  );
+  const { processSort, processDirection, processView } = options;
+  const orderScope = `${processView}:${showGroups}:${processSort}:${processDirection}`;
+  const sorted = useMemo(
+    () => sortedProcesses(currentRows, processSort, processDirection, nameOf),
+    [currentRows, processSort, processDirection, nameOf],
+  );
+  // 按已提交的顺序保留旧行，新行按本轮排序插入，同时保留本轮读数。
+  const rows = useMemo(() => {
+    const previous = lastOrder.current;
+    return hover.current && previous?.scope === orderScope
+      ? stabilizeProcessOrder(previous.keys, sorted)
+      : sorted;
+  }, [orderScope, sortRevision, sorted]);
+  useLayoutEffect(() => {
+    lastOrder.current = {
+      scope: orderScope,
+      keys: rows.map(processRowKey),
+      changed: rows !== sorted && rows.some((row, index) => row !== sorted[index]),
+    };
+  }, [orderScope, rows, sorted]);
+  const visible: ProcessListItem[] = useMemo(
+    () =>
+      showTree
+        ? visibleProcessTree(rows, search, expandedKeys, nameOf)
+        : rows
+            .filter((row) => matchesProcess(row, search, nameOf))
+            .map((row) => ({ row, depth: 0 })),
+    [showTree, rows, search, expandedKeys, nameOf],
+  );
+  const selectedProcess = useMemo(
+    () => processes.find((row) => isSelected(row, options)),
+    [processes, options],
+  );
+  const selectedKey = showGroups
+    ? programSelection
+    : selectedProcess
+      ? processRowKey(selectedProcess)
+      : null;
+  const selectRow = useCallback(
+    ({ row }: ProcessListItem) => {
+      if (row.pid == null) {
+        setProgramSelection(processRowKey(row));
+      } else {
+        onOptionsChange({ pid: row.pid, processStartedAt: row.startedAt ?? null });
+      }
+    },
+    [onOptionsChange],
+  );
+  const virtual = useVirtualRows(visible, itemKey, selectedKey, selectRow);
+  useVisiblePrograms(virtual.visible.map(({ row }) => candidateFor(row.row)));
   const unavailableNetwork = data.overview?.perProcessNetwork === false;
+
+  function setHover(next: boolean) {
+    if (hover.current === next) return;
+    hover.current = next;
+    if (pauseLabel.current) pauseLabel.current.hidden = !next;
+    // 没有排序变化时，移动指针只改变提示和 CSS 高亮。
+    if (!next && lastOrder.current?.changed) setSortRevision((revision) => revision + 1);
+  }
 
   function toggle(key: string) {
     setExpandedKeys((previous) => {
@@ -178,6 +276,9 @@ export function ProcessesView({ data, options, onOptionsChange, samples }: Proce
               <h2>进程列表</h2>
               <span className="monitor-count" aria-label={showGroups ? "程序总数" : "进程总数"}>
                 {numberText(rows.length)}
+              </span>
+              <span className="monitor-process-order-status" role="status" ref={pauseLabel} hidden>
+                排序已暂停
               </span>
             </div>
             <div className="monitor-controls">
@@ -203,10 +304,16 @@ export function ProcessesView({ data, options, onOptionsChange, samples }: Proce
           </header>
           <div
             className="monitor-table-scroll"
-            onPointerEnter={() => setHoverRows({ list: processes, groups: programs })}
-            onPointerLeave={() => setHoverRows(undefined)}
+            {...virtual.scrollProps}
+            role="region"
+            aria-label="进程表格"
+            onPointerEnter={() => setHover(true)}
+            onPointerLeave={() => setHover(false)}
           >
-            <table className="monitor-table monitor-process-table">
+            <table
+              className="monitor-table monitor-virtual-table monitor-process-table"
+              aria-rowcount={visible.length + 1}
+            >
               <colgroup>
                 <col className="monitor-process-column-name" />
                 <col className="monitor-process-column-pid" />
@@ -252,13 +359,20 @@ export function ProcessesView({ data, options, onOptionsChange, samples }: Proce
                 </tr>
               </thead>
               <tbody>
-                {visible.map(({ row, depth, expandable, expanded }) => {
-                  const key = processRowKey(row);
-                  const current = currentByKey.get(key) ?? row;
-                  const selected = isSelected(current, options);
+                <VirtualSpacer height={virtual.before} colSpan={columns.length} />
+                {virtual.rows.map(({ row: item, key, index }) => {
+                  const { row, depth, expandable, expanded } = item;
+                  const name = nameOf(row);
+                  const selected = key === selectedKey;
                   const Chevron = expanded ? ChevronDown : ChevronRight;
                   return (
-                    <tr key={key} data-selected={selected}>
+                    <tr
+                      key={key}
+                      data-selected={selected}
+                      data-virtual-row=""
+                      aria-selected={selected}
+                      aria-rowindex={index + 2}
+                    >
                       <th scope="row">
                         <div
                           className="monitor-process-cell"
@@ -283,34 +397,40 @@ export function ProcessesView({ data, options, onOptionsChange, samples }: Proce
                           <button
                             type="button"
                             className="monitor-process-row"
-                            title={row.name}
+                            title={name === row.name ? name : `${name} · ${row.name}`}
                             aria-label={
                               row.processes == null
-                                ? undefined
-                                : `${row.name} ${row.processes} 个进程`
+                                ? name === row.name
+                                  ? undefined
+                                  : `${name}（${row.name}）`
+                                : `${name} ${row.processes} 个进程`
                             }
-                            aria-pressed={current.pid == null ? undefined : selected}
+                            aria-pressed={row.pid == null ? undefined : selected}
                             onClick={() =>
-                              current.pid == null
+                              row.pid == null
                                 ? onOptionsChange({
                                     processView: "list",
                                     processSearch: row.name,
                                     pid: null,
                                     processStartedAt: null,
                                   })
-                                : onOptionsChange({
-                                    pid: current.pid,
-                                    processStartedAt: current.startedAt ?? null,
-                                  })
+                                : selectRow(item)
                             }
                           >
-                            <span>{row.name}</span>
+                            <ProgramIcon
+                              info={programInfo(candidateFor(row))}
+                              fallback={fallbackIcon(row.representative ?? row)}
+                            />
+                            <span>{name}</span>
+                            {name !== row.name && (
+                              <small className="monitor-process-filename">{row.name}</small>
+                            )}
                             {row.processes != null && <small> {row.processes} 个进程</small>}
                           </button>
                         </div>
                       </th>
                       {columns.slice(1).map((column) => {
-                        const value = column.format(current);
+                        const value = column.format(row);
                         return (
                           <td key={column.key} title={value}>
                             {value}
@@ -320,6 +440,7 @@ export function ProcessesView({ data, options, onOptionsChange, samples }: Proce
                     </tr>
                   );
                 })}
+                <VirtualSpacer height={virtual.after} colSpan={columns.length} />
               </tbody>
             </table>
             {!visible.length && (
@@ -333,7 +454,7 @@ export function ProcessesView({ data, options, onOptionsChange, samples }: Proce
         <ProcessDetailCard
           pid={options.pid}
           detail={data.process && isSelected(data.process, options) ? data.process : undefined}
-          summary={processes.find((row) => isSelected(row, options))}
+          summary={selectedProcess}
           samples={samples}
         />
       </div>

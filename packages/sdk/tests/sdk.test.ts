@@ -214,12 +214,12 @@ describe("模块 SDK", () => {
       }),
     );
     const visibility = new Promise((resolve) => wb.engine.onMonitorVisibility(resolve));
-    const configured = wb.engine.setMonitorSession({ processes: true, pid: 19 });
+    const configured = wb.engine.setMonitorSession({ processes: true, pid: 19, connections: true });
     const { port: events } = sent[0]!;
     const { message, port } = sent[1]!;
     expect(message).toMatchObject({
       method: "engine.setMonitorSession",
-      params: { options: { processes: true, pid: 19 } },
+      params: { options: { processes: true, pid: 19, connections: true } },
     });
     if (message.kind !== "request") throw new Error("需要请求消息");
     port.postMessage({
@@ -230,6 +230,27 @@ describe("模块 SDK", () => {
       value: { sessionId },
     });
     await expect(configured).resolves.toEqual({ sessionId });
+
+    const input = {
+      requestId: "test-1",
+      targets: [{ kind: "startup", id: "startup-0000000000000001" }],
+    } as const;
+    const programs = wb.engine.requestMonitorPrograms(input);
+    const { message: programRequest, port: programPort } = sent[2]!;
+    expect(programRequest).toMatchObject({
+      method: "engine.requestMonitorPrograms",
+      params: input,
+    });
+    if (programRequest.kind !== "request") throw new Error("需要请求消息");
+    programPort.postMessage({
+      protocol: MODULE_PROTOCOL,
+      kind: "response",
+      id: programRequest.id,
+      ok: true,
+      value: null,
+    });
+    await expect(programs).resolves.toBeNull();
+
     const send = (name: string, value: unknown) =>
       events.postMessage({
         protocol: MODULE_PROTOCOL,
@@ -240,12 +261,25 @@ describe("模块 SDK", () => {
     send("monitor-sample", { sessionId: "malformed", frame: { type: "sample" } });
     send("monitor-sample", { sessionId, frame: { type: "path" } });
     send("monitor-sample", { sessionId, frame: { type: "ended" } });
+    const connections = { type: "connections", seq: 1, index: 0, rows: [] };
+    const programMetadata = {
+      type: "programs",
+      requestId: "test-1",
+      index: 0,
+      last: true,
+      items: [],
+    };
+    send("monitor-sample", { sessionId, frame: connections });
+    send("monitor-sample", { sessionId, frame: programMetadata });
     send("monitor-visibility", false);
     await expect(frame).resolves.toEqual({ sessionId, frame: { type: "ended" } });
     await expect(visibility).resolves.toBe(false);
-    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledTimes(3);
+    expect(handler).toHaveBeenNthCalledWith(2, { sessionId, frame: connections });
+    expect(handler).toHaveBeenNthCalledWith(3, { sessionId, frame: programMetadata });
     wb.dispose();
     events.close();
     port.close();
+    programPort.close();
   });
 });

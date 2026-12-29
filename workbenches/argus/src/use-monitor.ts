@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { monitorError, type ArgusApi, type ArgusRequest } from "./api";
+import { createProgramMetadataSource } from "./program-metadata-source";
 import { useRealtimeMonitor } from "./use-realtime-monitor";
 import {
   parseMonitorData,
@@ -10,6 +11,7 @@ import {
 } from "./views";
 
 const intervalMs = 3_000;
+const programQueryTimeoutMs = 1_200;
 
 function pageRequest(page: MonitorPage, options: MonitorOptions): ArgusRequest {
   switch (page) {
@@ -93,6 +95,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
   const [snapshots, setSnapshots] = useState<Partial<Record<MonitorPage, Snapshot>>>({});
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [connectionsPaused, setConnectionsPaused] = useState(false);
+  const [manualConnectionRefresh, setManualConnectionRefresh] = useState(false);
   const [connectionSelection, setConnectionSelection] = useState<{ pid: number } | null>(null);
   const [fallbackDetail, setFallbackDetail] = useState<{
     selection: { pid: number };
@@ -114,10 +117,43 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       : page === "connections"
         ? (connectionSelection?.pid ?? null)
         : null;
-  const realtime = useRealtimeMonitor(api.realtime, page === "processes", selectedPid);
-  const { useSession, liveVisible, snapshot: liveSnapshot } = realtime;
-  const sessionOwnsPage = livePage && useSession;
-  const pausedLivePage = livePage && !liveVisible;
+  const connectionRoundFinished = useCallback(() => setManualConnectionRefresh(false), []);
+  const {
+    useSession,
+    connectionStreams,
+    getSession,
+    liveVisible,
+    snapshot: liveSnapshot,
+  } = useRealtimeMonitor(
+    api.realtime,
+    page === "processes",
+    selectedPid,
+    page === "connections" && (!connectionsPaused || manualConnectionRefresh),
+    connectionRoundFinished,
+  );
+  const programMetadata = useMemo(
+    () =>
+      createProgramMetadataSource(api.realtime, getSession, (targets, signal) => {
+        const result = queue.current.then(async () => {
+          signal.throwIfAborted();
+          const deadline = AbortSignal.any([signal, AbortSignal.timeout(programQueryTimeoutMs)]);
+          const response = await api.request(
+            { command: "program_metadata", targets: [...targets] },
+            deadline,
+          );
+          deadline.throwIfAborted();
+          return response.programs;
+        });
+        queue.current = result.then(
+          () => undefined,
+          () => undefined,
+        );
+        return result;
+      }),
+    [api, getSession],
+  );
+  const sessionOwnsPage = useSession && (livePage || (page === "connections" && connectionStreams));
+  const pausedLivePage = (livePage || page === "connections") && !liveVisible;
 
   useEffect(() => {
     if (page !== "history") savedSnapshot.current = undefined;
@@ -194,6 +230,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
           pending = false;
           if (!signal.aborted) {
             setLoading(false);
+            if (page === "connections") setManualConnectionRefresh(false);
             if ((page !== "connections" || focused.current) && polls()) {
               plan(resumed ? 0 : Math.max(0, intervalMs - (Date.now() - started)));
             }
@@ -233,7 +270,7 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
       };
     }
     plan(0);
-    // 连接页沿用失焦时暂停的方式，性能和进程的回退只看窗口可见性。
+    // 连接页的旧式单次查询保留失焦时暂停的行为。
     if (page === "connections") {
       window.addEventListener("blur", pause);
       window.addEventListener("focus", resume);
@@ -295,6 +332,13 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
           }
         : { overview: streamData.overview };
   }
+  if (
+    page === "connections" &&
+    liveSnapshot?.lastConnections &&
+    (sessionOwnsPage || !visibleData)
+  ) {
+    visibleData = { connections: liveSnapshot.lastConnections };
+  }
   if (data?.moment !== undefined && currentMoment !== moment) {
     visibleData = { ...data };
     delete visibleData.moment;
@@ -321,10 +365,16 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
     data: visibleData,
     liveData,
     liveVisible,
+    programMetadata,
     liveIntervalMs: liveData && liveData === streamData ? 1_000 : intervalMs,
     failure: failure?.page === page && !sessionOwnsPage ? failure.message : null,
-    loading: sessionOwnsPage ? !visibleData : loading,
-    refresh: () => setRefreshVersion((version) => version + 1),
+    loading: sessionOwnsPage
+      ? !visibleData || (page === "connections" && manualConnectionRefresh)
+      : loading,
+    refresh: () => {
+      if (page === "connections" && sessionOwnsPage) setManualConnectionRefresh(true);
+      else setRefreshVersion((version) => version + 1);
+    },
     connectionsPaused,
     changeConnectionsPaused: (paused: boolean) => {
       if (paused === connectionPaused.current) return;
@@ -335,5 +385,9 @@ export function useMonitor(api: ArgusApi, page: MonitorPage, options: MonitorOpt
     connectionDetail,
     inspectConnectionProcess: (pid: number) => setConnectionSelection({ pid }),
     closeConnectionDetail: () => setConnectionSelection(null),
+    leaveConnections: () => {
+      setConnectionSelection(null);
+      setManualConnectionRefresh(false);
+    },
   };
 }

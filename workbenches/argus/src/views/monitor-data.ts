@@ -67,6 +67,7 @@ const processRows = usage.extend({
   path: string,
   processes: number,
   startedAt: string,
+  programKey: string,
 });
 const historyRows = z.object({
   name: z.string(),
@@ -216,16 +217,21 @@ const connection = z.object({
   remotePort: connectionPort.nullish().transform((value) => value ?? null),
   state: z.string().min(1),
   pid: z.number().int().min(0).max(0xffffffff),
+  startedAt: string,
+  programKey: string,
   processName: z
     .string()
     .nullish()
     .transform((value) => value ?? null),
 });
 const startup = z.object({
+  id: string,
   name: z.string(),
   publisher: string,
   location: string,
   enabled: flag,
+  command: string,
+  programKey: string,
 });
 
 const monitorData = z.object({

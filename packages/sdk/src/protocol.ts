@@ -126,6 +126,15 @@ export interface EngineTask {
 export interface MonitorSessionOptions {
   processes: boolean;
   pid: number | null;
+  connections?: boolean;
+}
+
+export type ProgramMetadataTarget =
+  { kind: "process"; pid: number; startedAt: string } | { kind: "startup"; id: string };
+
+export interface ProgramMetadataRequest {
+  requestId: string;
+  targets: readonly ProgramMetadataTarget[];
 }
 
 export interface MonitorSampleEvent {
@@ -234,6 +243,7 @@ export interface WorkbenchMethods {
     { options: MonitorSessionOptions | null },
     { sessionId: string } | null
   >;
+  "engine.requestMonitorPrograms": Rpc<ProgramMetadataRequest, null>;
   "finance.snapshot": Rpc<Empty, FinanceModuleSnapshot>;
   "finance.cacheStatus": Rpc<Empty, FinanceCacheStatus>;
   "finance.listIndicators": Rpc<Empty, FinanceIndicator[]>;
