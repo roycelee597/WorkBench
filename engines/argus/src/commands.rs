@@ -37,6 +37,11 @@ pub enum Request {
     MonitorSession {
         processes: bool,
         pid: Option<u32>,
+        #[serde(default)]
+        connections: bool,
+    },
+    ProgramMetadata {
+        targets: Vec<ProgramTarget>,
     },
     Connections {
         #[serde(default, deserialize_with = "connection_cursor")]
@@ -54,18 +59,75 @@ pub enum Request {
 pub struct MonitorSelection {
     pub processes: bool,
     pub pid: Option<u32>,
+    pub connections: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum MonitorControl {
-    Select { processes: bool, pid: Option<u32> },
+#[derive(Clone, Debug, Deserialize, serde::Serialize, Hash, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ProgramTarget {
+    Process { pid: u32, started_at: String },
+    Startup { id: String },
 }
 
-pub fn parse_monitor_control(line: &[u8]) -> Result<MonitorSelection, Failure> {
-    match serde_json::from_slice(line).map_err(|_| Failure::InvalidInput)? {
-        MonitorControl::Select { processes, pid } => Ok(MonitorSelection { processes, pid }),
+impl ProgramTarget {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Process { pid, started_at } => {
+                *pid != 0
+                    && started_at.len() <= 40
+                    && chrono::DateTime::parse_from_rfc3339(started_at).is_ok()
+            }
+            Self::Startup { id } => id.strip_prefix("startup-").is_some_and(|key| {
+                key.len() == 16
+                    && key
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            }),
+        }
     }
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MonitorControl {
+    Select {
+        processes: bool,
+        pid: Option<u32>,
+        #[serde(default)]
+        connections: bool,
+    },
+    Programs {
+        #[serde(rename = "requestId")]
+        request_id: String,
+        targets: Vec<ProgramTarget>,
+    },
+}
+
+fn valid_targets(targets: &[ProgramTarget], max: usize) -> bool {
+    (1..=max).contains(&targets.len()) && targets.iter().all(ProgramTarget::valid)
+}
+
+pub fn parse_monitor_control(line: &[u8]) -> Result<MonitorControl, Failure> {
+    let input = serde_json::from_slice(line).map_err(|_| Failure::InvalidInput)?;
+    if let MonitorControl::Programs {
+        request_id,
+        targets,
+    } = &input
+        && (request_id.is_empty()
+            || request_id.len() > 64
+            || !request_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            || !valid_targets(targets, 12))
+    {
+        return Err(Failure::InvalidInput);
+    }
+    Ok(input)
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -137,6 +199,7 @@ pub fn parse(line: &[u8]) -> Result<Request, Failure> {
         Request::HistoryMoment { timestamp } => {
             (0..=crate::history::LATEST_TIMESTAMP).contains(timestamp)
         }
+        Request::ProgramMetadata { targets } => valid_targets(targets, 6),
         _ => true,
     };
     if !valid {
@@ -228,19 +291,44 @@ mod tests {
     }
 
     #[test]
-    fn monitor_control_accepts_only_process_selection() {
+    fn one_shot_program_metadata_has_its_own_small_request_limit() {
+        let target = json!({"kind":"startup","id":"startup-1234567890abcdef"});
+        for (count, valid) in [(0, false), (1, true), (6, true), (7, false)] {
+            let request = json!({"input":{"command":"program_metadata","targets":vec![target.clone(); count]}});
+            assert_eq!(parse(&serde_json::to_vec(&request).unwrap()).is_ok(), valid);
+        }
+        for target in [
+            json!({"kind":"startup","id":"startup-1234567890ABCDEF"}),
+            json!({"kind":"startup","id":"startup-1234567890abcdef","path":"synthetic"}),
+            json!({"kind":"process","pid":0,"startedAt":"2026-01-01T00:00:00Z"}),
+            json!({"kind":"process","pid":1,"startedAt":"unknown"}),
+        ] {
+            let request = json!({"input":{"command":"program_metadata","targets":[target]}});
+            assert_eq!(
+                parse(&serde_json::to_vec(&request).unwrap()).unwrap_err(),
+                Failure::InvalidInput
+            );
+        }
+    }
+
+    #[test]
+    fn monitor_control_accepts_selection_and_bounded_program_targets() {
         assert_eq!(
             parse_monitor_control(br#"{"type":"select","processes":true,"pid":2040}"#),
-            Ok(MonitorSelection {
+            Ok(MonitorControl::Select {
                 processes: true,
-                pid: Some(2040)
+                pid: Some(2040),
+                connections: false
             }),
         );
         assert_eq!(
-            parse_monitor_control(br#"{"type":"select","processes":false,"pid":null}"#),
-            Ok(MonitorSelection {
+            parse_monitor_control(
+                br#"{"type":"select","processes":false,"connections":true,"pid":null}"#
+            ),
+            Ok(MonitorControl::Select {
                 processes: false,
-                pid: None
+                pid: None,
+                connections: true
             }),
         );
         for invalid in [
@@ -249,11 +337,15 @@ mod tests {
             r#"{"type":"select","processes":false,"pid":4294967296}"#,
             r#"{"type":"select","processes":true,"paths":[]}"#,
             r#"{"type":"kill_process","processes":true,"pid":2040}"#,
+            r#"{"type":"programs","requestId":"abc","targets":[]}"#,
+            r#"{"type":"programs","requestId":"abc","targets":[{"kind":"startup","id":"path"}]}"#,
+            r#"{"type":"programs","requestId":"abc","targets":[{"kind":"process","pid":7,"startedAt":"2025-01-01T00:00:00Z","path":"unknown"}]}"#,
         ] {
             assert_eq!(
                 parse_monitor_control(invalid.as_bytes()),
                 Err(Failure::InvalidInput)
             );
         }
+        assert!(matches!(parse_monitor_control(br#"{"type":"programs","requestId":"abc","targets":[{"kind":"startup","id":"startup-1234567890abcdef"},{"kind":"process","pid":7,"startedAt":"2025-01-01T00:00:00.123456700Z"}]}"#), Ok(MonitorControl::Programs { .. })));
     }
 }

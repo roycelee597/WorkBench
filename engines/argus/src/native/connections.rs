@@ -2,7 +2,7 @@ use super::{PAGE_ROWS, page, processes, result};
 use crate::protocol::Failure;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     mem::{offset_of, size_of},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
@@ -130,8 +130,8 @@ impl Connection {
         )
     }
 
-    fn wire(self, names: &HashMap<u32, String>) -> Value {
-        json!({
+    fn wire(self, owners: &HashMap<u32, processes::ConnectionOwner>) -> Value {
+        let mut row = json!({
             "protocol": self.protocol.name(),
             "localAddress": self.local.address_text(),
             "localPort": self.local.port,
@@ -139,8 +139,17 @@ impl Connection {
             "remotePort": self.remote.map(|remote| remote.port),
             "state": self.state,
             "pid": self.pid,
-            "processName": process_name(self.pid, names),
-        })
+            "processName": process_name(self.pid, owners),
+        });
+        if let Some(owner) = owners.get(&self.pid) {
+            if let Some(started_at) = &owner.started_at {
+                row["startedAt"] = json!(started_at);
+            }
+            if let Some(program_key) = &owner.program_key {
+                row["programKey"] = json!(program_key);
+            }
+        }
+        row
     }
 }
 
@@ -162,13 +171,13 @@ fn tcp_state(state: u32) -> &'static str {
     }
 }
 
-fn process_name(pid: u32, names: &HashMap<u32, String>) -> Option<&str> {
+fn process_name(pid: u32, owners: &HashMap<u32, processes::ConnectionOwner>) -> Option<&str> {
     match pid {
         // 连接表中的 PID 0 表示 Windows 未提供所属进程。
         0 => None,
-        _ => names
+        _ => owners
             .get(&pid)
-            .map(String::as_str)
+            .map(|owner| owner.name.as_str())
             .filter(|name| !name.trim().is_empty())
             .or((pid == 4).then_some("System")),
     }
@@ -305,7 +314,7 @@ fn current_connections() -> Result<Vec<Connection>, Failure> {
 
 fn connection_page(
     connections: Vec<Connection>,
-    names: &HashMap<u32, String>,
+    owners: &HashMap<u32, processes::ConnectionOwner>,
     cursor: Option<&str>,
 ) -> Result<Value, Failure> {
     let mut sorted: Vec<_> = connections
@@ -328,7 +337,7 @@ fn connection_page(
         if cursor.is_some_and(|after| key.as_str() <= after) {
             continue;
         }
-        entries.push((key, connection.wire(names)));
+        entries.push((key, connection.wire(owners)));
         if entries.len() > PAGE_ROWS {
             break;
         }
@@ -339,7 +348,29 @@ fn connection_page(
 }
 
 pub(super) fn read(cursor: Option<&str>) -> Result<Value, Failure> {
-    connection_page(current_connections()?, &processes::process_names(), cursor)
+    let (connections, owners) = snapshot_with_owners(&mut processes::ExecutableKeys::default())?;
+    connection_page(connections, &owners, cursor)
+}
+
+fn snapshot_with_owners(
+    keys: &mut processes::ExecutableKeys,
+) -> Result<(Vec<Connection>, HashMap<u32, processes::ConnectionOwner>), Failure> {
+    let connections = current_connections()?;
+    let pids: HashSet<_> = connections
+        .iter()
+        .map(|row| row.pid)
+        .filter(|pid| *pid != 0)
+        .collect();
+    let owners = processes::connection_owners(&pids, keys);
+    Ok((connections, owners))
+}
+
+pub(super) fn snapshot(keys: &mut processes::ExecutableKeys) -> Result<Vec<Value>, Failure> {
+    let (connections, owners) = snapshot_with_owners(keys)?;
+    Ok(connections
+        .into_iter()
+        .map(|row| row.wire(&owners))
+        .collect())
 }
 
 #[cfg(test)]
@@ -350,6 +381,14 @@ mod tests {
         protocol,
     };
     use std::cell::Cell;
+
+    fn owner(name: impl Into<String>) -> processes::ConnectionOwner {
+        processes::ConnectionOwner {
+            name: name.into(),
+            started_at: None,
+            program_key: None,
+        }
+    }
 
     #[test]
     fn socket_rows_convert_network_byte_order_and_omit_unused_remote_endpoints() {
@@ -402,9 +441,9 @@ mod tests {
         }
         assert_eq!(tcp_state(u32::MAX), "UNKNOWN");
         let names = HashMap::from([
-            (0, "空闲进程".into()),
-            (10, "合成应用.exe".into()),
-            (11, " ".into()),
+            (0, owner("空闲进程")),
+            (10, owner("合成应用.exe")),
+            (11, owner(" ")),
         ]);
         assert_eq!(process_name(0, &names), None);
         assert_eq!(process_name(4, &names), Some("System"));
@@ -469,7 +508,7 @@ mod tests {
             .map(|port| Connection::udp(Protocol::Udp4, addresses(port), 1024))
             .chain(std::iter::repeat_n(shared, 400))
             .collect::<Vec<_>>();
-        let names = HashMap::from([(1024, "\"合成应用\"".repeat(64))]);
+        let names = HashMap::from([(1024, owner("\"合成应用\"".repeat(64)))]);
         let mut cursor = None;
         let mut ports = Vec::new();
         loop {

@@ -327,6 +327,61 @@
   background: var(--muted);
 }
 
+.monitor-virtual-table tbody tr[aria-rowindex] > :is(td, th) {
+  height: 30px;
+  padding-block: 0;
+  white-space: nowrap;
+}
+
+.monitor-virtual-table .monitor-virtual-spacer > td {
+  padding: 0;
+  border: 0;
+}
+
+.monitor-table-scroll:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.monitor-ellipsize {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.monitor-program-icon {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  object-fit: contain;
+}
+
+.monitor-program-icon--fallback {
+  color: var(--muted-foreground);
+}
+
+.monitor-program-icon--fallback[data-kind="service"] {
+  color: var(--app-icon-blue-foreground);
+}
+
+.monitor-program-icon--fallback[data-kind="kernel"] {
+  color: var(--app-icon-teal-foreground);
+}
+
+.monitor-list-footer {
+  display: flex;
+  min-width: 0;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--divider);
+  color: var(--muted-foreground);
+  font-size: var(--type-12);
+}
+
 .monitor-table tbody tr[data-selected="true"] {
   background: var(--primary-subtle);
 }

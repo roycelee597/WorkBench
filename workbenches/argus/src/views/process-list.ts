@@ -3,17 +3,46 @@ import { processKey } from "./readings";
 
 export function processRowKey(row: ProcessRow) {
   return row.pid == null
-    ? `program-${row.name.toLocaleLowerCase()}`
+    ? `program-${row.programKey || row.name.toLocaleLowerCase()}`
     : processKey(row.pid, row.startedAt);
 }
 
-export function matchesProcess(row: ProcessRow, value: string) {
-  if (/^\d+$/.test(value)) return row.pid === Number(value);
+type ProcessLabel = (row: ProcessRow) => string | undefined;
+
+export function matchesProcess(row: ProcessRow, value: string, label?: ProcessLabel) {
+  if (/^\d+$/.test(value) && row.pid === Number(value)) return true;
   return (
     !value ||
     row.name.toLocaleLowerCase().includes(value) ||
-    row.description?.toLocaleLowerCase().includes(value)
+    row.description?.toLocaleLowerCase().includes(value) ||
+    label?.(row)?.toLocaleLowerCase().includes(value)
   );
+}
+
+export function stabilizeProcessOrder<T extends ProcessRow>(priorKeys: string[], sorted: T[]) {
+  const byKey = new Map(sorted.map((row) => [processRowKey(row), row]));
+  const survivors = priorKeys.filter((key) => byKey.has(key));
+  const survivingKeys = new Set(survivors);
+  const insertions = new Map<string | null, T[]>();
+  let predecessor: string | null = null;
+
+  for (const row of sorted) {
+    const key = processRowKey(row);
+    if (survivingKeys.has(key)) {
+      predecessor = key;
+    } else {
+      let batch = insertions.get(predecessor);
+      if (!batch) insertions.set(predecessor, (batch = []));
+      batch.push(row);
+    }
+  }
+
+  const result = [...(insertions.get(null) ?? [])];
+  for (const key of survivors) {
+    const row = byKey.get(key);
+    if (row) result.push(row, ...(insertions.get(key) ?? []));
+  }
+  return result;
 }
 
 const groupReadings = [
@@ -26,12 +55,21 @@ const groupReadings = [
   "gpuMemoryMiB",
 ] as const;
 
+export type ProcessDisplayRow = ProcessRow & { representative?: ProcessRow };
+
 export function groupProcessRows(rows: ProcessRow[]) {
-  const groups = new Map<string, ProcessRow>();
+  const groups = new Map<string, ProcessDisplayRow>();
   for (const row of rows) {
-    const key = row.name.toLocaleLowerCase();
+    const key = row.programKey || row.name.toLocaleLowerCase();
     const existing = groups.get(key);
-    const group = existing ?? { name: row.name, description: row.description, processes: 0 };
+    const group = existing ?? {
+      name: row.name,
+      description: row.description,
+      programKey: row.programKey,
+      processes: 0,
+      representative: row,
+    };
+    if (!group.representative?.startedAt && row.startedAt) group.representative = row;
     group.processes = (group.processes ?? 0) + 1;
     for (const reading of groupReadings) {
       const value = row[reading];
@@ -43,19 +81,19 @@ export function groupProcessRows(rows: ProcessRow[]) {
 }
 
 interface ProcessNode {
-  row: ProcessRow;
+  row: ProcessDisplayRow;
   parent?: ProcessNode | undefined;
   children: ProcessNode[];
 }
 
 export interface ProcessListItem {
-  row: ProcessRow;
+  row: ProcessDisplayRow;
   depth: number;
   expandable?: boolean;
   expanded?: boolean;
 }
 
-function buildTree(rows: ProcessRow[]) {
+function buildTree(rows: ProcessDisplayRow[]) {
   const nodes = rows.map<ProcessNode>((row) => ({ row, children: [] }));
   const byPid = new Map(nodes.map((node) => [node.row.pid, node]));
   for (const node of nodes) {
@@ -93,15 +131,16 @@ function buildTree(rows: ProcessRow[]) {
 }
 
 export function visibleProcessTree(
-  rows: ProcessRow[],
+  rows: ProcessDisplayRow[],
   search: string,
   expandedKeys: ReadonlySet<string>,
+  label?: ProcessLabel,
 ): ProcessListItem[] {
   const { roots, nodes } = buildTree(rows);
   const matches = new Set<ProcessNode>();
   if (search) {
     for (const node of nodes) {
-      if (!matchesProcess(node.row, search)) continue;
+      if (!matchesProcess(node.row, search, label)) continue;
       let ancestor: ProcessNode | undefined = node;
       while (ancestor && !matches.has(ancestor)) {
         matches.add(ancestor);

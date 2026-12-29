@@ -1,3 +1,4 @@
+use super::programs;
 use crate::protocol::Failure;
 use serde_json::{Value, json};
 use std::{
@@ -21,8 +22,9 @@ use windows_sys::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
             Registry::{
                 HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_32KEY,
-                KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RRF_RT_REG_BINARY, RegCloseKey,
-                RegEnumValueW, RegGetValueW, RegOpenKeyExW,
+                KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_BINARY,
+                RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumValueW, RegGetValueW,
+                RegOpenKeyExW,
             },
             Services::{
                 CloseServiceHandle, ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW,
@@ -313,7 +315,6 @@ impl RegistryKey {
             match result {
                 ERROR_NO_MORE_ITEMS => return Ok(output),
                 ERROR_SUCCESS if length > 0 && matches!(kind, REG_SZ | REG_EXPAND_SZ) => {
-                    // 只读取名称和类型。启动命令的路径和参数不进入返回值。
                     output.push(String::from_utf16_lossy(&name[..length as usize]));
                 }
                 ERROR_SUCCESS => {}
@@ -321,6 +322,26 @@ impl RegistryKey {
             }
         }
         unreachable!("注册表值索引已耗尽")
+    }
+
+    fn command(&self, name: &[u16]) -> Option<String> {
+        let mut size = 0;
+        let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+        let query = |data: *mut c_void, size: &mut u32| unsafe {
+            RegGetValueW(self.0, null(), name.as_ptr(), flags, null_mut(), data, size)
+        };
+        if query(null_mut(), &mut size) != ERROR_SUCCESS || !(2..=65_536).contains(&size) {
+            return None;
+        }
+        let mut buffer = vec![0_u16; (size as usize).div_ceil(2)];
+        if query(buffer.as_mut_ptr().cast(), &mut size) != ERROR_SUCCESS {
+            return None;
+        }
+        let end = buffer
+            .iter()
+            .position(|&value| value == 0)
+            .unwrap_or(buffer.len());
+        Some(String::from_utf16_lossy(&buffer[..end]))
     }
 }
 
@@ -372,8 +393,30 @@ fn approval_key(hive: HKEY, area: &str, view: u32) -> Result<Option<RegistryKey>
     RegistryKey::open(hive, &format!(r"{APPROVALS}\{area}"), view)
 }
 
-fn startup_entry(name: &str, location: &str, enabled: Option<bool>) -> Value {
-    json!({"name": name, "publisher": null, "enabled": enabled, "location": location})
+fn startup_entry(
+    name: &str,
+    location: &str,
+    identity: &str,
+    enabled: Option<bool>,
+    command: Option<String>,
+) -> Value {
+    let id = programs::stable_key("startup", (location, identity.to_lowercase()));
+    let command = command
+        .map(|command| command.trim().chars().take(4096).collect::<String>())
+        .filter(|command| !command.is_empty());
+    let program = command
+        .as_deref()
+        .and_then(programs::command_program_path)
+        .and_then(|path| programs::program_key(&path));
+    let name = name.chars().take(512).collect::<String>();
+    let mut row = json!({
+        "id": id, "name": name, "publisher": null, "enabled": enabled,
+        "location": location, "command": command,
+    });
+    if let Some(key) = program {
+        row["programKey"] = json!(key);
+    }
+    row
 }
 
 fn registry_startup(
@@ -392,7 +435,14 @@ fn registry_startup(
     let mut rows = Vec::new();
     for name in run.run_names(deadline)? {
         ensure_time_remaining(deadline)?;
-        rows.push(startup_entry(&name, location, approved(&key, &wide(&name))));
+        let lookup = wide(&name);
+        rows.push(startup_entry(
+            &name,
+            location,
+            &name,
+            approved(&key, &lookup),
+            run.command(&lookup),
+        ));
     }
     Ok(rows)
 }
@@ -481,7 +531,22 @@ fn folder_startup(
             .unwrap_or(&filename)
             .to_string_lossy();
         let lookup = filename.encode_wide().chain([0]).collect::<Vec<_>>();
-        rows.push(startup_entry(&name, location, approved(&key, &lookup)));
+        let path = entry.path();
+        let command = if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+        {
+            programs::link_command(&path)
+        } else {
+            Some(format!("\"{}\"", path.to_string_lossy()))
+        };
+        rows.push(startup_entry(
+            &name,
+            location,
+            &filename.to_string_lossy(),
+            approved(&key, &lookup),
+            command,
+        ));
     }
     Ok(rows)
 }
@@ -605,6 +670,35 @@ mod tests {
             service_start_type(SERVICE_DEMAND_START, false),
             Some("demand")
         );
+    }
+
+    #[test]
+    fn startup_identity_survives_label_and_command_changes_but_distinguishes_sources() {
+        let command = r#""X:\Synthetic Folder\app.exe" --sample"#;
+        let current = startup_entry(
+            "示例",
+            "hkcuRun",
+            "SyntheticItem",
+            Some(true),
+            Some(command.into()),
+        );
+        let updated = startup_entry("新名称", "hkcuRun", "syntheticitem", Some(false), None);
+        let another_source = startup_entry(
+            "示例",
+            "hklmRun",
+            "SyntheticItem",
+            Some(true),
+            Some(command.into()),
+        );
+        assert_eq!(current["id"], updated["id"]);
+        assert_ne!(current["id"], another_source["id"]);
+        assert_eq!(current["command"], command);
+        assert!(
+            current["programKey"]
+                .as_str()
+                .is_some_and(|value| value.starts_with("exe-"))
+        );
+        assert!(updated["command"].is_null());
     }
 
     #[test]

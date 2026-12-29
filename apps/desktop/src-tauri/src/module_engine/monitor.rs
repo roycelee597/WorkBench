@@ -10,6 +10,64 @@ pub(super) const COMMAND: &str = "monitor_session";
 pub(crate) struct Selection {
     processes: bool,
     pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    connections: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProgramRequest {
+    request_id: String,
+    targets: Vec<ProgramTarget>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum ProgramTarget {
+    Process { pid: u32, started_at: String },
+    Startup { id: String },
+}
+
+impl ProgramRequest {
+    fn validate(&self) -> Result<(), EngineError> {
+        let valid_id = (1..=64).contains(&self.request_id.len())
+            && self
+                .request_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+        let valid_targets = (1..=12).contains(&self.targets.len())
+            && self.targets.iter().all(|target| match target {
+                ProgramTarget::Process { pid, started_at } => {
+                    *pid != 0
+                        && (20..=35).contains(&started_at.len())
+                        && started_at.as_bytes().get(10) == Some(&b'T')
+                        && started_at.bytes().all(|byte| {
+                            byte.is_ascii_digit()
+                                || matches!(byte, b'T' | b'Z' | b':' | b'.' | b'+' | b'-')
+                        })
+                }
+                ProgramTarget::Startup { id } => id.strip_prefix("startup-").is_some_and(|key| {
+                    key.len() == 16
+                        && key
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                }),
+            });
+        if valid_id && valid_targets {
+            Ok(())
+        } else {
+            Err(EngineError::new("INVALID_REQUEST", "程序信息请求无效"))
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -68,6 +126,12 @@ pub(crate) async fn module_monitor_set_session(
             .with_active(&id, "engine", |module| {
                 Ok((|| {
                     require_official(&id, module.supports_monitor_session())?;
+                    if selection.connections && !module.supports_monitor_lists() {
+                        return Err(EngineError::new(
+                            "INVALID_REQUEST",
+                            "当前系统监控不支持连接采样",
+                        ));
+                    }
                     engine
                         .monitor
                         .set(&engine, module, owner, selection, events)
@@ -75,6 +139,37 @@ pub(crate) async fn module_monitor_set_session(
             })
             .map_err(access_error)?
             .map(Some)
+    })
+    .await
+    .map_err(|_| "实时采样服务不可用")?
+}
+
+#[tauri::command]
+pub(crate) async fn module_monitor_request_programs(
+    window: WebviewWindow,
+    id: String,
+    owner: String,
+    request: ProgramRequest,
+) -> Result<(), EngineError> {
+    only_main(&window).map_err(access_error)?;
+    require_official(&id, true)?;
+    request.validate()?;
+    let owner = uuid::Uuid::parse_str(&owner)
+        .map_err(|_| EngineError::new("INVALID_REQUEST", "实时采样页面标识无效"))?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+            return Err(EngineError::new("ENGINE_BUSY", "主窗口当前不可见"));
+        }
+        let engine = app.state::<EngineState>();
+        app.state::<ModuleState>()
+            .with_active(&id, "engine", |module| {
+                Ok((|| {
+                    require_official(&id, module.supports_monitor_lists())?;
+                    engine.monitor.request_programs(owner, request)
+                })())
+            })
+            .map_err(access_error)?
     })
     .await
     .map_err(|_| "实时采样服务不可用")?
@@ -121,6 +216,14 @@ mod native {
             Err("实时采样目前只支持 Windows".into())
         }
 
+        pub(super) fn request_programs(
+            &self,
+            _owner: uuid::Uuid,
+            _request: ProgramRequest,
+        ) -> Result<(), EngineError> {
+            Err("实时采样目前只支持 Windows".into())
+        }
+
         pub(in crate::module_engine) fn stop(
             &self,
             _owner: Option<uuid::Uuid>,
@@ -152,6 +255,7 @@ mod native {
     };
     use serde_json::json;
     use std::{
+        collections::VecDeque,
         fs::{File, OpenOptions},
         io::{BufReader, Write},
         os::windows::{fs::OpenOptionsExt, io::OwnedHandle},
@@ -193,7 +297,13 @@ mod native {
     #[derive(Default)]
     struct InputState {
         selection: Option<Selection>,
+        programs: VecDeque<ProgramRequest>,
         closed: bool,
+    }
+
+    enum Control {
+        Select(Selection),
+        Programs(ProgramRequest),
     }
 
     impl Input {
@@ -207,30 +317,55 @@ mod native {
             Ok(())
         }
 
+        fn request_programs(&self, value: ProgramRequest) -> Result<(), EngineError> {
+            let mut input = self.state.lock().map_err(|_| "实时采样状态不可用")?;
+            if input.closed || input.programs.len() >= 2 {
+                return Err(EngineError::new("ENGINE_BUSY", "程序信息请求队列不可用"));
+            }
+            input.programs.push_back(value);
+            self.changed.notify_one();
+            Ok(())
+        }
+
         fn close(&self) {
             let mut input = self.state.lock().unwrap_or_else(|error| error.into_inner());
             input.closed = true;
             self.changed.notify_one();
         }
 
-        fn next(&self) -> Option<Selection> {
+        fn next(&self) -> Option<Control> {
             let input = self.state.lock().ok()?;
             let mut input = self
                 .changed
-                .wait_while(input, |input| !input.closed && input.selection.is_none())
+                .wait_while(input, |input| {
+                    !input.closed && input.selection.is_none() && input.programs.is_empty()
+                })
                 .ok()?;
-            (!input.closed).then(|| input.selection.take()).flatten()
+            if input.closed {
+                return None;
+            }
+            input
+                .selection
+                .take()
+                .map(Control::Select)
+                .or_else(|| input.programs.pop_front().map(Control::Programs))
         }
 
         fn send(&self, mut stdin: File, initial: Selection) {
-            let startup = json!({"input": {"command": COMMAND, "processes": initial.processes, "pid": initial.pid}});
+            let mut selection = json!(initial);
+            selection["command"] = json!(COMMAND);
+            let startup = json!({"input": selection});
             let send = |stdin: &mut File, value: Value| -> std::io::Result<()> {
                 serde_json::to_writer(&mut *stdin, &value)?;
                 stdin.write_all(b"\n")
             };
             if send(&mut stdin, startup).is_ok() {
-                while let Some(selection) = self.next() {
-                    let update = json!({"type": "select", "processes": selection.processes, "pid": selection.pid});
+                while let Some(control) = self.next() {
+                    let (kind, mut update) = match control {
+                        Control::Select(selection) => ("select", json!(selection)),
+                        Control::Programs(request) => ("programs", json!(request)),
+                    };
+                    update["type"] = json!(kind);
                     if send(&mut stdin, update).is_err() {
                         break;
                     }
@@ -321,13 +456,15 @@ mod native {
                         let Ok(frame) = serde_json::from_slice::<Value>(&line) else {
                             break;
                         };
-                        if !matches!(frame["type"].as_str(), Some("sample" | "processes"))
-                            || events
-                                .send(SampleEvent {
-                                    session_id: id.clone(),
-                                    frame,
-                                })
-                                .is_err()
+                        if !matches!(
+                            frame["type"].as_str(),
+                            Some("sample" | "processes" | "connections" | "programs")
+                        ) || events
+                            .send(SampleEvent {
+                                session_id: id.clone(),
+                                frame,
+                            })
+                            .is_err()
                         {
                             break;
                         }
@@ -383,6 +520,25 @@ mod native {
             self.configure(&engine.exiting, owner, selection, |epoch| {
                 Session::start(module, owner, epoch, selection, events)
             })
+        }
+
+        pub(super) fn request_programs(
+            &self,
+            owner: Uuid,
+            request: ProgramRequest,
+        ) -> Result<(), EngineError> {
+            let slot = self.session.lock().map_err(|_| "实时采样状态不可用")?;
+            let epoch = self.window_epoch();
+            let session = slot
+                .as_ref()
+                .filter(|session| {
+                    session.owner == owner
+                        && session.epoch == epoch
+                        && epoch % 2 == 0
+                        && session.active()
+                })
+                .ok_or_else(|| EngineError::new("ENGINE_BUSY", "没有可用的实时采样会话"))?;
+            session.input.request_programs(request)
         }
 
         fn configure(
@@ -485,8 +641,13 @@ fn main() {
     println!(r#"{{"type":"sample","seq":0}}"#);
     if std::env::args().any(|value| value == "exit") { std::process::exit(9); }
     for line in input {
-        assert!(line.contains("select"));
-        println!(r#"{{"type":"sample","seq":1}}"#);
+        if !line.contains(r#""type":"programs""#) {
+            assert!(line.contains(r#""connections":true"#));
+            println!(r#"{{"type":"connections","seq":1}}"#);
+        } else {
+            assert!(line.contains(r#""requestId":"program-1""#));
+            println!(r#"{{"type":"programs","requestId":"program-1","index":0,"last":true,"items":[]}}"#);
+        }
     }
 }
 "##,
@@ -514,6 +675,7 @@ fn main() {
             let selection = Selection {
                 processes: true,
                 pid: None,
+                connections: false,
             };
             let (send, receive) = mpsc::channel();
             let launch = |owner, epoch, crash: bool| {
@@ -546,12 +708,26 @@ fn main() {
                     Selection {
                         processes: true,
                         pid: Some(21),
+                        connections: true,
                     },
                     |_| panic!("不能启动第二个进程"),
                 )
                 .unwrap();
             assert_eq!(update.session_id, first.session_id);
-            assert_eq!(next()["frame"]["seq"], 1);
+            let connection_frame = next();
+            assert_eq!(connection_frame["frame"]["type"], "connections");
+            assert_eq!(connection_frame["frame"]["seq"], 1);
+            let request = || ProgramRequest {
+                request_id: "program-1".into(),
+                targets: vec![ProgramTarget::Startup {
+                    id: "startup-0123456789abcdef".into(),
+                }],
+            };
+            assert!(state.request_programs(Uuid::new_v4(), request()).is_err());
+            state.request_programs(owner, request()).unwrap();
+            let program_frame = next();
+            assert_eq!(program_frame["sessionId"], first.session_id);
+            assert_eq!(program_frame["frame"]["requestId"], "program-1");
             state.stop(Some(Uuid::new_v4()), None).unwrap();
             assert!(state.active(), "旧页面关闭不应影响当前页面");
 
@@ -564,6 +740,7 @@ fn main() {
                 .process
                 .clone();
             let hidden = state.set_visible(false).unwrap();
+            assert!(state.request_programs(owner, request()).is_err());
             assert!(
                 state
                     .configure(&exiting, owner, selection, |_| panic!("隐藏时不能启动采样"))
@@ -625,6 +802,47 @@ mod tests {
         assert!(serde_json::from_str::<Selection>(r#"{"processes":true,"pid":-1}"#).is_err());
         assert!(
             serde_json::from_str::<Selection>(r#"{"processes":true,"pid":null,"paths":[]}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn program_request_requires_an_opaque_id_and_current_process_identity() {
+        let request = |targets| -> Result<ProgramRequest, _> {
+            serde_json::from_value(serde_json::json!({"requestId":"request-1","targets":targets}))
+        };
+        let target = serde_json::json!({"kind":"process","pid":31,"startedAt":"2026-12-28T00:00:00.123456700Z"});
+        assert!(
+            request(serde_json::json!([target]))
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            request(serde_json::json!([{"kind":"startup","id":"startup-abcdef0123456789"}]))
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            request(serde_json::json!([{"kind":"startup","id":"../fixture.exe"}]))
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        assert!(
+            request(
+                serde_json::json!([{"kind":"process","pid":0,"startedAt":"2026-12-28T00:00:00Z"}])
+            )
+            .unwrap()
+            .validate()
+            .is_err()
+        );
+        assert!(request(serde_json::json!([{"kind":"process","pid":31,"startedAt":"2026-12-28T00:00:00Z","path":"fixture.exe"}])).is_err());
+        assert!(
+            request(serde_json::json!(vec![target; 13]))
+                .unwrap()
+                .validate()
                 .is_err()
         );
     }

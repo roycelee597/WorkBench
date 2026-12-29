@@ -15,8 +15,19 @@ fn request() -> Result<Request, Failure> {
 fn main() -> io::Result<()> {
     let mut output = io::stdout().lock();
     let response = match request() {
-        Ok(Request::MonitorSession { processes, pid }) => {
-            match native::monitor_session(MonitorSelection { processes, pid }, &mut output) {
+        Ok(Request::MonitorSession {
+            processes,
+            pid,
+            connections,
+        }) => {
+            match native::monitor_session(
+                MonitorSelection {
+                    processes,
+                    pid,
+                    connections,
+                },
+                &mut output,
+            ) {
                 Ok(()) => return Ok(()),
                 Err(error) => Err(error),
             }

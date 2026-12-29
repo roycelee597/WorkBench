@@ -17,4 +17,5 @@ commands.allow = [
   "module_close_cs2_demo",
   "module_engine_call",
   "module_monitor_set_session",
+  "module_monitor_request_programs",
 ]

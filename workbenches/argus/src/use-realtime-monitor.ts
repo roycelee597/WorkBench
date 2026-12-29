@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { WorkbenchError } from "@workbench/sdk";
 import { z } from "zod";
 import type { ArgusRealtimeApi, MonitorSessionOptions } from "./api";
@@ -22,9 +22,21 @@ const frameSchema = z.discriminatedUnion("type", [
     pid: pid.nullable(),
     process: object.nullable(),
     processPages: z.number().int().min(0).max(rowPages),
+    connectionsRequested: z.boolean().optional(),
+    connectionPages: z.number().int().min(0).max(rowPages).default(0),
   }),
   z.object({
     type: z.literal("processes"),
+    seq: sequence,
+    index: z
+      .number()
+      .int()
+      .min(0)
+      .max(rowPages - 1),
+    rows: z.array(object),
+  }),
+  z.object({
+    type: z.literal("connections"),
     seq: sequence,
     index: z
       .number()
@@ -40,19 +52,33 @@ type Header = Extract<z.infer<typeof frameSchema>, { type: "sample" }>;
 
 interface PendingRound {
   header: Header;
-  parts: Map<number, Record<string, unknown>[]>;
+  processes: RowPages;
+  connections: RowPages;
 }
+
+type RowPages = Map<number, Record<string, unknown>[]>;
 
 interface Snapshot {
   pid: number | null;
   data: MonitorData;
   lastProcesses: MonitorData["processes"];
+  lastConnections: MonitorData["connections"];
+}
+
+function collect(count: number, pages: RowPages) {
+  return Array.from({ length: count }, (_, index) => pages.get(index) ?? []).flat();
+}
+
+function complete(round: PendingRound) {
+  return (
+    round.processes.size === round.header.processPages &&
+    round.connections.size === round.header.connectionPages
+  );
 }
 
 function decodeRound(round: PendingRound): MonitorData | null {
   const { header } = round;
-  const rows = Array.from({ length: header.processPages }, (_, index) => round.parts.get(index));
-  const processes = rows.flatMap((chunk) => chunk ?? []);
+  const processes = collect(header.processPages, round.processes);
   const sampledAt = new Date(header.sampledAt).toISOString();
   const data = parseMonitorData({
     overview: { ...header.overview, sampledAt },
@@ -60,14 +86,26 @@ function decodeRound(round: PendingRound): MonitorData | null {
     ...(header.processesRequested && {
       processes: { listed: processes.length, matched: processes.length, processes },
     }),
+    ...(header.connectionsRequested && {
+      connections: { rows: collect(header.connectionPages, round.connections) },
+    }),
   });
   if (!data.overview || (header.processesRequested && !data.processes?.processes)) return null;
+  if (header.connectionsRequested && !data.connections) return null;
   if (header.process && data.process?.pid !== header.pid) return null;
   return data;
 }
 
 function sameOptions(left: MonitorSessionOptions | undefined, right: MonitorSessionOptions) {
-  return left?.processes === right.processes && left.pid === right.pid;
+  return (
+    left?.processes === right.processes &&
+    left.pid === right.pid &&
+    Boolean(left.connections) === Boolean(right.connections)
+  );
+}
+
+function selection(processes: boolean, pid: number | null, connections: boolean) {
+  return { processes, pid, ...(connections && { connections: true }) };
 }
 
 function documentVisible() {
@@ -83,21 +121,28 @@ export function useRealtimeMonitor(
   api: ArgusRealtimeApi | undefined,
   processes: boolean,
   selectedPid: number | null,
+  connections: boolean,
+  onConnections: () => void,
 ) {
   const [phase, setPhase] = useState<"connecting" | "active" | "fallback">(
     api ? "connecting" : "fallback",
   );
   const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [connectionStreams, setConnectionStreams] = useState(true);
   const [windowVisible, setWindowVisible] = useState(true);
   const visibleDocument = useSyncExternalStore(subscribeDocumentVisibility, documentVisible);
-  const options = useRef<MonitorSessionOptions>({ processes, pid: selectedPid });
+  const options = useRef(selection(processes, selectedPid, connections));
+  const connectionListener = useRef(onConnections);
+  const activeSession = useRef<string | undefined>(undefined);
+  const getSession = useCallback(() => activeSession.current, []);
   const configure = useRef<(() => void) | null>(null);
   const requests = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
-    options.current = { processes, pid: selectedPid };
+    options.current = selection(processes, selectedPid, connections);
+    connectionListener.current = onConnections;
     configure.current?.();
-  }, [processes, selectedPid]);
+  }, [processes, selectedPid, connections, onConnections]);
 
   useEffect(() => {
     if (!api) return;
@@ -110,6 +155,7 @@ export function useRealtimeMonitor(
     let epoch = 0;
     let restarts = 0;
     let unsupported = false;
+    let canReadConnections = true;
     let sessionId: string | undefined;
     let applied: MonitorSessionOptions | undefined;
     let lastSequence = -1;
@@ -134,6 +180,7 @@ export function useRealtimeMonitor(
       accepting = false;
       configuring = false;
       sessionId = undefined;
+      activeSession.current = undefined;
       applied = undefined;
       lastSequence = -1;
       pending = undefined;
@@ -161,7 +208,8 @@ export function useRealtimeMonitor(
 
     function update() {
       if (disposed || !visible || !accepting || configuring) return;
-      const desired = options.current;
+      const { processes, pid, connections } = options.current;
+      const desired = selection(processes, pid, canReadConnections && connections === true);
       if (sameOptions(applied, desired)) return;
       const currentEpoch = epoch;
       configuring = true;
@@ -175,6 +223,7 @@ export function useRealtimeMonitor(
           }
           if (sessionId !== result.sessionId) {
             sessionId = result.sessionId;
+            activeSession.current = result.sessionId;
             lastSequence = -1;
             pending = undefined;
           }
@@ -182,14 +231,28 @@ export function useRealtimeMonitor(
           update();
         },
         (error: unknown) => {
-          if (currentEpoch === epoch) {
-            unavailable(
-              error instanceof WorkbenchError &&
-                (error.code === "INVALID_REQUEST" || error.code === "PERMISSION_DENIED"),
-            );
+          if (currentEpoch !== epoch) return;
+          configuring = false;
+          if (
+            desired.connections &&
+            error instanceof WorkbenchError &&
+            error.code === "INVALID_REQUEST"
+          ) {
+            disableConnectionStream();
+            return;
           }
+          unavailable(
+            error instanceof WorkbenchError &&
+              (error.code === "INVALID_REQUEST" || error.code === "PERMISSION_DENIED"),
+          );
         },
       );
+    }
+
+    function disableConnectionStream() {
+      canReadConnections = false;
+      setConnectionStreams(false);
+      update();
     }
 
     function start() {
@@ -215,11 +278,14 @@ export function useRealtimeMonitor(
       if (!data) return;
       expectRound();
       setPhase("active");
+      const connections = options.current.connections && data.connections;
       setSnapshot((previous) => ({
         pid: round.header.pid,
         data,
         lastProcesses: data.processes ?? previous?.lastProcesses,
+        lastConnections: connections || previous?.lastConnections,
       }));
+      if (connections) connectionListener.current();
     }
 
     const unsubscribe = transport.subscribe((event) => {
@@ -232,27 +298,45 @@ export function useRealtimeMonitor(
           unavailable();
           break;
         case "sample": {
-          if (frame.seq <= lastSequence || (!frame.processesRequested && frame.processPages > 0))
-            return;
-          lastSequence = frame.seq;
-          const round = { header: frame, parts: new Map<number, Record<string, unknown>[]>() };
-          pending = frame.processPages > 0 ? round : undefined;
-          if (!pending) publish(round);
-          break;
-        }
-        case "processes": {
           if (
-            !pending ||
-            frame.seq !== pending.header.seq ||
-            frame.index >= pending.header.processPages
+            frame.seq <= lastSequence ||
+            (!frame.processesRequested && frame.processPages > 0) ||
+            (!frame.connectionsRequested && frame.connectionPages > 0)
           )
             return;
-          if (pending.parts.has(frame.index)) return;
-          pending.parts.set(frame.index, frame.rows);
-          if (pending.parts.size === pending.header.processPages) {
-            const complete = pending;
+          if (
+            canReadConnections &&
+            applied?.connections &&
+            frame.connectionsRequested === undefined
+          ) {
+            disableConnectionStream();
+          }
+          lastSequence = frame.seq;
+          const round: PendingRound = {
+            header: frame,
+            processes: new Map(),
+            connections: new Map(),
+          };
+          if (complete(round)) {
             pending = undefined;
-            publish(complete);
+            publish(round);
+          } else pending = round;
+          break;
+        }
+        case "processes":
+        case "connections": {
+          if (!pending || frame.seq !== pending.header.seq) return;
+          const pages = pending[frame.type];
+          const count =
+            frame.type === "processes"
+              ? pending.header.processPages
+              : pending.header.connectionPages;
+          if (frame.index >= count || pages.has(frame.index)) return;
+          pages.set(frame.index, frame.rows);
+          if (complete(pending)) {
+            const ready = pending;
+            pending = undefined;
+            publish(ready);
           }
           break;
         }
@@ -278,6 +362,8 @@ export function useRealtimeMonitor(
 
   return {
     useSession: api !== undefined && phase !== "fallback",
+    connectionStreams,
+    getSession,
     liveVisible: visibleDocument && (api === undefined || windowVisible),
     snapshot,
   };

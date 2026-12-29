@@ -168,6 +168,13 @@ impl ActiveModule {
                 .is_ok_and(|version| version >= Version::new(0, 4, 0))
     }
 
+    pub(crate) fn supports_monitor_lists(&self) -> bool {
+        self.manifest.id == ARGUS_ID
+            && self.official_migration.is_some()
+            && Version::parse(&self.manifest.version)
+                .is_ok_and(|version| version >= Version::new(0, 5, 0))
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn monitor_history_path(&self) -> Result<PathBuf, String> {
         // 校验从模块数据目录到当前实例的本机数据目录，拒绝重解析点。
@@ -987,11 +994,21 @@ mod tests {
         assert!(!store.active(ARGUS.id).unwrap().supports_monitor_session());
         let update = argus_bundle(dir.path(), "0.4.0", true);
         store.ensure_official(&ARGUS, true, || Ok(update)).unwrap();
+        assert!(!store.active(ARGUS.id).unwrap().supports_monitor_lists());
+        let lists = argus_bundle(dir.path(), "0.5.0", true);
+        store.ensure_official(&ARGUS, true, || Ok(lists)).unwrap();
         let state = ModuleState(Mutex::new(Some(store)));
         assert!(
             state
                 .with_active(ARGUS.id, "engine", |module| Ok(
                     module.supports_monitor_session()
+                ))
+                .unwrap()
+        );
+        assert!(
+            state
+                .with_active(ARGUS.id, "engine", |module| Ok(
+                    module.supports_monitor_lists()
                 ))
                 .unwrap()
         );

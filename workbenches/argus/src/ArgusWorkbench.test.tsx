@@ -288,6 +288,38 @@ describe("系统监控页面", () => {
     expect(requestCounts(api, "services")).toBe(3);
   });
 
+  it("逐页等待桥接额度后重试一次，切走时取消等待", async () => {
+    let denied = false;
+    const api = mockApi(async (input) => {
+      if (input.command !== "services") return ready;
+      if (!input.cursor) {
+        return { ...ready, services: { services: [{ name: "合成服务甲" }] }, nextCursor: "more" };
+      }
+      if (!denied) {
+        denied = true;
+        throw new WorkbenchError("RATE_LIMITED", "合成限流");
+      }
+      return { ...ready, services: { services: [{ name: "合成服务乙" }] } };
+    });
+    await mount(api);
+    await choose("服务");
+    await advance(9_900);
+    expect(requestCounts(api, "services")).toBe(2);
+    expect(container.textContent).not.toContain("合成服务甲");
+    await advance(100);
+    expect(requestCounts(api, "services")).toBe(3);
+    expect(container.textContent).toContain("合成服务甲");
+    expect(container.textContent).toContain("合成服务乙");
+
+    await choose("启动");
+    denied = false;
+    await choose("服务");
+    expect(requestCounts(api, "services")).toBe(5);
+    await choose("进程");
+    await advance(10_000);
+    expect(requestCounts(api, "services")).toBe(5);
+  });
+
   it("三秒回退轮询在窗口可见时不受失焦影响，隐藏暂停并在恢复时立即读取", async () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
     const api = mockApi();
@@ -560,34 +592,107 @@ describe("系统监控实时会话", () => {
     expect(requestCounts(api, "processes")).toBeGreaterThan(0);
   });
 
-  it("连接页仍用单次任务读列表，所属进程详情走同一实时会话", async () => {
+  it("连接页在同一实时会话凑齐分片并在失焦后接着逐秒更新", async () => {
+    const api = mockRealtime();
+    await mount(api);
+    api.emit(sampleFrame(1));
+    const sessionId = api.sessionId;
+    await choose("连接");
+    expect(api.configure).toHaveBeenLastCalledWith({
+      processes: false,
+      pid: null,
+      connections: true,
+    });
+    expect(requestCounts(api, "connections")).toBe(0);
+    api.emit(connectionHeader(2, 2));
+    api.emit(connectionPage(2, 1, [connectionRows[1]!]));
+    api.emit(connectionPage(1, 0, [connectionRows[0]!]));
+    expect(connectionBodyRows()).toHaveLength(0);
+    api.emit(connectionPage(2, 0, [sampleConnection]));
+    expect(connectionBodyRows()).toHaveLength(2);
+    inspectConnection(/监听示例\.exe/);
+    await advance();
+    expect(api.configure).toHaveBeenLastCalledWith({
+      processes: false,
+      pid: 8181,
+      connections: true,
+    });
+    expect(api.sessionId).toBe(sessionId);
+    act(() => window.dispatchEvent(new Event("blur")));
+    await advance(1_000);
+    api.emit(
+      connectionHeader(3, 1, {
+        pid: 8181,
+        process: { name: "实时详情合成进程", pid: 8181, threads: 7 },
+      }),
+    );
+    expect(connectionBodyRows()).toHaveLength(2);
+    api.emit(connectionPage(3, 0, [connectionRows[0]!]));
+    expect(connectionBodyRows()).toHaveLength(1);
+    expect(within(container).getByLabelText("进程详情").textContent).toContain("实时详情合成进程");
+    expect(requestCounts(api, "process")).toBe(0);
+    expect(requestCounts(api, "connections")).toBe(0);
+    await choose("历史");
+    expect(api.configure).toHaveBeenLastCalledWith({ processes: false, pid: null });
+  });
+
+  it("实时连接暂停后拒绝在途数据，手动刷新接完一轮就继续暂停", async () => {
+    const api = mockRealtime();
+    await mount(api);
+    api.emit(sampleFrame(1));
+    await choose("连接");
+    api.emit(connectionHeader(2, 1));
+    api.emit(connectionPage(2, 0, [sampleConnection]));
+    press(/^暂停/);
+    await advance();
+    expect(api.configure).toHaveBeenLastCalledWith({ processes: false, pid: null });
+    api.emit(connectionHeader(3, 1));
+    api.emit(connectionPage(3, 0, [connectionRows[0]!]));
+    expect(connectionBodyRows()[0]?.textContent).toContain("监听示例.exe");
+    press(/^(手动)?刷新/);
+    await advance();
+    expect(api.configure).toHaveBeenLastCalledWith({
+      processes: false,
+      pid: null,
+      connections: true,
+    });
+    api.emit(connectionHeader(4, 1));
+    api.emit(connectionPage(4, 0, [connectionRows[0]!]));
+    expect(connectionBodyRows()[0]?.textContent).toContain("UDP 示例.exe");
+    await advance();
+    expect(api.configure).toHaveBeenLastCalledWith({ processes: false, pid: null });
+    expect(requestCounts(api, "connections")).toBe(0);
+    press(/^继续/);
+    await advance();
+    expect(api.configure).toHaveBeenLastCalledWith({
+      processes: false,
+      pid: null,
+      connections: true,
+    });
+  });
+
+  it("旧宿主拒绝连接配置时回退到单次查询，保留原有实时会话", async () => {
     const api = mockRealtime(async (input) =>
       input.command === "connections" ? connections() : ready,
     );
     await mount(api);
     api.emit(sampleFrame(1));
     const sessionId = api.sessionId;
+    const configure = api.configure.getMockImplementation()!;
+    api.configure.mockImplementation(async (options) => {
+      if (options?.connections) throw new WorkbenchError("INVALID_REQUEST", "合成旧宿主");
+      return configure(options);
+    });
     await choose("连接");
+    await advance(10);
     expect(requestCounts(api, "connections")).toBe(1);
-    press(/查看.*监听示例\.exe.*8181.*详情/, connectionTable());
-    await advance();
-    expect(api.configure).toHaveBeenLastCalledWith({ processes: false, pid: 8181 });
+    expect(connectionBodyRows()).toHaveLength(5);
     expect(api.sessionId).toBe(sessionId);
-    api.emit(
-      sampleFrame(2, {
-        processesRequested: false,
-        pid: 8181,
-        process: { name: "实时详情合成进程", pid: 8181, threads: 7 },
-      }),
-    );
-    expect(within(container).getByLabelText("进程详情").textContent).toContain("实时详情合成进程");
-    expect(requestCounts(api, "process")).toBe(0);
-    await advance(3_000);
-    expect(requestCounts(api, "connections")).toBe(2);
+    expect(api.configure.mock.calls.some(([options]) => options === null)).toBe(false);
   });
 });
 
-const sampleConnection: ConnectionRow = {
+const sampleConnection = {
   protocol: "tcp4",
   localAddress: "192.0.2.10",
   localPort: 105,
@@ -596,8 +701,8 @@ const sampleConnection: ConnectionRow = {
   state: "LISTEN",
   pid: 8181,
   processName: "监听示例.exe",
-};
-const connectionRows: ConnectionRow[] = [
+} satisfies ConnectionRow;
+const connectionRows = [
   {
     ...sampleConnection,
     protocol: "udp4",
@@ -637,9 +742,9 @@ const connectionRows: ConnectionRow[] = [
     pid: 8484,
     processName: "IPv6 示例.exe",
   },
-];
+] satisfies ConnectionRow[];
 
-function connections(rows: ConnectionRow[] = connectionRows, nextCursor: string | null = null) {
+function connections(rows = connectionRows, nextCursor: string | null = null) {
   return { ...ready, connections: { rows }, nextCursor };
 }
 
@@ -648,11 +753,36 @@ function connectionTable() {
 }
 
 function connectionBodyRows() {
-  return [...connectionTable().querySelectorAll("tbody tr")];
+  return [...connectionTable().querySelectorAll("tbody tr[aria-rowindex]")];
 }
 
 function press(name: string | RegExp, scope: HTMLElement = container) {
   act(() => fireEvent.click(within(scope).getByRole("button", { name })));
+}
+
+function inspectConnection(name: RegExp) {
+  const row = connectionBodyRows().find((entry) => name.test(entry.textContent ?? ""));
+  expect(row).toBeDefined();
+  act(() => {
+    if (row) fireEvent.doubleClick(row);
+  });
+}
+
+function connectionHeader(
+  seq: number,
+  connectionPages: number,
+  extra: Record<string, JsonValue> = {},
+) {
+  return sampleFrame(seq, {
+    processesRequested: false,
+    connectionsRequested: true,
+    connectionPages,
+    ...extra,
+  });
+}
+
+function connectionPage(seq: number, index: number, rows: typeof connectionRows) {
+  return { type: "connections", seq, index, rows };
 }
 
 describe("连接与端口", () => {
@@ -678,29 +808,20 @@ describe("连接与端口", () => {
 
     const rows = connectionBodyRows();
     expect(rows).toHaveLength(5);
-    expect(rows.map((row) => row.firstElementChild?.textContent)).toEqual([
-      "TCP4",
-      "TCP6",
-      "UDP4",
-      "TCP4",
-      "UDP6",
+    expect(rows.map((row) => row.children[2]?.textContent)).toEqual([
+      "UDP",
+      "TCP",
+      "TCPv6",
+      "TCP",
+      "UDPv6",
     ]);
-    expect(rows[0]?.textContent).toContain("192.0.2.10:105");
-    expect(rows[0]?.textContent).toContain("*:*");
-    expect(rows[1]?.textContent).toContain("[::1]:160");
-    expect(rows[1]?.textContent).toContain("[2001:db8::45]:56005");
-    expect(rows[2]?.textContent).toContain("*:*");
+    expect(rows[1]?.children[3]?.textContent).toBe("192.0.2.10");
+    expect(rows[1]?.children[4]?.textContent).toBe("105");
+    expect(rows[2]?.children[3]?.textContent).toBe("::1");
+    expect(rows[2]?.children[5]?.textContent).toBe("2001:db8::45");
+    expect(rows[2]?.children[6]?.textContent).toBe("56005");
     expect(rows[3]?.textContent).toContain("未知进程");
-    const summary = within(container).getByLabelText("连接概况");
-    for (const [label, total] of [
-      ["总连接数", "5"],
-      ["监听端口数", "1"],
-      ["已建立连接数", "1"],
-      ["TCP 数量", "3"],
-      ["UDP 数量", "2"],
-    ] as const) {
-      expect(within(summary).getByText(label).parentElement?.textContent).toContain(total);
-    }
+    expect(container.textContent).toContain("监听 1 · 已连接 1 · UDP 2");
   });
 
   it("按名称、PID、地址与端口即时搜索，并组合协议、状态和列排序", async () => {
@@ -720,16 +841,12 @@ describe("连接与端口", () => {
       expect(connectionBodyRows()[0]?.textContent).toContain("已连接示例.exe");
     }
     change(search, "");
-    change(protocol, "udp");
-    expect(connectionBodyRows().map((row) => row.firstElementChild?.textContent)).toEqual([
-      "UDP4",
-      "UDP6",
-    ]);
-    change(protocol, "tcp");
+    change(protocol, "udp4");
+    expect(connectionBodyRows().map((row) => row.children[2]?.textContent)).toEqual(["UDP"]);
+    change(protocol, "all");
     for (const [filter, text] of [
       ["listen", "监听示例.exe"],
       ["established", "已连接示例.exe"],
-      ["closing", "未知进程"],
     ] as const) {
       change(state, filter);
       expect(connectionBodyRows()).toHaveLength(1);
@@ -737,11 +854,9 @@ describe("连接与端口", () => {
     }
     change(state, "all");
     change(protocol, "all");
-    press("本地地址", connectionTable());
-    expect(connectionBodyRows()[0]?.textContent).toContain(":53");
-    expect(connectionTable().querySelector('[aria-sort="ascending"]')).not.toBeNull();
-    press("本地地址", connectionTable());
-    expect(connectionBodyRows()[0]?.textContent).toContain(":546");
+    expect(connectionBodyRows()[0]?.children[4]?.textContent).toBe("53");
+    press("本地端口", connectionTable());
+    expect(connectionBodyRows()[0]?.children[4]?.textContent).toBe("546");
     expect(connectionTable().querySelector('[aria-sort="descending"]')).not.toBeNull();
     expect(requestCounts(api, "connections")).toBe(1);
   });
@@ -810,7 +925,7 @@ describe("连接与端口", () => {
     expect(requestCounts(api, "connections")).toBe(3);
   });
 
-  it("点击进程查看只读详情，进程退出时显示提示", async () => {
+  it("双击连接查看只读详情，进程退出时显示提示", async () => {
     const api = mockApi(async (input) => {
       if (input.command === "connections") return connections();
       if (input.command === "process") {
@@ -826,7 +941,7 @@ describe("连接与端口", () => {
     });
     await mount(api);
     await choose("连接");
-    press(/查看.*监听示例\.exe.*8181.*详情/, connectionTable());
+    inspectConnection(/监听示例\.exe/);
     await advance();
     expect(
       api.request.mock.calls.some(([input]) => input.command === "process" && input.pid === 8181),
@@ -836,7 +951,7 @@ describe("连接与端口", () => {
     expect(detail.textContent).toContain("8181");
     press("关闭进程详情", detail);
     expect(within(container).queryByLabelText("进程详情")).toBeNull();
-    press(/查看.*已连接示例\.exe.*8383.*详情/, connectionTable());
+    inspectConnection(/已连接示例\.exe/);
     await advance();
     expect(within(container).getByLabelText("进程详情").textContent).toContain("已退出");
   });
@@ -860,7 +975,6 @@ describe("连接与端口", () => {
     await advance();
     expect(requestCounts(api, "connections")).toBe(2);
     expect(within(container).queryByRole("alert")).toBeNull();
-    const summary = within(container).getByLabelText("连接概况");
-    expect(within(summary).getByText("总连接数").parentElement?.textContent).toContain("0");
+    expect(container.textContent).toContain("监听 0 · 已连接 0 · UDP 0");
   });
 });
