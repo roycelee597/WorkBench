@@ -288,6 +288,38 @@ describe("系统监控页面", () => {
     expect(requestCounts(api, "services")).toBe(3);
   });
 
+  it("逐页等待桥接额度后重试一次，切走时取消等待", async () => {
+    let denied = false;
+    const api = mockApi(async (input) => {
+      if (input.command !== "services") return ready;
+      if (!input.cursor) {
+        return { ...ready, services: { services: [{ name: "合成服务甲" }] }, nextCursor: "more" };
+      }
+      if (!denied) {
+        denied = true;
+        throw new WorkbenchError("RATE_LIMITED", "合成限流");
+      }
+      return { ...ready, services: { services: [{ name: "合成服务乙" }] } };
+    });
+    await mount(api);
+    await choose("服务");
+    await advance(9_900);
+    expect(requestCounts(api, "services")).toBe(2);
+    expect(container.textContent).not.toContain("合成服务甲");
+    await advance(100);
+    expect(requestCounts(api, "services")).toBe(3);
+    expect(container.textContent).toContain("合成服务甲");
+    expect(container.textContent).toContain("合成服务乙");
+
+    await choose("启动");
+    denied = false;
+    await choose("服务");
+    expect(requestCounts(api, "services")).toBe(5);
+    await choose("进程");
+    await advance(10_000);
+    expect(requestCounts(api, "services")).toBe(5);
+  });
+
   it("三秒回退轮询在窗口可见时不受失焦影响，隐藏暂停并在恢复时立即读取", async () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
     const api = mockApi();

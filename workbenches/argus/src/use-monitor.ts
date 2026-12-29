@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { monitorError, type ArgusApi, type ArgusRequest } from "./api";
+import { WorkbenchError } from "@workbench/sdk";
+import { monitorError, waitForEngine, type ArgusApi, type ArgusRequest } from "./api";
 import { createProgramMetadataSource } from "./program-metadata-source";
 import { useRealtimeMonitor } from "./use-realtime-monitor";
 import {
@@ -12,6 +13,7 @@ import {
 
 const intervalMs = 3_000;
 const programQueryTimeoutMs = 1_200;
+const engineRateWindowMs = 10_000;
 
 function pageRequest(page: MonitorPage, options: MonitorOptions): ArgusRequest {
   switch (page) {
@@ -39,8 +41,18 @@ function pageRequest(page: MonitorPage, options: MonitorOptions): ArgusRequest {
 }
 
 async function readWindowsData(api: ArgusApi, input: ArgusRequest, signal: AbortSignal) {
+  let waitedForLimit = false;
+
   async function request(params: ArgusRequest) {
-    const response = await api.request(params, signal);
+    const response = await api.request(params, signal).catch(async (error: unknown) => {
+      if (waitedForLimit || !(error instanceof WorkbenchError) || error.code !== "RATE_LIMITED") {
+        throw error;
+      }
+      // 等当前桥接额度窗口过去，在同一分页位置重试一次。
+      waitedForLimit = true;
+      await waitForEngine(engineRateWindowMs, signal);
+      return api.request(params, signal);
+    });
     signal.throwIfAborted();
     if (response.status !== "ready") throw new Error("Windows 数据源暂时不可用");
     return response;

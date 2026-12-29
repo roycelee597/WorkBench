@@ -40,13 +40,13 @@ export interface ArgusApi {
 
 const sdk = createWorkbenchSdk();
 
-function waitForProgress(signal: AbortSignal) {
+export function waitForEngine(delay: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const timer = window.setTimeout(() => {
       signal.removeEventListener("abort", abort);
       resolve();
-    }, 250);
+    }, delay);
     function abort() {
       window.clearTimeout(timer);
       reject(signal.reason);
@@ -84,7 +84,7 @@ export const argusApi: ArgusApi = {
       ({ taskId } = await sdk.engine.start({ input }));
       for (;;) {
         // 短任务通常在第一个进度间隔内结束，避免启动后立即查询占用桥接额度。
-        await waitForProgress(signal);
+        await waitForEngine(250, signal);
         signal.throwIfAborted();
         const state = await sdk.engine.progress(taskId);
         signal.throwIfAborted();
@@ -139,6 +139,8 @@ export function monitorError(error: unknown) {
         return "请在设置的模块管理里检查系统监控的本地引擎权限。";
       case "ENGINE_BUSY":
         return "系统监控正在读取数据，请稍后重试。";
+      case "RATE_LIMITED":
+        return "系统监控请求较多，请稍后重试。";
       case "MONITOR_HISTORY_UNAVAILABLE":
         return "暂时无法访问本机历史记录，请重试。";
       case "WINDOWS_TIMEOUT":

@@ -1,9 +1,10 @@
 import { z } from "zod";
-import type {
-  ArgusRealtimeApi,
-  ProgramMetadataItem,
-  ProgramMetadataSource,
-  ProgramMetadataTarget,
+import {
+  waitForEngine,
+  type ArgusRealtimeApi,
+  type ProgramMetadataItem,
+  type ProgramMetadataSource,
+  type ProgramMetadataTarget,
 } from "./api";
 
 const sessionLimit = 12;
@@ -54,22 +55,6 @@ function programTargetKey(value: ProgramMetadataTarget) {
 function selectTargets(targets: readonly ProgramMetadataTarget[], received: ProgramMetadataItem[]) {
   const wanted = new Set(targets.map(programTargetKey));
   return received.filter((item) => wanted.delete(programTargetKey(item.target)));
-}
-
-function waitForFallback(delay: number, signal: AbortSignal) {
-  signal.throwIfAborted();
-  if (delay <= 0) return;
-  return new Promise<void>((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      signal.removeEventListener("abort", abort);
-      resolve();
-    }, delay);
-    function abort() {
-      window.clearTimeout(timer);
-      reject(signal.reason);
-    }
-    signal.addEventListener("abort", abort, { once: true });
-  });
 }
 
 function readStream(
@@ -171,7 +156,7 @@ export function createProgramMetadataSource(
           const single = batch.slice(offset, offset + singleQueryLimit);
           // 在任务队列外等候，为当前页面的分页和进程详情留出桥接额度。
           while (nextFallback > Date.now()) {
-            await waitForFallback(nextFallback - Date.now(), signal);
+            await waitForEngine(nextFallback - Date.now(), signal);
           }
           signal.throwIfAborted();
           nextFallback = Date.now() + fallbackIntervalMs;
