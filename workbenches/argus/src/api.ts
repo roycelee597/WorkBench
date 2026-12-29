@@ -83,13 +83,12 @@ export const argusApi: ArgusApi = {
     try {
       ({ taskId } = await sdk.engine.start({ input }));
       for (;;) {
+        // 短任务通常在第一个进度间隔内结束，避免启动后立即查询占用桥接额度。
+        await waitForProgress(signal);
         signal.throwIfAborted();
         const state = await sdk.engine.progress(taskId);
         signal.throwIfAborted();
-        if (state.status === "running") {
-          await waitForProgress(signal);
-          continue;
-        }
+        if (state.status === "running") continue;
         completed = true;
         if (state.status !== "succeeded") {
           throw new WorkbenchError(state.error?.code ?? "ARGUS_ENGINE", "读取系统数据失败。");

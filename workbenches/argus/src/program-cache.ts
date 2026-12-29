@@ -63,6 +63,7 @@ export class ProgramCache {
 
   forget(owner: symbol) {
     this.demand.delete(owner);
+    if (this.demand.size === 0) this.request?.abort();
   }
 
   private schedule() {

@@ -59,16 +59,27 @@ it("通过已有会话收齐程序信息，排除迟到和不属于请求的条�
 });
 
 it("无会话时限制单次查询批量，保留已读取的批次", async () => {
-  const targets = Array.from({ length: 13 }, (_, index) => ({ ...process, pid: index + 1 }));
-  const fallback = vi.fn(async (batch: readonly ProgramMetadataTarget[]) => {
-    if (batch[0] === targets[6]) throw new Error("合成失败");
-    return batch.map((target) => ({ target }));
-  });
-  const source = createProgramMetadataSource(undefined, () => undefined, fallback);
-  await expect(source.read(targets, new AbortController().signal)).resolves.toEqual(
-    [...targets.slice(0, 6), targets[12]].map((target) => ({ target })),
-  );
-  expect(fallback.mock.calls.map(([batch]) => batch.length)).toEqual([6, 6, 1]);
+  vi.useFakeTimers();
+  try {
+    const targets = Array.from({ length: 13 }, (_, index) => ({ ...process, pid: index + 1 }));
+    const fallback = vi.fn(async (batch: readonly ProgramMetadataTarget[]) => {
+      if (batch[0] === targets[6]) throw new Error("合成失败");
+      return batch.map((target) => ({ target }));
+    });
+    const source = createProgramMetadataSource(undefined, () => undefined, fallback);
+    const response = source.read(targets, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(fallback).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fallback).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(response).resolves.toEqual(
+      [...targets.slice(0, 6), targets[12]].map((target) => ({ target })),
+    );
+    expect(fallback.mock.calls.map(([batch]) => batch.length)).toEqual([6, 6, 1]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("取消时卸载会话监听并跳过单次查询", async () => {
@@ -87,4 +98,21 @@ it("取消时卸载会话监听并跳过单次查询", async () => {
   await expect(response).rejects.toMatchObject({ name: "AbortError" });
   expect(unsubscribe).toHaveBeenCalledTimes(1);
   expect(fallback).not.toHaveBeenCalled();
+});
+
+it("取消等待中的回退查询时，不抢占页面任务", async () => {
+  vi.useFakeTimers();
+  try {
+    const abort = new AbortController();
+    const fallback = vi.fn(async () => [{ target: process }]);
+    const source = createProgramMetadataSource(undefined, () => undefined, fallback);
+    await source.read([process], new AbortController().signal);
+    const response = source.read([startup], abort.signal);
+    abort.abort();
+    await expect(response).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fallback).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

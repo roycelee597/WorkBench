@@ -64,4 +64,27 @@ describe("程序信息缓存", () => {
     expect(cache.get(target(519))).toBeDefined();
     cache.configure(source, false);
   });
+
+  it("离开列表后取消在途的程序信息请求", async () => {
+    vi.useFakeTimers();
+    const read = vi.fn<ProgramMetadataSource["read"]>(
+      (_targets, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    const source = { read };
+    const cache = new ProgramCache(source);
+    cache.configure(source, true);
+    const page = Symbol("列表");
+    const row = target(31);
+    cache.report(page, [row]);
+    await vi.advanceTimersByTimeAsync(100);
+    const signal = read.mock.calls[0]?.[1];
+    expect(signal?.aborted).toBe(false);
+    cache.forget(page);
+    expect(signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(cache.get(row)).toBeUndefined();
+  });
 });

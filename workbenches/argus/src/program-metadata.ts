@@ -37,6 +37,6 @@ export function useVisiblePrograms(candidates: readonly (ProgramCandidate | null
   const [owner] = useState(() => Symbol("可见程序"));
   useEffect(() => {
     cache?.report(owner, candidates);
-    return () => cache?.forget(owner);
   }, [cache, candidates, owner]);
+  useEffect(() => () => cache?.forget(owner), [cache, owner]);
 }
