@@ -175,6 +175,12 @@ impl ActiveModule {
                 .is_ok_and(|version| version >= Version::new(0, 5, 0))
     }
 
+    pub(crate) fn supports_disk_service(&self) -> bool {
+        self.supports_monitor_lists()
+            && Version::parse(&self.manifest.version)
+                .is_ok_and(|version| version >= Version::new(0, 7, 0))
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn monitor_history_path(&self) -> Result<PathBuf, String> {
         // 校验从模块数据目录到当前实例的本机数据目录，拒绝重解析点。

@@ -911,6 +911,10 @@ pub fn stop_module(app: &AppHandle, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn stop_monitor_session(app: &AppHandle) -> Result<(), String> {
+    app.state::<EngineState>().monitor.stop(None, None)
+}
+
 pub(crate) fn defer_exit(app: &AppHandle, code: i32) -> bool {
     let engines = app.state::<EngineState>();
     engines.history.stop();

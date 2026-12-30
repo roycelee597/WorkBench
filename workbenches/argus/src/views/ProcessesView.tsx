@@ -190,6 +190,7 @@ interface ProcessTableProps {
   activeKey: string | null;
   sort: ProcessColumn;
   direction: MonitorOptions["processDirection"];
+  diskAvailable: boolean;
   onSortChange: (sort: ProcessColumn, direction: MonitorOptions["processDirection"]) => void;
   onSelect: (item: ProcessListItem) => void;
   onColumns: () => void;
@@ -205,6 +206,7 @@ function ProcessTable({
   activeKey,
   sort,
   direction,
+  diskAvailable,
   onSortChange,
   onSelect,
   onColumns,
@@ -245,6 +247,12 @@ function ProcessTable({
               const active = column.key === sort;
               const isAscending = direction === "ascending";
               const Icon = isAscending ? ArrowUp : ArrowDown;
+              const hint =
+                column.key === "io"
+                  ? "每秒总 I/O，包含磁盘、网络和其他读写"
+                  : !diskAvailable && (column.key === "diskRead" || column.key === "diskWrite")
+                    ? "需要开启增强数据"
+                    : undefined;
               const nextDirection = active
                 ? isAscending
                   ? "descending"
@@ -253,7 +261,12 @@ function ProcessTable({
                   ? "ascending"
                   : "descending";
               return (
-                <th key={column.key} scope="col" aria-sort={active ? direction : undefined}>
+                <th
+                  key={column.key}
+                  scope="col"
+                  aria-sort={active ? direction : undefined}
+                  title={hint}
+                >
                   <button
                     className="monitor-sort"
                     type="button"
@@ -700,6 +713,9 @@ export function ProcessesView({ data, options, onOptionsChange, samples }: Proce
                 activeKey={markedKey}
                 sort={processSort}
                 direction={processDirection}
+                diskAvailable={processes.some(
+                  (row) => row.diskReadKiBps != null || row.diskWriteKiBps != null,
+                )}
                 onSortChange={(sort, direction) =>
                   onOptionsChange({ processSort: sort, processDirection: direction })
                 }

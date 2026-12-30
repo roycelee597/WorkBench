@@ -38,6 +38,12 @@
       "bundled/argus.wbpkg": "official/argus.wbpkg"
     },
     "targets": "all",
+    "windows": {
+      "wix": {
+        "fragmentPaths": ["windows/disk-service-cleanup.wxs"],
+        "featureRefs": ["WorkBenchDiskServiceCleanup"]
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

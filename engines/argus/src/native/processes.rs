@@ -1,4 +1,5 @@
 use super::{
+    disk_client::{DiskFeed, DiskRates},
     performance::Counters,
     process_windows::{self, TaskbarWindow, TaskbarWindows, WindowSampler},
     programs,
@@ -1039,6 +1040,7 @@ pub(super) struct ProcessSampler {
     windows: Option<WindowSampler>,
     gpu: Option<GpuQuery>,
     gpu_has_previous: bool,
+    disk: Option<DiskFeed>,
 }
 
 impl ProcessSampler {
@@ -1048,6 +1050,7 @@ impl ProcessSampler {
             windows: None,
             gpu: GpuQuery::new(),
             gpu_has_previous: false,
+            disk: DiskFeed::from_environment(),
         }
     }
 
@@ -1055,6 +1058,9 @@ impl ProcessSampler {
         // 切到不需要进程读数的页面后不跨停采区间计算差值。
         self.previous.clear();
         self.gpu_has_previous = false;
+        if let Some(disk) = &mut self.disk {
+            disk.pause();
+        }
         if let Some(query) = self.gpu.as_mut() {
             query.select_shared(false);
         }
@@ -1113,12 +1119,21 @@ impl ProcessSampler {
             .as_mut()
             .filter(|_| include_processes)
             .and_then(WindowSampler::sample);
+        let disk = self.disk.as_mut().and_then(|disk| {
+            if include_processes {
+                disk.sample()
+            } else {
+                disk.pause();
+                None
+            }
+        });
         let mut snapshot = process_snapshot(
             &mut all,
             &self.previous,
             selected,
             include_processes,
             windows,
+            disk,
         );
         self.previous.clear();
         self.previous.extend(
@@ -1187,6 +1202,7 @@ pub(super) fn capture(
         selected,
         include_processes,
         windows.as_ref(),
+        None,
     ))
 }
 
@@ -1196,6 +1212,7 @@ fn process_snapshot(
     selected: Option<u32>,
     include_processes: bool,
     windows: Option<&TaskbarWindows>,
+    disk: Option<&DiskRates>,
 ) -> ProcessSnapshot {
     let logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
     all.sort_unstable_by_key(|item| item.entry.pid);
@@ -1214,12 +1231,24 @@ fn process_snapshot(
         .iter()
         .map(|item| {
             let pid = item.entry.pid;
-            item.row(
+            let mut row = item.row(
                 before.get(&pid).copied(),
                 parents.get(&pid).copied(),
                 logical,
                 include_processes,
-            )
+            );
+            if let Some(creation) = item.sample.map(|sample| sample.times.creation)
+                && let Some(rates) = disk
+                && let Some(rate) = rates.for_process(
+                    pid,
+                    creation,
+                    before.get(&pid).map(|sample| sample.times.creation),
+                )
+            {
+                row.disk_read_kibps = rate.read;
+                row.disk_write_kibps = rate.written;
+            }
+            row
         })
         .collect::<Vec<_>>();
     let detail = selected.and_then(|pid| {

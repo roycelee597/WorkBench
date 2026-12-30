@@ -1,7 +1,7 @@
 {
   "id": "com.royce.workbench.argus",
   "name": "系统监控",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "icon": "bar-chart",
   "accent": "teal",
   "entry": "ui/index.html",

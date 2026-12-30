@@ -13,7 +13,7 @@ import {
 const storedPreferences = z.object({
   processView: z.enum(processViews).optional().catch(undefined),
   processColumns: z
-    .array(z.string())
+    .array(z.enum(processColumns))
     .max(processColumns.length * 2)
     .optional()
     .catch(undefined),
@@ -26,7 +26,7 @@ export function parseProcessPreferences(value: unknown): ProcessPreferences {
   const { processView, processColumns: columns, hideWindowsProcesses } = result.data;
   return {
     processView: processView ?? defaultProcessPreferences.processView,
-    processColumns: columns
+    processColumns: columns?.some((column) => column !== "name")
       ? processColumns.filter((column) => column === "name" || columns.includes(column))
       : defaultProcessPreferences.processColumns,
     hideWindowsProcesses: hideWindowsProcesses ?? defaultProcessPreferences.hideWindowsProcesses,

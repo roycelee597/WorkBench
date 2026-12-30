@@ -36,6 +36,7 @@ import { financeHost } from "../core/finance/finance-host";
 import { AiSettings, configureAiHostServices } from "@workbench/ai";
 import { ModuleLoader } from "../runtime/ModuleLoader";
 import { ModuleManager } from "../runtime/ModuleManager";
+import { MonitorEnhancedData } from "../runtime/MonitorEnhancedData";
 import { moduleApi } from "../runtime/module-api";
 import { useModules } from "../runtime/use-modules";
 import { FinanceStartupPrompt } from "./FinanceStartupPrompt";
@@ -384,6 +385,7 @@ export function AppShell() {
         utilities={utilities}
       />
       <main className="app-main">
+        <MonitorEnhancedData location="pending" />
         {state.shortcutError && (
           <div className="desktop-error" role="alert">
             {state.shortcutError}
