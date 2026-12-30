@@ -1,0 +1,189 @@
+.process-distribution {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.process-distribution__toolbar,
+.process-distribution__legend {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.process-distribution__legend {
+  margin: 0;
+  padding: 0;
+  color: var(--muted-foreground);
+  font-size: var(--type-12);
+  list-style: none;
+}
+
+.process-distribution__legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.process-distribution__legend li::before {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--corner-sm);
+  background: var(--distribution-accent);
+  content: "";
+}
+
+.process-distribution [data-category="application"] {
+  --distribution-accent: var(--app-icon-teal-foreground);
+}
+
+.process-distribution [data-category="background"] {
+  --distribution-accent: var(--app-icon-blue-foreground);
+}
+
+.process-distribution [data-category="windows"] {
+  --distribution-accent: var(--app-icon-violet-foreground);
+}
+
+.process-distribution__charts {
+  display: grid;
+  flex: 1 0 135px;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+}
+
+.process-distribution__charts[data-arrangement="side"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.process-distribution__charts[data-arrangement="stacked"] {
+  flex-basis: 270px;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.process-distribution__chart {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 0;
+}
+
+.process-distribution__chart figcaption {
+  color: var(--muted-foreground);
+  font-size: var(--type-12);
+  font-weight: var(--weight-semibold);
+}
+
+.process-distribution__map {
+  position: relative;
+  contain: layout paint;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--corner-sm);
+  background: var(--background);
+}
+
+.process-distribution__tile {
+  position: absolute;
+  display: flex;
+  container: distribution-tile / size;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  overflow: hidden;
+  border-radius: var(--corner-sm);
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--distribution-accent) 20%, var(--card));
+  box-shadow: inset 0 0 0 1px var(--card);
+  text-align: left;
+  transition:
+    left 240ms ease-out,
+    top 240ms ease-out,
+    width 240ms ease-out,
+    height 240ms ease-out;
+}
+
+.process-distribution__tile[data-kind="other"] {
+  background: color-mix(in srgb, var(--distribution-accent) 10%, var(--muted));
+}
+
+.process-distribution__tile:hover,
+.process-distribution__tile:focus-visible,
+.process-distribution__tile[aria-pressed="true"] {
+  z-index: 1;
+  background: color-mix(in srgb, var(--distribution-accent) 32%, var(--card));
+  box-shadow: inset 0 0 0 2px var(--distribution-accent);
+}
+
+.process-distribution__tile-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: calc(100% - var(--space-3));
+  margin: var(--space-1) var(--space-2) 0;
+  font-size: var(--type-12);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.process-distribution__tile-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.process-distribution__tile > strong {
+  overflow: hidden;
+  max-width: calc(100% - var(--space-3));
+  margin-inline: var(--space-2);
+  font-size: var(--type-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container distribution-tile (max-width: 56px) {
+  .process-distribution__tile-name .monitor-program-icon {
+    display: none;
+  }
+}
+
+@container distribution-tile (max-height: 38px) {
+  .process-distribution__tile > strong {
+    display: none;
+  }
+}
+
+.process-distribution__tooltip {
+  position: absolute;
+  z-index: 2;
+  inset: auto var(--space-2) var(--space-2) var(--space-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  max-width: max-content;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--corner-sm);
+  color: var(--foreground);
+  background: var(--card);
+  font-size: var(--type-12);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .process-distribution__tile {
+    transition: none;
+  }
+}

@@ -2,8 +2,38 @@ import { z } from "zod";
 
 export type MonitorPage =
   "processes" | "performance" | "history" | "connections" | "services" | "startup";
-export type ProcessSort =
-  "name" | "pid" | "cpu" | "memory" | "diskRead" | "diskWrite" | "network" | "gpu";
+export const processViews = ["applications", "tree", "list", "distribution"] as const;
+export type ProcessView = (typeof processViews)[number];
+export const defaultProcessColumns = [
+  "name",
+  "pid",
+  "cpu",
+  "memory",
+  "diskRead",
+  "diskWrite",
+  "io",
+  "gpu",
+  "network",
+  "threads",
+  "handles",
+] as const;
+export const processColumns = [
+  ...defaultProcessColumns,
+  "type",
+  "imageName",
+  "parentPid",
+  "description",
+  "companyName",
+  "fileVersion",
+  "imagePath",
+  "startedAt",
+  "uptime",
+  "architecture",
+] as const;
+export type ProcessColumn = (typeof processColumns)[number];
+export type ProcessSort = ProcessColumn;
+export const processTypes = ["application", "background", "windows"] as const;
+export type ProcessType = (typeof processTypes)[number];
 export type HistorySort = "cpu" | "cpuPeak" | "memory" | "gpu";
 export type HistoryRange = "1h" | "6h" | "24h" | "7d" | "30d";
 export type ServiceState =
@@ -16,8 +46,19 @@ export type ServiceState =
   | "pausePending"
   | "paused";
 
-export interface MonitorOptions {
-  processView: "list" | "groups" | "tree";
+export interface ProcessPreferences {
+  processView: ProcessView;
+  processColumns: ProcessColumn[];
+  hideWindowsProcesses: boolean;
+}
+
+export const defaultProcessPreferences: ProcessPreferences = {
+  processView: "applications",
+  processColumns: [...defaultProcessColumns],
+  hideWindowsProcesses: false,
+};
+
+export interface MonitorOptions extends ProcessPreferences {
   processSort: ProcessSort;
   processDirection: "ascending" | "descending";
   processSearch: string;
@@ -32,7 +73,7 @@ export interface MonitorOptions {
 }
 
 export const initialMonitorOptions: MonitorOptions = {
-  processView: "list",
+  ...defaultProcessPreferences,
   processSort: "cpu",
   processDirection: "descending",
   processSearch: "",
@@ -68,6 +109,16 @@ const processRows = usage.extend({
   processes: number,
   startedAt: string,
   programKey: string,
+  processType: z.enum(processTypes).nullish(),
+  applicationPid: number,
+  webviewOwnerPid: number,
+  threadCount: number,
+  handleCount: number,
+  ioBytesPerSecond: number,
+  windows: z
+    .array(z.object({ id: z.string().max(64), title: z.string().max(1024) }))
+    .max(128)
+    .nullish(),
 });
 const historyRows = z.object({
   name: z.string(),

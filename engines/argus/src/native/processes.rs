@@ -1,4 +1,8 @@
-use super::{performance::Counters, programs};
+use super::{
+    performance::Counters,
+    process_windows::{self, TaskbarWindow, TaskbarWindows, WindowSampler},
+    programs,
+};
 use crate::{history::SampleProcess, protocol::Failure};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
@@ -7,6 +11,7 @@ use std::{
     collections::{HashMap, HashSet},
     mem::size_of,
     ptr::{null, null_mut},
+    sync::OnceLock,
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -23,6 +28,7 @@ use windows_sys::Win32::{
         ProcessStatus::{
             K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
         },
+        SystemInformation::GetSystemWindowsDirectoryW,
         Threading::{
             ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetProcessHandleCount,
             GetProcessIoCounters, GetProcessTimes, IO_COUNTERS, OpenProcess, OpenProcessToken,
@@ -146,6 +152,10 @@ fn process_times(process: &Handle) -> Option<TimedSample> {
     })
 }
 
+pub(super) fn process_creation(pid: u32) -> Option<u64> {
+    process_times(&open_process(pid)?).map(|sample| sample.creation)
+}
+
 fn comparable_seconds(first: TimedSample, latest: TimedSample) -> Option<f64> {
     if first.creation != latest.creation {
         return None;
@@ -212,10 +222,55 @@ fn memory(process: &Handle) -> Memory {
     Memory::default()
 }
 
-fn all_io(process: &Handle) -> Option<(u64, u64)> {
+#[derive(Clone, Copy)]
+struct IoBytes {
+    read: u64,
+    write: u64,
+    other: u64,
+}
+
+fn all_io(process: &Handle) -> Option<IoBytes> {
     let mut data = IO_COUNTERS::default();
-    (unsafe { GetProcessIoCounters(process.0, &mut data) } != 0)
-        .then_some((data.ReadTransferCount, data.WriteTransferCount))
+    (unsafe { GetProcessIoCounters(process.0, &mut data) } != 0).then_some(IoBytes {
+        read: data.ReadTransferCount,
+        write: data.WriteTransferCount,
+        other: data.OtherTransferCount,
+    })
+}
+
+fn handle_count(process: &Handle) -> Option<u32> {
+    let mut handles = 0;
+    (unsafe { GetProcessHandleCount(process.0, &mut handles) } != 0).then_some(handles)
+}
+
+#[derive(Clone, Copy)]
+struct ProcessSample {
+    times: TimedSample,
+    io: Option<IoBytes>,
+}
+
+struct IoRates {
+    read: Option<f64>,
+    write: Option<f64>,
+    total: Option<f64>,
+}
+
+fn io_rates(first: Option<ProcessSample>, latest: Option<ProcessSample>) -> Option<IoRates> {
+    let (first, latest) = first.zip(latest)?;
+    let seconds = comparable_seconds(first.times, latest.times)?;
+    let (first, latest) = first.io.zip(latest.io)?;
+    let rate = |before: u64, after: u64| {
+        after
+            .checked_sub(before)
+            .map(|bytes| bytes as f64 / seconds)
+    };
+    let read = rate(first.read, latest.read);
+    let write = rate(first.write, latest.write);
+    let total = read
+        .zip(write)
+        .zip(rate(first.other, latest.other))
+        .map(|((read, write), other)| read + write + other);
+    Some(IoRates { read, write, total })
 }
 
 fn image_path(process: &Handle) -> Option<String> {
@@ -255,12 +310,58 @@ pub(super) fn verified_program_path(pid: u32, started_at: &str) -> Option<String
     image_path(&process)
 }
 
+#[derive(Clone, Default)]
+struct Executable {
+    key: Option<String>,
+    path_known: bool,
+    system_image: bool,
+}
+
+fn canonical_windows_path(path: &str) -> String {
+    path.strip_prefix(r"\\?\")
+        .unwrap_or(path)
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
+fn system_image(path: &str, system_root: &str) -> bool {
+    let path = canonical_windows_path(path);
+    let Some(relative) = path
+        .strip_prefix(system_root)
+        .and_then(|tail| tail.strip_prefix('\\'))
+    else {
+        return false;
+    };
+    let Some((directory, _)) = relative.split_once('\\') else {
+        // Explorer 等系统组件也可能直接位于 Windows 目录。
+        return relative.ends_with(".exe");
+    };
+    matches!(
+        directory,
+        "system32" | "syswow64" | "sysarm32" | "systemapps" | "winsxs" | "servicing"
+    )
+}
+
+fn system_root() -> Option<&'static str> {
+    static ROOT: OnceLock<Option<String>> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let mut path = [0_u16; 512];
+        let size = unsafe { GetSystemWindowsDirectoryW(path.as_mut_ptr(), path.len() as u32) };
+        (size > 0 && (size as usize) < path.len()).then(|| {
+            canonical_windows_path(&wide_text(&path[..size as usize]))
+                .trim_end_matches('\\')
+                .to_owned()
+        })
+    })
+    .as_deref()
+}
+
 #[derive(Default)]
-pub(super) struct ExecutableKeys(HashMap<u32, (u64, Option<String>)>);
+pub(super) struct ExecutableKeys(HashMap<u32, (u64, Executable)>);
 
 impl ExecutableKeys {
-    fn get(&mut self, pid: u32, handle: &Handle, creation: u64) -> Option<String> {
-        // 图标和文件描述按需在另一个线程读取。这里仅缓存内核返回的程序名称标识。
+    fn get(&mut self, pid: u32, handle: &Handle, creation: u64) -> Executable {
+        // 图标及文件信息按需异步读取。采样只缓存映像标识和目录分类。
         const LIMIT: usize = 4_096;
         if let Some((cached, key)) = self.0.get(&pid)
             && *cached == creation
@@ -272,11 +373,17 @@ impl ExecutableKeys {
         {
             self.0.remove(&old);
         }
-        let key = image_path(handle)
-            .as_deref()
-            .and_then(programs::program_key);
-        self.0.insert(pid, (creation, key.clone()));
-        key
+        let path = image_path(handle);
+        let executable = Executable {
+            key: path.as_deref().and_then(programs::program_key),
+            path_known: path.is_some(),
+            system_image: path
+                .as_deref()
+                .zip(system_root())
+                .is_some_and(|(path, root)| system_image(path, root)),
+        };
+        self.0.insert(pid, (creation, executable.clone()));
+        executable
     }
 }
 
@@ -304,7 +411,8 @@ pub(super) fn connection_owners(
                 .as_ref()
                 .and_then(|handle| Some((process_times(handle)?.creation, handle)));
             let started_at = identity.and_then(|(time, _)| identity_text(time));
-            let program_key = identity.and_then(|(time, handle)| keys.get(entry.pid, handle, time));
+            let program_key =
+                identity.and_then(|(time, handle)| keys.get(entry.pid, handle, time).key);
             (
                 entry.pid,
                 ConnectionOwner {
@@ -378,19 +486,12 @@ fn account(process: &Handle) -> Option<String> {
 struct Extra {
     path: Option<String>,
     user: Option<String>,
-    handles: Option<u32>,
-    io: Option<(u64, u64)>,
 }
 
 fn extra(process: &Handle) -> Extra {
-    let mut handles = 0;
-    let io = all_io(process);
     Extra {
         path: image_path(process),
         user: account(process),
-        handles: (unsafe { GetProcessHandleCount(process.0, &mut handles) } != 0)
-            .then_some(handles),
-        io,
     }
 }
 
@@ -410,43 +511,54 @@ struct GpuQuery {
     busy: Option<usize>,
     dedicated: Option<usize>,
     shared: Option<usize>,
+    shared_requested: bool,
 }
 
 impl GpuQuery {
-    fn start() -> Option<Self> {
-        Self::start_with_shared_memory(true)
-    }
-
     fn start_with_shared_memory(include_shared: bool) -> Option<Self> {
-        let query = Self::new(include_shared)?;
-        query.counters.collect().then_some(query)
+        let mut query = Self::new()?;
+        query.select_shared(include_shared);
+        query.collect().then_some(query)
     }
 
-    fn new(include_shared: bool) -> Option<Self> {
+    fn new() -> Option<Self> {
         let mut counters = Counters::new()?;
         let busy = counters.add(r"\GPU Engine(*)\Utilization Percentage");
         let dedicated = counters.add(r"\GPU Process Memory(*)\Dedicated Usage");
-        let shared = include_shared
-            .then(|| counters.add(r"\GPU Process Memory(*)\Shared Usage"))
-            .flatten();
-        if busy.is_none() && dedicated.is_none() && shared.is_none() {
-            return None;
-        }
         Some(Self {
             counters,
             busy,
             dedicated,
-            shared,
+            shared: None,
+            shared_requested: false,
         })
     }
 
-    fn sample(&self) -> HashMap<u32, Gpu> {
-        self.read(true).unwrap_or_default()
+    fn select_shared(&mut self, enabled: bool) {
+        if enabled == self.shared_requested {
+            return;
+        }
+        self.shared_requested = enabled;
+        // 共享显存只出现在进程详情。只看列表时不采集或格式化整组共享显存计数。
+        if enabled {
+            self.shared = self.counters.add(r"\GPU Process Memory(*)\Shared Usage");
+        } else if let Some(index) = self.shared.take() {
+            self.counters.remove_last(index);
+        }
     }
 
-    fn read(&self, include_busy: bool) -> Option<HashMap<u32, Gpu>> {
+    fn collect(&self) -> bool {
+        (self.busy.is_some() || self.dedicated.is_some() || self.shared.is_some())
+            && self.counters.collect()
+    }
+
+    fn sample(&self, selected: Option<u32>) -> HashMap<u32, Gpu> {
+        self.read(true, selected).unwrap_or_default()
+    }
+
+    fn read(&self, include_busy: bool, selected: Option<u32>) -> Option<HashMap<u32, Gpu>> {
         let mut result = HashMap::<u32, Gpu>::new();
-        if !self.counters.collect() {
+        if !self.collect() {
             return None;
         }
         let busy = self.busy.filter(|_| include_busy);
@@ -467,6 +579,7 @@ impl GpuQuery {
         for (counter, dedicated) in [(self.dedicated, true), (self.shared, false)] {
             for (name, value) in self.counters.get(counter) {
                 if let Some(pid) = instance_pid(&name)
+                    && (dedicated || selected == Some(pid))
                     && value.is_finite()
                     && value >= 0.
                 {
@@ -495,7 +608,7 @@ pub(super) fn history_top_processes() -> Result<Vec<SampleProcess>, Failure> {
         .collect();
     thread::sleep(INTERVAL);
     let logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
-    let gpu = gpu.map(|query| query.sample()).unwrap_or_default();
+    let gpu = gpu.map(|query| query.sample(None)).unwrap_or_default();
     let mut candidates = Vec::new();
     for entry in process_entries()? {
         let Some(first) = before.get(&entry.pid) else {
@@ -589,6 +702,124 @@ fn parents(entries: &[(u32, u32, Option<u64>)]) -> HashMap<u32, u32> {
     parents
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ProcessType {
+    Application,
+    Background,
+    Windows,
+}
+
+fn system_process(entry: &Entry, executable: &Executable) -> bool {
+    executable.system_image
+        || matches!(entry.pid, 0 | 4)
+        || [
+            "System",
+            "Idle",
+            "System Idle Process",
+            "Registry",
+            "Memory Compression",
+            "Secure System",
+        ]
+        .iter()
+        .any(|name| entry.name.eq_ignore_ascii_case(name))
+        || (!executable.path_known
+            && [
+                "svchost.exe",
+                "smss.exe",
+                "csrss.exe",
+                "wininit.exe",
+                "winlogon.exe",
+                "services.exe",
+                "lsass.exe",
+                "dwm.exe",
+                "fontdrvhost.exe",
+            ]
+            .iter()
+            .any(|name| entry.name.eq_ignore_ascii_case(name)))
+}
+
+struct ApplicationEntry<'a> {
+    pid: u32,
+    parent: Option<u32>,
+    creation: Option<u64>,
+    name: &'a str,
+    taskbar: bool,
+    system: bool,
+}
+
+impl ApplicationEntry<'_> {
+    fn webview(&self) -> bool {
+        self.name.eq_ignore_ascii_case("msedgewebview2.exe")
+    }
+
+    fn system_launcher(&self) -> bool {
+        // Windows 外壳、服务及代理会代用户启动相互独立的程序。
+        self.system
+            && [
+                "explorer.exe",
+                "services.exe",
+                "svchost.exe",
+                "runtimebroker.exe",
+                "taskhostw.exe",
+            ]
+            .iter()
+            .any(|name| self.name.eq_ignore_ascii_case(name))
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct ProcessApplication {
+    kind: ProcessType,
+    application: Option<u32>,
+    webview_owner: Option<u32>,
+}
+
+fn process_application(
+    entry: &ApplicationEntry<'_>,
+    all: &[ApplicationEntry<'_>],
+) -> ProcessApplication {
+    let ancestors = || {
+        std::iter::successors(Some(entry), |child| {
+            let parent_pid = child.parent?;
+            let parent = &all[all
+                .binary_search_by_key(&parent_pid, |entry| entry.pid)
+                .ok()?];
+            // 无法校验身份时保留独立分组，避免 PID 复用时把进程关联到其他应用。
+            (parent.creation? <= child.creation?).then_some(parent)
+        })
+        .skip(1)
+        .take(64)
+    };
+    let webview_owner = entry
+        .webview()
+        .then(|| ancestors().find(|parent| !parent.webview()))
+        .flatten();
+    let taskbar_owner = if entry.taskbar && webview_owner.is_none() {
+        Some(entry.pid)
+    } else if entry.system && !entry.taskbar {
+        None
+    } else {
+        ancestors()
+            .take_while(|parent| !parent.system_launcher())
+            .find(|parent| parent.taskbar)
+            .map(|parent| parent.pid)
+            .or(entry.taskbar.then_some(entry.pid))
+    };
+    let kind = if taskbar_owner.is_some() {
+        ProcessType::Application
+    } else if entry.system || webview_owner.is_some_and(|parent| parent.system) {
+        ProcessType::Windows
+    } else {
+        ProcessType::Background
+    };
+    ProcessApplication {
+        kind,
+        application: taskbar_owner.or_else(|| webview_owner.map(|parent| parent.pid)),
+        webview_owner: webview_owner.map(|parent| parent.pid),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ProcessRow {
@@ -614,50 +845,72 @@ pub(super) struct ProcessRow {
     gpu_percent: Option<f64>,
     #[serde(rename = "gpuMemoryMiB", skip_serializing_if = "Option::is_none")]
     gpu_memory_mib: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handle_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    io_bytes_per_second: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_type: Option<ProcessType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    application_pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    webview_owner_pid: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    windows: Vec<TaskbarWindow>,
 }
 
 struct Reading {
     entry: Entry,
-    times: Option<TimedSample>,
+    sample: Option<ProcessSample>,
     memory: Memory,
     gpu: Gpu,
     extra: Extra,
-    program_key: Option<String>,
+    handles: Option<u32>,
+    executable: Executable,
 }
 
 impl Reading {
     fn metadata(entry: Entry, related: bool) -> Self {
-        let times = related
+        let sample = related
             .then(|| open_process(entry.pid))
             .flatten()
             .as_ref()
-            .and_then(process_times);
+            .and_then(|handle| {
+                Some(ProcessSample {
+                    times: process_times(handle)?,
+                    io: None,
+                })
+            });
         Self {
             entry,
-            times,
+            sample,
             memory: Memory::default(),
             gpu: Gpu::default(),
             extra: Extra::default(),
-            program_key: None,
+            handles: None,
+            executable: Executable::default(),
         }
     }
 
     fn measure(
         entry: Entry,
         detail: bool,
-        first: Option<TimedSample>,
+        first: Option<ProcessSample>,
         gpu: Gpu,
         keys: &mut ExecutableKeys,
     ) -> Self {
         let handle = open_process(entry.pid);
         let times = handle.as_ref().and_then(process_times);
-        let program_key = handle
+        let executable = handle
             .as_ref()
             .zip(times)
-            .and_then(|(handle, sample)| keys.get(entry.pid, handle, sample.creation));
+            .map(|(handle, sample)| keys.get(entry.pid, handle, sample.creation))
+            .unwrap_or_default();
         let gpu = if first
             .zip(times)
-            .is_some_and(|(first, second)| first.creation != second.creation)
+            .is_some_and(|(first, second)| first.times.creation != second.creation)
         {
             // GPU 性能计数器只给 PID。采样过程中确认 PID 已复用时，丢弃该次 GPU 读数。
             Gpu::default()
@@ -669,24 +922,42 @@ impl Reading {
             .as_ref()
             .filter(|_| detail)
             .map_or_else(Extra::default, extra);
+        let sample = times.map(|times| ProcessSample {
+            times,
+            io: handle.as_ref().and_then(all_io),
+        });
+        let handles = handle.as_ref().and_then(handle_count);
         Self {
             entry,
-            times,
+            sample,
             memory,
             gpu,
             extra,
-            program_key,
+            handles,
+            executable,
         }
     }
 
-    fn row(&self, first: Option<TimedSample>, parent_pid: Option<u32>, logical: u32) -> ProcessRow {
+    fn row(
+        &self,
+        first: Option<ProcessSample>,
+        parent_pid: Option<u32>,
+        logical: u32,
+        include_processes: bool,
+    ) -> ProcessRow {
         ProcessRow {
             pid: self.entry.pid,
             parent_pid,
             name: self.entry.name.clone(),
-            started_at: self.times.and_then(|sample| identity_text(sample.creation)),
-            program_key: self.program_key.clone(),
-            cpu_percent: cpu_usage(first, self.times, logical),
+            started_at: self
+                .sample
+                .and_then(|sample| identity_text(sample.times.creation)),
+            program_key: self.executable.key.clone(),
+            cpu_percent: cpu_usage(
+                first.map(|sample| sample.times),
+                self.sample.map(|sample| sample.times),
+                logical,
+            ),
             memory_mib: self.memory.private_working_set.or(self.memory.working_set),
             // Windows 的进程 I/O 计数混合磁盘、网络和其他设备，不能拆成磁盘及网络列。
             disk_read_kibps: None,
@@ -694,6 +965,15 @@ impl Reading {
             network_kibps: None,
             gpu_percent: self.gpu.busiest.as_ref().map(|sample| sample.0.min(100.)),
             gpu_memory_mib: self.gpu.dedicated,
+            thread_count: include_processes.then_some(self.entry.threads),
+            handle_count: self.handles.filter(|_| include_processes),
+            io_bytes_per_second: include_processes
+                .then(|| io_rates(first, self.sample).and_then(|rates| rates.total))
+                .flatten(),
+            process_type: None,
+            application_pid: None,
+            webview_owner_pid: None,
+            windows: Vec::new(),
         }
     }
 
@@ -701,7 +981,7 @@ impl Reading {
         &self,
         row: &ProcessRow,
         rows: &[ProcessRow],
-        previous: Option<(TimedSample, (u64, u64))>,
+        previous: Option<ProcessSample>,
     ) -> Value {
         let mut detail = json!(row);
         let parent = row
@@ -711,18 +991,7 @@ impl Reading {
         let children = rows.iter().filter(|item| item.parent_pid == Some(row.pid));
         let count = children.clone().count();
         let names: Vec<_> = children.take(12).map(|item| &item.name).collect();
-        let io_rates = previous
-            .zip(self.times)
-            .zip(self.extra.io)
-            .and_then(|(((first, io_first), latest), io_latest)| {
-                let seconds = comparable_seconds(first, latest)?;
-                let rate = |from: u64, to: u64| {
-                    to.checked_sub(from)
-                        .map(|bytes| bytes as f64 / (seconds * 1024.))
-                };
-                Some((rate(io_first.0, io_latest.0), rate(io_first.1, io_latest.1)))
-            })
-            .unwrap_or_default();
+        let rates = io_rates(previous, self.sample);
         detail["sampledAt"] = json!(
             DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Millis, true)
         );
@@ -732,7 +1001,7 @@ impl Reading {
         detail["user"] = json!(self.extra.user);
         detail["basePriority"] = json!(self.entry.base_priority);
         detail["threads"] = json!(self.entry.threads);
-        detail["handles"] = json!(self.extra.handles);
+        detail["handles"] = json!(self.handles);
         detail["privateMemoryMiB"] = json!(self.memory.private_working_set);
         detail["workingSetMiB"] = json!(self.memory.working_set);
         detail["commitMiB"] = json!(self.memory.private_commit);
@@ -744,8 +1013,18 @@ impl Reading {
         );
         detail["gpuDedicatedMiB"] = json!(self.gpu.dedicated);
         detail["gpuSharedMiB"] = json!(self.gpu.shared);
-        detail["ioReadKiBps"] = json!(io_rates.0);
-        detail["ioWriteKiBps"] = json!(io_rates.1);
+        detail["ioReadKiBps"] = json!(
+            rates
+                .as_ref()
+                .and_then(|rates| rates.read)
+                .map(|value| value / 1024.)
+        );
+        detail["ioWriteKiBps"] = json!(
+            rates
+                .as_ref()
+                .and_then(|rates| rates.write)
+                .map(|value| value / 1024.)
+        );
         detail
     }
 }
@@ -756,8 +1035,8 @@ pub(super) struct ProcessSnapshot {
 }
 
 pub(super) struct ProcessSampler {
-    previous: HashMap<u32, TimedSample>,
-    previous_io: Option<(u32, TimedSample, (u64, u64))>,
+    previous: HashMap<u32, ProcessSample>,
+    windows: Option<WindowSampler>,
     gpu: Option<GpuQuery>,
     gpu_has_previous: bool,
 }
@@ -766,8 +1045,8 @@ impl ProcessSampler {
     pub(super) fn new() -> Self {
         Self {
             previous: HashMap::new(),
-            previous_io: None,
-            gpu: GpuQuery::new(true),
+            windows: None,
+            gpu: GpuQuery::new(),
             gpu_has_previous: false,
         }
     }
@@ -775,8 +1054,10 @@ impl ProcessSampler {
     pub(super) fn pause(&mut self) {
         // 切到不需要进程读数的页面后不跨停采区间计算差值。
         self.previous.clear();
-        self.previous_io = None;
         self.gpu_has_previous = false;
+        if let Some(query) = self.gpu.as_mut() {
+            query.select_shared(false);
+        }
     }
 
     pub(super) fn sample(
@@ -785,11 +1066,19 @@ impl ProcessSampler {
         selected: Option<u32>,
         keys: &mut ExecutableKeys,
     ) -> Result<ProcessSnapshot, Failure> {
+        if include_processes {
+            if self.windows.is_none() {
+                self.windows = WindowSampler::new();
+            }
+            if let Some(window) = &mut self.windows {
+                window.sample();
+            }
+        }
         let entries = process_entries()?;
-        let graphics = self
-            .gpu
-            .as_ref()
-            .and_then(|query| query.read(self.gpu_has_previous));
+        let graphics = self.gpu.as_mut().and_then(|query| {
+            query.select_shared(selected.is_some());
+            query.read(self.gpu_has_previous, selected)
+        });
         self.gpu_has_previous = graphics.is_some();
         let mut graphics = graphics.unwrap_or_default();
         let selected_parent = selected.and_then(|pid| {
@@ -798,7 +1087,7 @@ impl ProcessSampler {
                 .find(|entry| entry.pid == pid)
                 .map(|entry| entry.parent_pid)
         });
-        let all = entries
+        let mut all = entries
             .into_iter()
             .map(|entry| {
                 let pid = entry.pid;
@@ -819,20 +1108,23 @@ impl ProcessSampler {
                 }
             })
             .collect::<Vec<_>>();
-        let previous_io = self
-            .previous_io
-            .filter(|(pid, _, _)| selected == Some(*pid))
-            .map(|(_, times, io)| (times, io));
-        self.previous_io = all
-            .iter()
-            .find(|entry| selected == Some(entry.entry.pid))
-            .and_then(|entry| Some((entry.entry.pid, entry.times?, entry.extra.io?)));
-        let latest = all
-            .iter()
-            .filter_map(|entry| Some((entry.entry.pid, entry.times?)))
-            .collect();
-        let previous = std::mem::replace(&mut self.previous, latest);
-        let mut snapshot = process_snapshot(all, &previous, selected, previous_io);
+        let windows = self
+            .windows
+            .as_mut()
+            .filter(|_| include_processes)
+            .and_then(WindowSampler::sample);
+        let mut snapshot = process_snapshot(
+            &mut all,
+            &self.previous,
+            selected,
+            include_processes,
+            windows,
+        );
+        self.previous.clear();
+        self.previous.extend(
+            all.iter()
+                .filter_map(|entry| Some((entry.entry.pid, entry.sample?))),
+        );
         if !include_processes {
             snapshot.rows.clear();
         }
@@ -840,41 +1132,70 @@ impl ProcessSampler {
     }
 }
 
-pub(super) fn capture(selected: Option<u32>) -> Result<ProcessSnapshot, Failure> {
-    let gpu_query = GpuQuery::start();
+pub(super) fn capture(
+    selected: Option<u32>,
+    include_processes: bool,
+) -> Result<ProcessSnapshot, Failure> {
+    let gpu_query = GpuQuery::start_with_shared_memory(selected.is_some());
     let mut before = HashMap::new();
-    let mut selected_io = None;
     for entry in process_entries()? {
         if let Some(handle) = open_process(entry.pid)
-            && let Some(sample) = process_times(&handle)
+            && let Some(times) = process_times(&handle)
         {
-            before.insert(entry.pid, sample);
-            if selected == Some(entry.pid) {
-                selected_io = all_io(&handle).map(|io| (sample, io));
-            }
+            before.insert(
+                entry.pid,
+                ProcessSample {
+                    times,
+                    io: (include_processes || selected == Some(entry.pid))
+                        .then(|| all_io(&handle))
+                        .flatten(),
+                },
+            );
         }
     }
 
     thread::sleep(INTERVAL);
-    let mut gpu = gpu_query.map_or_else(HashMap::new, |query| query.sample());
+    let mut gpu = gpu_query.map_or_else(HashMap::new, |query| query.sample(selected));
     let mut keys = ExecutableKeys::default();
-    let all = process_entries()?
+    let entries = process_entries()?;
+    let selected_parent = selected.and_then(|pid| {
+        entries
+            .iter()
+            .find(|entry| entry.pid == pid)
+            .map(|entry| entry.parent_pid)
+    });
+    let mut all = entries
         .into_iter()
         .map(|entry| {
             let detail = selected == Some(entry.pid);
             let first = before.get(&entry.pid).copied();
             let graphics = gpu.remove(&entry.pid).unwrap_or_default();
-            Reading::measure(entry, detail, first, graphics, &mut keys)
+            if include_processes || detail {
+                Reading::measure(entry, detail, first, graphics, &mut keys)
+            } else {
+                // 详情单次查询仍保留父子关系及已有 PID 防复用校验。
+                let related =
+                    selected_parent == Some(entry.pid) || selected == Some(entry.parent_pid);
+                Reading::metadata(entry, related)
+            }
         })
-        .collect();
-    Ok(process_snapshot(all, &before, selected, selected_io))
+        .collect::<Vec<_>>();
+    let windows = include_processes.then(process_windows::capture);
+    Ok(process_snapshot(
+        &mut all,
+        &before,
+        selected,
+        include_processes,
+        windows.as_ref(),
+    ))
 }
 
 fn process_snapshot(
-    mut all: Vec<Reading>,
-    before: &HashMap<u32, TimedSample>,
+    all: &mut [Reading],
+    before: &HashMap<u32, ProcessSample>,
     selected: Option<u32>,
-    selected_io: Option<(TimedSample, (u64, u64))>,
+    include_processes: bool,
+    windows: Option<&TaskbarWindows>,
 ) -> ProcessSnapshot {
     let logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
     all.sort_unstable_by_key(|item| item.entry.pid);
@@ -884,12 +1205,12 @@ fn process_snapshot(
             (
                 item.entry.pid,
                 item.entry.parent_pid,
-                item.times.map(|sample| sample.creation),
+                item.sample.map(|sample| sample.times.creation),
             )
         })
         .collect::<Vec<_>>();
     let parents = parents(&links);
-    let rows = all
+    let mut rows = all
         .iter()
         .map(|item| {
             let pid = item.entry.pid;
@@ -897,13 +1218,42 @@ fn process_snapshot(
                 before.get(&pid).copied(),
                 parents.get(&pid).copied(),
                 logical,
+                include_processes,
             )
         })
         .collect::<Vec<_>>();
     let detail = selected.and_then(|pid| {
         let selected = rows.binary_search_by_key(&pid, |row| row.pid).ok()?;
-        Some(all[selected].details(&rows[selected], &rows, selected_io))
+        Some(all[selected].details(&rows[selected], &rows, before.get(&pid).copied()))
     });
+    if include_processes {
+        let window_rows = |item: &Reading| {
+            windows.map_or(&[][..], |windows| {
+                windows.for_process(
+                    item.entry.pid,
+                    item.sample.map(|sample| sample.times.creation),
+                )
+            })
+        };
+        let applications = all
+            .iter()
+            .map(|item| ApplicationEntry {
+                pid: item.entry.pid,
+                parent: parents.get(&item.entry.pid).copied(),
+                creation: item.sample.map(|sample| sample.times.creation),
+                name: &item.entry.name,
+                taskbar: !window_rows(item).is_empty(),
+                system: system_process(&item.entry, &item.executable),
+            })
+            .collect::<Vec<_>>();
+        for ((row, item), app) in rows.iter_mut().zip(all.iter()).zip(&applications) {
+            let result = process_application(app, &applications);
+            row.process_type = Some(result.kind);
+            row.application_pid = result.application;
+            row.webview_owner_pid = result.webview_owner;
+            row.windows = window_rows(item).to_vec();
+        }
+    }
     ProcessSnapshot { rows, detail }
 }
 
@@ -964,17 +1314,19 @@ mod tests {
                 threads: 3,
                 base_priority: 8,
             },
-            times: None,
+            sample: None,
             memory: Memory::default(),
             gpu: Gpu::default(),
             extra: Extra::default(),
-            program_key: None,
+            handles: None,
+            executable: Executable::default(),
         };
-        let row = unavailable.row(None, Some(8), 8);
+        let row = unavailable.row(None, Some(8), 8, true);
         let detail = unavailable.details(&row, &[], None);
         assert_eq!(detail["pid"], 9);
         assert_eq!(detail["parentPid"], 8);
         assert_eq!(detail["threads"], 3);
+        assert_eq!(detail["threadCount"], 3);
         for field in [
             "path",
             "user",
@@ -985,8 +1337,161 @@ mod tests {
             "networkKiBps",
             "gpuPercent",
             "startedAt",
+            "handleCount",
+            "ioBytesPerSecond",
         ] {
             assert!(detail[field].is_null(), "{field}");
+        }
+    }
+
+    #[test]
+    fn process_counters_include_toolhelp_threads_kernel_handles_and_all_io() {
+        let pid = std::process::id();
+        let current = process_entries()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.pid == pid)
+            .unwrap();
+        let mut keys = ExecutableKeys::default();
+        let measured = Reading::measure(current, false, None, Gpu::default(), &mut keys);
+        let row = measured.row(None, None, 1, true);
+        assert!(row.thread_count.is_some_and(|count| count > 0));
+        assert!(row.handle_count.is_some_and(|count| count > 0));
+        assert!(measured.sample.and_then(|sample| sample.io).is_some());
+        assert!(row.io_bytes_per_second.is_none());
+    }
+
+    #[test]
+    fn io_counts_read_write_and_other_bytes_only_for_a_valid_interval() {
+        let at = Instant::now();
+        let first = ProcessSample {
+            times: TimedSample {
+                creation: 14,
+                cpu: 0,
+                at,
+            },
+            io: Some(IoBytes {
+                read: 10,
+                write: 20,
+                other: 30,
+            }),
+        };
+        let mut latest = ProcessSample {
+            times: TimedSample {
+                at: at + Duration::from_secs(2),
+                ..first.times
+            },
+            io: Some(IoBytes {
+                read: 60,
+                write: 30,
+                other: 70,
+            }),
+        };
+        let rates = io_rates(Some(first), Some(latest)).unwrap();
+        assert_eq!(rates.read, Some(25.));
+        assert_eq!(rates.write, Some(5.));
+        assert_eq!(rates.total, Some(50.));
+        latest.io.as_mut().unwrap().other = 29;
+        assert!(io_rates(Some(first), Some(latest)).unwrap().total.is_none());
+        latest.times.creation += 1;
+        assert!(io_rates(Some(first), Some(latest)).is_none());
+        assert!(io_rates(None, Some(latest)).is_none());
+    }
+
+    #[test]
+    fn windows_processes_use_the_actual_system_directory_and_kernel_identities() {
+        let system_root = r"x:\windows";
+        assert!(system_image(
+            r"X:\Windows\SYSTEM32\Component.exe",
+            system_root
+        ));
+        assert!(system_image(r"X:\Windows\shell.exe", system_root));
+        assert!(system_image(
+            r"\\?\X:\Windows\SystemApps\Component.exe",
+            system_root
+        ));
+        assert!(!system_image(
+            r"X:\Windows-Sample\System32\Component.exe",
+            system_root
+        ));
+        assert!(!system_image(
+            r"X:\Windows\UserFixture\Component.exe",
+            system_root
+        ));
+        for (pid, name) in [
+            (0, "Idle"),
+            (4, "System"),
+            (5, "Registry"),
+            (6, "Memory Compression"),
+            (7, "svchost.exe"),
+        ] {
+            let entry = Entry {
+                pid,
+                name: name.into(),
+                parent_pid: 0,
+                threads: 1,
+                base_priority: 0,
+            };
+            assert!(system_process(&entry, &Executable::default()));
+        }
+    }
+
+    #[test]
+    fn application_groups_keep_taskbar_apps_helpers_and_windows_distinct() {
+        let fixture = |pid, parent, name, taskbar, system| ApplicationEntry {
+            pid,
+            parent,
+            creation: Some(u64::from(pid)),
+            name,
+            taskbar,
+            system,
+        };
+        let all = [
+            fixture(10, None, "explorer.exe", true, true),
+            fixture(11, Some(10), "fixture-background.exe", false, false),
+            fixture(12, Some(10), "fixture-app.exe", true, false),
+            fixture(13, Some(12), "fixture-helper.exe", false, false),
+            fixture(14, Some(12), "fixture-system.exe", false, true),
+            fixture(15, Some(12), "fixture-independent.exe", true, false),
+        ];
+        let classify = |index| process_application(&all[index], &all);
+        assert_eq!(classify(0).kind, ProcessType::Application);
+        assert_eq!(classify(1).kind, ProcessType::Background);
+        assert_eq!(classify(1).application, None);
+        assert_eq!(classify(2).application, Some(12));
+        assert_eq!(classify(3).application, Some(12));
+        assert_eq!(classify(4).kind, ProcessType::Windows);
+        assert_eq!(classify(5).application, Some(15));
+    }
+
+    #[test]
+    fn webview_owner_is_the_nearest_verified_non_webview_ancestor() {
+        let fixture = |pid, parent, creation, name, taskbar| ApplicationEntry {
+            pid,
+            parent,
+            creation,
+            name,
+            taskbar,
+            system: false,
+        };
+        let all = [
+            fixture(20, None, Some(100), "fixture-app.exe", true),
+            fixture(21, Some(20), Some(110), "fixture-helper.exe", false),
+            fixture(22, Some(21), Some(120), "msedgewebview2.exe", false),
+            fixture(23, Some(22), Some(130), "MSEDGEWEBVIEW2.EXE", false),
+            fixture(24, Some(20), Some(70), "msedgewebview2.exe", false),
+            fixture(25, Some(20), None, "msedgewebview2.exe", false),
+        ];
+        for entry in [&all[2], &all[3]] {
+            let result = process_application(entry, &all);
+            assert_eq!(result.webview_owner, Some(21));
+            assert_eq!(result.application, Some(20));
+            assert_eq!(result.kind, ProcessType::Application);
+        }
+        for entry in [&all[4], &all[5]] {
+            let result = process_application(entry, &all);
+            assert_eq!(result.webview_owner, None);
+            assert_eq!(result.application, None);
         }
     }
 

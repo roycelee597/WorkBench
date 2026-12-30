@@ -394,6 +394,39 @@ mod tests {
     }
 
     #[test]
+    fn window_metadata_and_live_counters_fit_the_existing_process_chunks() {
+        let rows = (0..12)
+            .map(|pid| {
+                let windows = (0..32)
+                    .map(|number| json!({"id":number.to_string(), "title": "界".repeat(256)}))
+                    .collect::<Vec<_>>();
+                json!({
+                    "pid": pid, "threadCount": 16, "handleCount": 223,
+                    "ioBytesPerSecond": 19234.5, "processType": "application",
+                    "applicationPid": pid, "windows": windows,
+                })
+            })
+            .collect();
+        let pages = row_pages("processes", 45, rows).unwrap();
+        assert!(pages.len() > 1);
+        let mut pids = Vec::new();
+        for (index, page) in pages.iter().enumerate() {
+            assert!(page.len() < MAX_LINE);
+            let frame: Value = serde_json::from_slice(page).unwrap();
+            assert_eq!(frame["seq"], 45);
+            assert_eq!(frame["index"], index);
+            for row in frame["rows"].as_array().unwrap() {
+                assert_eq!(row["windows"].as_array().unwrap().len(), 32);
+                assert_eq!(row["threadCount"], 16);
+                assert_eq!(row["handleCount"], 223);
+                assert_eq!(row["ioBytesPerSecond"], 19234.5);
+                pids.push(row["pid"].as_u64().unwrap());
+            }
+        }
+        assert_eq!(pids, (0..12).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn eof_stops_running_session_and_releases_its_sampler() {
         struct Sampler<'a>(&'a Cell<bool>);
         impl Sampler<'_> {

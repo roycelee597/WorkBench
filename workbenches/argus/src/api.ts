@@ -6,6 +6,7 @@ import {
   type ProgramMetadataTarget,
   type MonitorSessionOptions,
 } from "@workbench/sdk";
+import type { ProcessPreferences } from "./views/monitor-data";
 
 export type { MonitorSessionOptions, ProgramMetadataTarget } from "@workbench/sdk";
 
@@ -16,6 +17,9 @@ export interface ProgramMetadataItem {
   programKey?: string | undefined;
   description?: string | undefined;
   publisher?: string | undefined;
+  fileVersion?: string | undefined;
+  imagePath?: string | undefined;
+  architecture?: string | undefined;
   png?: string | undefined;
 }
 
@@ -36,9 +40,16 @@ export interface ArgusRealtimeApi {
 export interface ArgusApi {
   request(input: ArgusRequest, signal: AbortSignal): Promise<ArgusResponse>;
   realtime?: ArgusRealtimeApi;
+  processPreferences?: ProcessPreferenceStorage;
+}
+
+export interface ProcessPreferenceStorage {
+  read(): Promise<unknown>;
+  write(preferences: ProcessPreferences): Promise<unknown>;
 }
 
 const sdk = createWorkbenchSdk();
+const processPreferencesKey = "process-view-preferences";
 
 export function waitForEngine(delay: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -70,6 +81,10 @@ async function cancelTask(taskId: string) {
 }
 
 export const argusApi: ArgusApi = {
+  processPreferences: {
+    read: () => sdk.storage.get(processPreferencesKey),
+    write: (preferences) => sdk.storage.set(processPreferencesKey, { ...preferences }),
+  },
   realtime: {
     configure: (options) => sdk.engine.setMonitorSession(options),
     subscribe: (listener) => sdk.engine.onMonitorSample(listener),

@@ -4,7 +4,8 @@ import { Button, Tabs, TabsContent, TabsList, TabsTrigger } from "@workbench/ui"
 import { argusApi, type ArgusApi } from "./api";
 import { ProgramMetadataProvider } from "./program-metadata";
 import { useMonitor } from "./use-monitor";
-import { initialMonitorOptions, MonitorView, type MonitorPage } from "./views";
+import { useMonitorOptions } from "./use-monitor-options";
+import { MonitorView, type MonitorPage } from "./views";
 import { ConnectionsView } from "./views/ConnectionsView";
 import { LiveChartVisibility } from "./views/live-chart-visibility";
 import { useLiveSamples } from "./views/use-live-samples";
@@ -20,7 +21,7 @@ const tabs = [
 
 export function ArgusWorkbench({ api = argusApi }: { api?: ArgusApi }) {
   const [page, setPage] = useState<MonitorPage>("processes");
-  const [options, setOptions] = useState(initialMonitorOptions);
+  const { options, changeOptions } = useMonitorOptions(api.processPreferences);
   const monitor = useMonitor(api, page, options);
   const { failure, loading, data, refresh } = monitor;
   const samples = useLiveSamples(monitor.liveData, monitor.liveIntervalMs);
@@ -89,7 +90,7 @@ export function ArgusWorkbench({ api = argusApi }: { api?: ArgusApi }) {
                   data={data}
                   samples={samples}
                   options={options}
-                  onOptionsChange={(next) => setOptions((previous) => ({ ...previous, ...next }))}
+                  onOptionsChange={changeOptions}
                 />
               </div>
             ) : null}

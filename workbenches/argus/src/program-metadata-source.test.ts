@@ -34,7 +34,16 @@ it("通过已有会话收齐程序信息，排除迟到和不属于请求的条�
     requestId,
     index: 0,
     last: false,
-    items: [{ target: process, description: "示例程序" }],
+    items: [
+      {
+        target: process,
+        description: "示例程序",
+        publisher: "合成公司",
+        fileVersion: "1.2.3.4",
+        imagePath: "合成目录/示例.exe",
+        architecture: "x64",
+      },
+    ],
   };
   listener?.({ sessionId: "previous", frame: head });
   listener?.({ sessionId: "current", frame: { ...head, requestId: "previous" } });
@@ -51,7 +60,14 @@ it("通过已有会话收齐程序信息，排除迟到和不属于请求的条�
   expect(settled).not.toHaveBeenCalled();
   listener?.({ sessionId: "current", frame: head });
   await expect(response).resolves.toEqual([
-    { target: process, description: "示例程序" },
+    {
+      target: process,
+      description: "示例程序",
+      publisher: "合成公司",
+      fileVersion: "1.2.3.4",
+      imagePath: "合成目录/示例.exe",
+      architecture: "x64",
+    },
     { target: startup },
   ]);
   expect(fallback).not.toHaveBeenCalled();

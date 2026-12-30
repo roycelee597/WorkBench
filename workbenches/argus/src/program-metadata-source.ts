@@ -25,6 +25,9 @@ const items = z
         .optional(),
       description: z.string().max(512).optional(),
       publisher: z.string().max(512).optional(),
+      fileVersion: z.string().max(512).optional(),
+      imagePath: z.string().max(32_768).optional(),
+      architecture: z.string().max(24).optional(),
       png: z
         .string()
         .max(32_768)
