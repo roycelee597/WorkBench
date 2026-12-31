@@ -7,6 +7,9 @@ license = "MIT"
 description = "WorkBench 系统监控的本机采样和历史查询引擎"
 autobins = false
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [[bin]]
 name = "argus-engine"
 path = "src/main.rs"
@@ -36,6 +39,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security_Authorization",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
+  "Win32_System_ApplicationInstallationAndServicing",
   "Win32_System_Com",
   "Win32_System_Diagnostics_Etw",
   "Win32_System_Diagnostics_ToolHelp",

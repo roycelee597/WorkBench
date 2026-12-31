@@ -14,8 +14,8 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_SUCCESS, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID,
-            WAIT_OBJECT_0, WAIT_TIMEOUT,
+            CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, GetLastError, HANDLE,
+            INVALID_HANDLE_VALUE, LUID, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{
             AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
@@ -31,8 +31,8 @@ use windows_sys::{
                 EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE,
                 EVENT_TRACE_SYSTEM_LOGGER_MODE, EVENT_TRACE_TYPE_IO_READ,
                 EVENT_TRACE_TYPE_IO_WRITE, OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD,
-                PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, StartTraceW,
-                WNODE_FLAG_TRACED_GUID,
+                PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, QueryAllTracesW,
+                StartTraceW, WNODE_FLAG_TRACED_GUID,
             },
             Performance::QueryPerformanceFrequency,
             SystemInformation::GetSystemTimePreciseAsFileTime,
@@ -47,6 +47,11 @@ use windows_sys::{
 };
 
 const DISK_IO: GUID = GUID::from_u128(0x3d6fa8d4_fe05_11d0_9dda_00c04fd7ba7c);
+const TRACE_MODE: u32 = EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_REAL_TIME_MODE;
+const TRACE_FLAGS: u32 = EVENT_TRACE_FLAG_DISK_IO | EVENT_TRACE_FLAG_NO_SYSCONFIG;
+const TRACE_TEXT_CAPACITY: usize = 1025;
+const DEFAULT_TRACE_LIMIT: u32 = 64;
+const MAX_TRACE_LIMIT: u32 = 256;
 const HUNDRED_NS_PER_SECOND: u128 = 10_000_000;
 const MAX_THREAD_WINDOWS: usize = 8192;
 
@@ -107,20 +112,123 @@ fn win32_result(code: u32) -> io::Result<()> {
 #[repr(C)]
 struct TraceProperties {
     value: EVENT_TRACE_PROPERTIES,
-    logger_name: [u16; 256],
+    logger_name: [u16; TRACE_TEXT_CAPACITY],
+    logfile_name: [u16; TRACE_TEXT_CAPACITY],
 }
 
 impl TraceProperties {
-    fn new(guid: GUID) -> Self {
+    fn blank() -> Self {
         let mut properties = Self {
             value: EVENT_TRACE_PROPERTIES::default(),
-            logger_name: [0; 256],
+            logger_name: [0; TRACE_TEXT_CAPACITY],
+            logfile_name: [0; TRACE_TEXT_CAPACITY],
         };
         properties.value.Wnode.BufferSize = mem::size_of::<Self>() as u32;
-        properties.value.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-        properties.value.Wnode.Guid = guid;
         properties.value.LoggerNameOffset = mem::offset_of!(Self, logger_name) as u32;
         properties
+    }
+
+    fn new(guid: GUID) -> Self {
+        let mut properties = Self::blank();
+        properties.value.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        properties.value.Wnode.Guid = guid;
+        properties
+    }
+
+    fn query() -> Self {
+        let mut properties = Self::blank();
+        properties.value.LogFileNameOffset = mem::offset_of!(Self, logfile_name) as u32;
+        properties
+    }
+
+    fn name(&self) -> &[u16] {
+        self.logger_name
+            .split(|unit| *unit == 0)
+            .next()
+            .unwrap_or_default()
+    }
+
+    fn recovery_handle(&self, instance: &str) -> Option<CONTROLTRACE_HANDLE> {
+        if self.value.LogFileMode & TRACE_MODE != TRACE_MODE
+            || self.value.EnableFlags & !EVENT_TRACE_FLAG_NO_SYSCONFIG != EVENT_TRACE_FLAG_DISK_IO
+            || self.logfile_name[0] != 0
+            || !self
+                .name()
+                .iter()
+                .copied()
+                .eq(trace_name(instance, self.value.Wnode.Guid).encode_utf16())
+        {
+            return None;
+        }
+        // QueryAllTracesW 返回的 HistoricalContext 是当前会话的句柄。
+        let value = unsafe { self.value.Wnode.Anonymous1.HistoricalContext };
+        (!matches!(value, 0 | u64::MAX)).then_some(CONTROLTRACE_HANDLE { Value: value })
+    }
+}
+
+fn trace_name(instance: &str, guid: GUID) -> String {
+    format!(
+        "WorkBench.DiskIO.{instance}.{:08x}{:04x}{:04x}{:016x}",
+        guid.data1,
+        guid.data2,
+        guid.data3,
+        u64::from_be_bytes(guid.data4)
+    )
+}
+
+fn query_trace_sessions(limit: u32) -> (u32, u32, Vec<TraceProperties>) {
+    let mut sessions = (0..limit)
+        .map(|_| TraceProperties::query())
+        .collect::<Vec<_>>();
+    let mut pointers = sessions
+        .iter_mut()
+        .map(|entry| &mut entry.value as *mut _)
+        .collect::<Vec<_>>();
+    let mut count = 0;
+    let status = unsafe { QueryAllTracesW(pointers.as_mut_ptr(), limit, &mut count) };
+    sessions.truncate(count.min(limit) as usize);
+    (status, count, sessions)
+}
+
+fn stop_orphaned_sessions(instance: &str) {
+    // SCM 保证本实例只有一个服务进程。只处理本实例上次意外退出遗留的会话。
+    let (mut status, count, mut sessions) = query_trace_sessions(DEFAULT_TRACE_LIMIT);
+    if status == ERROR_MORE_DATA && count > DEFAULT_TRACE_LIMIT {
+        (status, _, sessions) = query_trace_sessions(count.min(MAX_TRACE_LIMIT));
+    }
+    if !matches!(status, ERROR_SUCCESS | ERROR_MORE_DATA) {
+        return;
+    }
+    for previous in sessions {
+        let Some(handle) = previous.recovery_handle(instance) else {
+            continue;
+        };
+        // 枚举到执行之间会话可能已结束或句柄已复用，停止前再次核对同一条会话。
+        let mut current = TraceProperties::query();
+        let queried = unsafe {
+            ControlTraceW(
+                handle,
+                null(),
+                &mut current.value,
+                EVENT_TRACE_CONTROL_QUERY,
+            )
+        };
+        if queried == ERROR_SUCCESS
+            && current
+                .recovery_handle(instance)
+                .is_some_and(|current| current.Value == handle.Value)
+            && current.name() == previous.name()
+        {
+            let mut properties = TraceProperties::new(current.value.Wnode.Guid);
+            unsafe {
+                ControlTraceW(
+                    handle,
+                    current.logger_name.as_ptr(),
+                    &mut properties.value,
+                    EVENT_TRACE_CONTROL_STOP,
+                );
+            }
+        }
     }
 }
 
@@ -138,18 +246,13 @@ impl TraceSession {
                 "追踪实例标识无效",
             ));
         }
+        stop_orphaned_sessions(instance);
         let mut guid = GUID::default();
         if unsafe { CoCreateGuid(&mut guid) } < 0 {
             return Err(io::Error::other("无法生成磁盘追踪标识"));
         }
         // 每次启动有独立名称和 GUID，不使用全局 NT Kernel Logger。
-        let label = format!(
-            "WorkBench.DiskIO.{instance}.{:08x}{:04x}{:04x}{:016x}",
-            guid.data1,
-            guid.data2,
-            guid.data3,
-            u64::from_be_bytes(guid.data4)
-        );
+        let label = trace_name(instance, guid);
         let name = label.encode_utf16().chain([0]).collect::<Vec<_>>();
         let mut properties = TraceProperties::new(guid);
         properties.value.Wnode.ClientContext = 1;
@@ -157,8 +260,8 @@ impl TraceSession {
         properties.value.MinimumBuffers = 4;
         properties.value.MaximumBuffers = 64;
         properties.value.FlushTimer = 1;
-        properties.value.LogFileMode = EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_REAL_TIME_MODE;
-        properties.value.EnableFlags = EVENT_TRACE_FLAG_DISK_IO | EVENT_TRACE_FLAG_NO_SYSCONFIG;
+        properties.value.LogFileMode = TRACE_MODE;
+        properties.value.EnableFlags = TRACE_FLAGS;
         let mut handle = CONTROLTRACE_HANDLE::default();
         win32_result(unsafe { StartTraceW(&mut handle, name.as_ptr(), &mut properties.value) })?;
         Ok(Self {
@@ -600,6 +703,66 @@ impl Drop for Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EXAMPLE_GUID: GUID = GUID::from_u128(0x11223344_5566_4788_99aa_bbccddeeff00);
+
+    fn trace_fixture(instance: &str) -> TraceProperties {
+        let mut entry = TraceProperties::query();
+        entry.value.Wnode.Guid = EXAMPLE_GUID;
+        entry.value.Wnode.Anonymous1.HistoricalContext = 17;
+        entry.value.LogFileMode = TRACE_MODE;
+        entry.value.EnableFlags = TRACE_FLAGS;
+        for (unit, expected) in entry
+            .logger_name
+            .iter_mut()
+            .zip(trace_name(instance, EXAMPLE_GUID).encode_utf16())
+        {
+            *unit = expected;
+        }
+        entry
+    }
+
+    #[test]
+    fn recovers_only_traces_named_for_the_same_complete_instance_and_guid() {
+        let formal = "com.royce.workbench";
+        let isolated = "com.royce.workbench.cs2-check-disk01";
+        let neighboring = "com.royce.workbench.cs2-check-disk010";
+        let mut entry = trace_fixture(isolated);
+        assert_eq!(
+            trace_name(formal, EXAMPLE_GUID),
+            "WorkBench.DiskIO.com.royce.workbench.112233445566478899aabbccddeeff00"
+        );
+        assert_eq!(
+            entry.recovery_handle(isolated).map(|handle| handle.Value),
+            Some(17)
+        );
+        assert!(trace_fixture(formal).recovery_handle(formal).is_some());
+        assert!(trace_fixture(formal).recovery_handle(isolated).is_none());
+        assert!(entry.recovery_handle(formal).is_none());
+        assert!(entry.recovery_handle(neighboring).is_none());
+        entry.value.Wnode.Guid = GUID::from_u128(1);
+        assert!(entry.recovery_handle(isolated).is_none());
+    }
+
+    #[test]
+    fn skips_unknown_trace_modes_flags_destinations_and_invalid_handles() {
+        let instance = "com.royce.workbench";
+        let mut entry = trace_fixture(instance);
+        entry.value.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        assert!(entry.recovery_handle(instance).is_none());
+        entry.value.LogFileMode = TRACE_MODE;
+        entry.value.EnableFlags = 0;
+        assert!(entry.recovery_handle(instance).is_none());
+        entry.value.EnableFlags = TRACE_FLAGS | 1;
+        assert!(entry.recovery_handle(instance).is_none());
+        entry.value.EnableFlags = EVENT_TRACE_FLAG_DISK_IO;
+        entry.logfile_name[0] = u16::from(b'x');
+        assert!(entry.recovery_handle(instance).is_none());
+        entry.logfile_name[0] = 0;
+        assert!(entry.recovery_handle(instance).is_some());
+        entry.value.Wnode.Anonymous1.HistoricalContext = 0;
+        assert!(entry.recovery_handle(instance).is_none());
+    }
 
     fn fixture(pointer_width: usize, bytes: u32, ticks: u64, tid: u32) -> Vec<u8> {
         let offset = 24 + pointer_width * 2;

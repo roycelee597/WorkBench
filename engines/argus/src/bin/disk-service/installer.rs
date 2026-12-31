@@ -1,4 +1,4 @@
-use argus_engine::disk_ipc::{
+use crate::disk_ipc::{
     INSTALL_MARKER, SERVICE_BINARY,
     identity::{format_install_marker, parse_install_marker},
     installed_directory,
@@ -34,14 +34,14 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{
+use super::{
     Identity,
     security::{self, Descriptor, MAX_IMAGE, MAX_MARKER, wide},
 };
 
 const BUILTIN_USERS: &str = "S-1-5-32-545";
 
-pub(super) enum Failure {
+pub enum Failure {
     System(io::Error),
     Conflict,
 }
@@ -53,7 +53,7 @@ impl From<io::Error> for Failure {
 }
 
 impl Failure {
-    pub(super) fn status(&self) -> u32 {
+    pub fn status(&self) -> u32 {
         match self {
             Self::System(error) => error
                 .raw_os_error()
@@ -348,7 +348,7 @@ fn create_service(manager: &Service, identity: &Identity, image: &str) -> io::Re
     Service::new(service)
 }
 
-pub(super) fn install(identity: &Identity, expected: &str) -> Result<()> {
+pub fn install(identity: &Identity, expected: &str) -> Result<()> {
     // 主程序在 UAC 前固定来源句柄。本进程重新读取自身并校验官方包登记的摘要。
     let source = security::read_file(&env::current_exe()?, None, MAX_IMAGE)?;
     if !source.starts_with(b"MZ") || security::sha256(&source)? != expected {
@@ -426,7 +426,7 @@ fn uninstall_owner(instance: &str, service_name: &str, owner: Option<&str>) -> R
         }
         Err(error) => return Err(error.into()),
     };
-    // MSI 是计算机级卸载，由可信安装标记恢复原用户。常规操作仍按输入的当前用户校验。
+    // 安装包完整卸载由可信安装标记恢复原用户。应用内操作仍按当前用户校验。
     let stored_owner;
     let owner = match owner {
         Some(owner) => owner,
@@ -476,17 +476,17 @@ fn uninstall_owner(instance: &str, service_name: &str, owner: Option<&str>) -> R
     Ok(())
 }
 
-pub(super) fn uninstall(identity: &Identity) -> Result<()> {
+pub fn uninstall(identity: &Identity) -> Result<()> {
     uninstall_owner(&identity.instance, &identity.name, Some(&identity.owner))
 }
 
-pub(super) fn uninstall_package() -> Result<()> {
+pub fn uninstall_package() -> Result<()> {
     const INSTANCE: &str = "com.royce.workbench";
     const SERVICE: &str = "WorkBenchDisk.com.royce.workbench";
     uninstall_owner(INSTANCE, SERVICE, None)
 }
 
-pub(super) fn verify_running_image(identity: &Identity) -> Result<()> {
+pub fn verify_running_image(identity: &Identity) -> Result<()> {
     let location = Location::get(&identity.instance)?;
     let _program = security::pin_program_files(&location.program_files)?;
     let _root = security::open_dir(&location.root, Some(BUILTIN_USERS), false)?;

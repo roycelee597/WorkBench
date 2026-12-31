@@ -20,9 +20,9 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
-        ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
-        INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        CloseHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
+        ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Globalization::{CSTR_EQUAL, CompareStringOrdinal},
     Security::{
@@ -473,12 +473,7 @@ impl Client {
 
 fn verify_image(pid: u32, expected: &Path) -> io::Result<()> {
     let process =
-        match Handle::from_raw(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }) {
-            Ok(process) => process,
-            // 普通用户可能无法打开 SYSTEM 进程。调用方已核对 SCM PID 和受保护的安装标记。
-            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => return Ok(()),
-            Err(error) => return Err(error),
-        };
+        Handle::from_raw(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
     let mut path = vec![0; 32_768];
     let mut count = path.len() as u32;
     if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut count) } == 0 {
@@ -515,6 +510,15 @@ mod tests {
             0
         );
         assert!(pipe_sddl("S-1-5-21-1-2-3-4)(A;;GA;;;WD)").is_err());
+    }
+
+    #[test]
+    fn process_image_validation_requires_an_open_process_and_an_exact_path() {
+        let image = std::env::current_exe().unwrap();
+        let id = std::process::id();
+        assert!(verify_image(id, &image).is_ok());
+        assert!(verify_image(id, &image.with_file_name("not-the-test-image.exe")).is_err());
+        assert!(verify_image(0, &image).is_err());
     }
 
     #[test]

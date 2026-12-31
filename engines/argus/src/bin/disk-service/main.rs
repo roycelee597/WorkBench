@@ -3,9 +3,7 @@
 #[cfg(windows)]
 mod etw;
 #[cfg(windows)]
-mod installer;
-#[cfg(windows)]
-mod security;
+use argus_engine::disk_service::{self, Failure, Identity};
 
 #[cfg(windows)]
 use std::{
@@ -31,27 +29,6 @@ use windows_sys::{
     },
     core::PWSTR,
 };
-
-#[cfg(windows)]
-struct Identity {
-    instance: String,
-    owner: String,
-    name: String,
-}
-
-#[cfg(windows)]
-impl Identity {
-    fn new(instance: &str, owner: &str) -> Option<Self> {
-        if !argus_engine::disk_ipc::valid_owner_sid(owner) {
-            return None;
-        }
-        Some(Self {
-            instance: instance.to_owned(),
-            owner: owner.to_owned(),
-            name: argus_engine::disk_ipc::service_name(instance)?,
-        })
-    }
-}
 
 #[cfg(windows)]
 enum Action<'a> {
@@ -116,7 +93,7 @@ unsafe extern "system" fn service_main(argc: u32, _: *mut PWSTR) {
     let Some(identity) = SERVICE.get() else {
         return;
     };
-    let name = security::wide(&identity.name);
+    let name = disk_service::wide(identity.name());
     let handle = unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), null_mut()) };
     if handle.is_null() {
         return;
@@ -127,11 +104,20 @@ unsafe extern "system" fn service_main(argc: u32, _: *mut PWSTR) {
         report(handle, SERVICE_STOPPED, 0, ERROR_INVALID_PARAMETER);
         return;
     }
-    if let Err(error) = installer::verify_running_image(identity) {
+    if let Err(error) = disk_service::verify_running_image(identity) {
         report(handle, SERVICE_STOPPED, 0, error.status());
         return;
     }
-    let collector = match etw::Collector::start(&identity.instance) {
+    if let Err(error) = disk_service::authorize_image_query(identity.owner()) {
+        report(
+            handle,
+            SERVICE_STOPPED,
+            0,
+            error.raw_os_error().unwrap_or(ERROR_GEN_FAILURE as i32) as u32,
+        );
+        return;
+    }
+    let collector = match etw::Collector::start(identity.instance()) {
         Ok(collector) => collector,
         Err(_) => {
             report(handle, SERVICE_STOPPED, 0, ERROR_GEN_FAILURE);
@@ -142,7 +128,7 @@ unsafe extern "system" fn service_main(argc: u32, _: *mut PWSTR) {
         return;
     }
     let result =
-        argus_engine::disk_ipc::serve(&identity.instance, &identity.owner, &STOPPING, || {
+        argus_engine::disk_ipc::serve(identity.instance(), identity.owner(), &STOPPING, || {
             collector.snapshot()
         });
     report(handle, SERVICE_STOP_PENDING, 4_000, ERROR_SUCCESS);
@@ -160,10 +146,10 @@ unsafe extern "system" fn service_main(argc: u32, _: *mut PWSTR) {
 }
 
 #[cfg(windows)]
-fn dispatch(identity: Identity) -> Result<(), installer::Failure> {
-    let mut name = security::wide(&identity.name);
+fn dispatch(identity: Identity) -> Result<(), Failure> {
+    let mut name = disk_service::wide(identity.name());
     if SERVICE.set(identity).is_err() {
-        return Err(installer::Failure::Conflict);
+        return Err(Failure::Conflict);
     }
     let table = [
         SERVICE_TABLE_ENTRYW {
@@ -187,16 +173,16 @@ fn main() -> std::process::ExitCode {
         .collect();
     let action = args.as_deref().and_then(parse);
     let result = match action {
-        Some(Action::Install(identity, digest)) => installer::install(&identity, digest),
-        Some(Action::Uninstall(identity)) => installer::uninstall(&identity),
-        Some(Action::UninstallPackage) => installer::uninstall_package(),
+        Some(Action::Install(identity, digest)) => disk_service::install(&identity, digest),
+        Some(Action::Uninstall(identity)) => disk_service::uninstall(&identity),
+        Some(Action::UninstallPackage) => disk_service::uninstall_package(),
         Some(Action::Serve(identity)) => dispatch(identity),
         None => return 2.into(),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(installer::Failure::Conflict) => 4.into(),
-        Err(installer::Failure::System(_)) => 3.into(),
+        Err(Failure::Conflict) => 4.into(),
+        Err(Failure::System(_)) => 3.into(),
     }
 }
 

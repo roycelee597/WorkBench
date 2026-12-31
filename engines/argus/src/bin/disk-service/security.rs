@@ -19,7 +19,9 @@ use windows_sys::Win32::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
         Authorization::{
             ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
-            GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+            EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+            SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
+            TRUSTEE_W,
         },
         CONTAINER_INHERIT_ACE,
         Cryptography::{
@@ -38,6 +40,7 @@ use windows_sys::Win32::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING,
         READ_CONTROL,
     },
+    System::Threading::{GetCurrentProcess, PROCESS_QUERY_LIMITED_INFORMATION},
 };
 
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
@@ -51,7 +54,7 @@ const CREATE_ENTRY: u32 = 0x0000_0006;
 pub(super) const MAX_IMAGE: u64 = 16 * 1024 * 1024;
 pub(super) const MAX_MARKER: u64 = 256;
 
-pub(super) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
+pub fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
 }
 
@@ -108,6 +111,69 @@ fn local_sid(text: &str) -> io::Result<LocalAllocation> {
     let mut raw = null_mut();
     checked(unsafe { ConvertStringSidToSidW(wide(text).as_ptr(), &mut raw) })?;
     Ok(LocalAllocation(raw))
+}
+
+fn process_query_acl(owner: &str, original: *const ACL) -> io::Result<LocalAllocation> {
+    if !crate::disk_ipc::valid_owner_sid(owner) || original.is_null() {
+        return Err(denied());
+    }
+    let sid = local_sid(owner)?;
+    let access = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: PROCESS_QUERY_LIMITED_INFORMATION,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: 0,
+        Trustee: TRUSTEE_W {
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_USER,
+            ptstrName: sid.0.cast(),
+            ..Default::default()
+        },
+    };
+    let mut acl = null_mut();
+    let code = unsafe { SetEntriesInAclW(1, &access, original, &mut acl) };
+    if code != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    Ok(LocalAllocation(acl.cast()))
+}
+
+pub fn authorize_image_query(owner: &str) -> io::Result<()> {
+    // 保留进程原有 DACL，只授予安装用户核对可执行文件路径所需的查询权限。
+    let process = unsafe { GetCurrentProcess() };
+    let mut original = null_mut();
+    let mut descriptor = null_mut();
+    let code = unsafe {
+        GetSecurityInfo(
+            process,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut original,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if code != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    let _original_descriptor = LocalAllocation(descriptor);
+    let acl = process_query_acl(owner, original)?;
+    let code = unsafe {
+        SetSecurityInfo(
+            process,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl.0.cast(),
+            null(),
+        )
+    };
+    if code != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    Ok(())
 }
 
 fn inspect(file: &File, directory: bool) -> io::Result<()> {
@@ -412,7 +478,7 @@ pub(super) fn sha256(bytes: &[u8]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use argus_engine::disk_ipc::valid_sha256;
+    use crate::disk_ipc::valid_sha256;
 
     #[test]
     fn rejects_nonmatching_or_malformed_hashes() {
@@ -436,5 +502,49 @@ mod tests {
         );
         assert!(Descriptor::parse(&filesystem_descriptor(owner, false)).is_ok());
         assert!(Descriptor::parse(&filesystem_descriptor("BU", true)).is_ok());
+    }
+
+    #[test]
+    fn process_acl_adds_only_image_query_for_the_installing_user() {
+        use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+
+        let owner = "S-1-5-21-1000-1001-1002-1003";
+        let descriptor = Descriptor::parse("D:P(A;;GA;;;SY)").unwrap();
+        let mut present = 0;
+        let mut defaulted = 0;
+        let mut initial = null_mut();
+        assert_ne!(
+            unsafe {
+                GetSecurityDescriptorDacl(
+                    descriptor.ptr(),
+                    &mut present,
+                    &mut initial,
+                    &mut defaulted,
+                )
+            },
+            0
+        );
+        assert_ne!(present, 0);
+        let merged = process_query_acl(owner, initial).unwrap();
+        assert!(process_query_acl("S-1-1-0", initial).is_err());
+        let dacl = merged.0.cast::<ACL>();
+        assert_eq!(unsafe { (*dacl).AceCount }, 2);
+        let owner = local_sid(owner).unwrap();
+        let mut granted = [false; 2];
+        for index in 0..2 {
+            let mut entry = null_mut();
+            assert_ne!(unsafe { GetAce(dacl, index, &mut entry) }, 0);
+            let ace = unsafe { &*entry.cast::<ACCESS_ALLOWED_ACE>() };
+            let sid = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
+            if unsafe { EqualSid(sid, owner.0) } != 0 {
+                assert_eq!(ace.Mask, PROCESS_QUERY_LIMITED_INFORMATION);
+                granted[0] = true;
+            } else {
+                assert_ne!(unsafe { IsWellKnownSid(sid, WinLocalSystemSid) }, 0);
+                assert_eq!(ace.Mask, windows_sys::Win32::Foundation::GENERIC_ALL);
+                granted[1] = true;
+            }
+        }
+        assert_eq!(granted, [true, true]);
     }
 }
