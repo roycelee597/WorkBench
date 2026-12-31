@@ -3,13 +3,13 @@
   <Fragment>
     <Feature Id="WorkBenchDiskServiceCleanup" Display="hidden" Level="1" />
     <Binary Id="WbDiskCleanup"
-            SourceFile="$(sys.SOURCEFILEDIR)../../../../engines/argus/target/release/workbench-disk-service.exe" />
+            SourceFile="$(sys.SOURCEFILEDIR)../../../../engines/argus/target/release/argus_engine.dll" />
     <CustomAction Id="WorkBenchRemoveDiskService"
                   BinaryKey="WbDiskCleanup"
-                  ExeCommand="uninstall-package"
+                  DllEntry="WorkBenchDiskCleanup"
                   Execute="deferred"
                   Impersonate="no"
-                  Return="check" />
+                  Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="WorkBenchRemoveDiskService" Before="RemoveFiles">
         Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND ProductName="WorkBench"

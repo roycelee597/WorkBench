@@ -39,6 +39,9 @@
     },
     "targets": "all",
     "windows": {
+      "nsis": {
+        "installerHooks": "windows/disk-service-cleanup.nsh"
+      },
       "wix": {
         "fragmentPaths": ["windows/disk-service-cleanup.wxs"],
         "featureRefs": ["WorkBenchDiskServiceCleanup"]

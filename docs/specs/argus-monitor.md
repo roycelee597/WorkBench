@@ -50,15 +50,15 @@
 
 服务用 `LocalSystem` 运行，并通过 SCM 的 `SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO` 将申请的特权限制为 `SeSystemProfilePrivilege`。Windows 可能仍保留自身要求的 `SeChangeNotifyPrivilege`。Windows 对非管理员且非受信任计算主体的内核追踪额外要求授予系统追踪提供程序和会话 GUID 的访问，当前实现用受限特权的系统服务，免去对共享提供程序永久委派权限。服务按需启动，安装用户仅获得启动及查询状态的权限。没有有效请求约 15 秒后，服务退出并释放追踪会话。[SystemTraceProvider 的访问条件](https://learn.microsoft.com/windows/win32/etw/configuring-and-starting-a-systemtraceprovider-session) · [服务所需特权](https://learn.microsoft.com/windows/win32/api/winsvc/ns-winsvc-service_required_privileges_infow)
 
-服务用 `StartTraceW` 启动有独立名称和 GUID 的实时系统追踪会话，只订阅磁盘 I/O，跳过系统配置事件，使用有界缓冲区，不生成追踪文件。`OpenTraceW` 与 `ProcessTrace` 消费读写完成事件。根据事件中的发起线程 ID 和响应时间还原发起时刻，结合 `OpenThread`、`GetThreadTimes`、`GetProcessIdOfThread` 及 `GetProcessTimes` 校验归属。累计计数按 PID 和创建时间配对，按相邻快照差值计算每秒速率。无权核对、线程已退出或标识复用时，无法可靠归属的事件跳过。读数反映 Windows 记录且可以识别归属的磁盘请求，与应用的缓存访问和总 I/O 读数可能不同。出现事件丢失时会丢弃不完整基线并重新开始计数。正常停止时用 `ControlTraceW` 停止会话，再通过 `CloseTrace` 结束消费线程。[实时 ETW 会话](https://learn.microsoft.com/windows/win32/api/evntrace/nf-evntrace-starttracew) · [磁盘读写事件字段](https://learn.microsoft.com/windows/win32/etw/diskio-typegroup1)
+服务用 `StartTraceW` 启动有独立名称和 GUID 的实时系统追踪会话，只订阅磁盘 I/O，跳过系统配置事件，使用有界缓冲区，不生成追踪文件。启动前用 `QueryAllTracesW` 枚举上次崩溃可能留下的会话，核对当前实例的完整会话名、GUID、采集模式及句柄后才清理。`OpenTraceW` 与 `ProcessTrace` 消费读写完成事件。根据事件中的发起线程 ID 和响应时间还原发起时刻，结合 `OpenThread`、`GetThreadTimes`、`GetProcessIdOfThread` 及 `GetProcessTimes` 校验归属。累计计数按 PID 和创建时间配对，按相邻快照差值计算每秒速率。无权核对、线程已退出或标识复用时，无法可靠归属的事件跳过。读数反映 Windows 记录且可以识别归属的磁盘请求，与应用的缓存访问和总 I/O 读数可能不同。出现事件丢失时会丢弃不完整基线并重新开始计数。正常停止时用 `ControlTraceW` 停止会话，再通过 `CloseTrace` 结束消费线程。[实时 ETW 会话](https://learn.microsoft.com/windows/win32/api/evntrace/nf-evntrace-starttracew) · [枚举 ETW 会话](https://learn.microsoft.com/windows/win32/api/evntrace/nf-evntrace-queryalltracesw) · [磁盘读写事件字段](https://learn.microsoft.com/windows/win32/etw/diskio-typegroup1)
 
-命名管道使用 `PIPE_REJECT_REMOTE_CLIENTS`，ACL 只授予安装用户 SID 和 SYSTEM。管道接受固定大小和版本的快照请求，限制请求频率，无效请求直接断开。响应只带采样批次标识、时间戳、进程标识及累计字节数。客户端在旁路线程查询服务和读取管道，单次等待最多 2 秒。服务不可用、超时或缺少相邻读数时保留其他实时指标，磁盘两列留空。后台十秒历史采样继续按原有方式运行。[命名管道安全性](https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights)
+命名管道使用 `PIPE_REJECT_REMOTE_CLIENTS`，ACL 只授予安装用户 SID 和 SYSTEM。管道接受固定大小和版本的快照请求，限制请求频率，无效请求直接断开。响应只带采样批次标识、时间戳、进程标识及累计字节数。服务给安装用户授予进程的 `PROCESS_QUERY_LIMITED_INFORMATION`，方便普通权限客户端用 `QueryFullProcessImageNameW` 核对服务映像。客户端验证 SCM 和管道报告的 PID 一致，并核对实际映像路径。路径读取失败或不匹配时停止本轮读取。查询服务和读取管道在旁路线程完成，单次等待最多 2 秒。服务不可用、超时或缺少相邻读数时保留其他实时指标，磁盘两列留空。后台十秒历史采样继续按原有方式运行。[命名管道安全性](https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights) · [进程访问权限](https://learn.microsoft.com/windows/win32/procthread/process-security-and-access-rights)
 
 可在模块管理的系统监控设置中选择「关闭增强数据」，并确认 Windows 管理员授权。卸载系统监控模块时，宿主也会先尝试卸载当前实例的服务。取消 UAC 后，宿主保留「重试卸载增强数据」提示，下次打开应用时可继续操作。
 
 ### 卸载 WorkBench 和手动清理
 
-MSI 完整卸载会尝试停止并清理正式实例的服务和实例目录。MSI 原位升级保留服务，由应用检查是否需要重新授权。NSIS 以当前用户权限卸载，无法移除管理员服务。使用 NSIS 卸载前，先在 WorkBench 设置中选择「关闭增强数据」。
+NSIS 完整卸载时，如果检测到正式服务或实例目录，Windows 会请求管理员授权。卸载钩子核对受保护的正式服务程序，将它复制到只有管理员和 SYSTEM 可写的临时目录，再运行 `uninstall-package`。如果用户取消授权或清理失败，卸载程序会提示手动清理并继续卸载。MSI 完整卸载通过 Windows Installer 的提权动作清理正式服务和目录，失败时在交互界面提示手动清理，并写入已启用的安装日志，卸载继续。同一种安装包的升级或覆盖安装保留服务，由 WorkBench 检查是否需要重新授权。从 MSI 切换到 NSIS 时，Tauri 会先发起一次完整的 MSI 卸载，该步骤可能清理服务，需在切换后重新开启。隔离验收实例使用模块设置中的「关闭增强数据」。
 
 若已经卸载 WorkBench 而对应服务仍在，使用管理员身份打开 PowerShell。正式实例的服务名为 `WorkBenchDisk.com.royce.workbench`。清理一个验收实例时，改用与验收配置完全一致的标识。
 
