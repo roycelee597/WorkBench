@@ -132,9 +132,10 @@ pub(crate) async fn module_monitor_set_session(
                             "当前系统监控不支持连接采样",
                         ));
                     }
+                    let environment = crate::disk_service::engine_environment(&app, module);
                     engine
                         .monitor
-                        .set(&engine, module, owner, selection, events)
+                        .set(&engine, module, owner, selection, events, &environment)
                 })())
             })
             .map_err(access_error)?
@@ -212,6 +213,7 @@ mod native {
             _owner: uuid::Uuid,
             _selection: Selection,
             _events: Channel<SampleEvent>,
+            _environment: &[(&str, std::ffi::OsString)],
         ) -> Result<SessionId, EngineError> {
             Err("实时采样目前只支持 Windows".into())
         }
@@ -382,6 +384,7 @@ mod native {
             epoch: u64,
             selection: Selection,
             events: Channel<SampleEvent>,
+            environment: &[(&str, std::ffi::OsString)],
         ) -> Result<Self, EngineError> {
             let spec = module
                 .manifest
@@ -400,7 +403,7 @@ mod native {
                 &executable,
                 &module.data_dir,
                 &[],
-                &[],
+                environment,
                 windows_job::LaunchOptions::default(),
             )
             .map_err(|_| EngineError::new("ENGINE_START_FAILED", "无法启动实时采样引擎"))?;
@@ -516,9 +519,10 @@ mod native {
             owner: Uuid,
             selection: Selection,
             events: Channel<SampleEvent>,
+            environment: &[(&str, std::ffi::OsString)],
         ) -> Result<SessionId, EngineError> {
             self.configure(&engine.exiting, owner, selection, |epoch| {
-                Session::start(module, owner, epoch, selection, events)
+                Session::start(module, owner, epoch, selection, events, environment)
             })
         }
 

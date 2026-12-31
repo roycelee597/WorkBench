@@ -50,14 +50,27 @@ async function click(label: string) {
   await act(async () => button.click());
 }
 
-it("缺失或损坏的偏好回到默认值，并始终保留名称列", () => {
+it("缺失的偏好回到默认值", () => {
   expect(parseProcessPreferences(null)).toEqual(defaultProcessPreferences);
+});
+
+it.each([
+  { columns: [] },
+  { columns: ["name", "name"] },
+  { columns: ["pid", "未知", "pid"] },
+  { columns: ["name", 1] },
+  { columns: "name" },
+])("无效列回到默认值，保留其他偏好 $columns", ({ columns }) => {
   expect(
-    parseProcessPreferences({ processView: "损坏", processColumns: ["pid", "未知", "pid"] }),
+    parseProcessPreferences({
+      processView: "tree",
+      processColumns: columns,
+      hideWindowsProcesses: true,
+    }),
   ).toEqual({
-    processView: "applications",
-    processColumns: ["name", "pid"],
-    hideWindowsProcesses: false,
+    ...defaultProcessPreferences,
+    processView: "tree",
+    hideWindowsProcesses: true,
   });
 });
 

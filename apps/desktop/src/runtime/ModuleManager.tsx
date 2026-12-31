@@ -6,6 +6,7 @@ import type { ModulePermission } from "./bridge";
 import { argusModuleId, moduleApi, type ModuleRecord } from "./module-api";
 import { describeModuleError, type useModules } from "./use-modules";
 import { FINANCE_WORKBENCH } from "../core/finance/finance-target";
+import { MonitorEnhancedData } from "./MonitorEnhancedData";
 
 const permissionNames: Record<string, string> = {
   storage: "读取和写入模块自己的存储",
@@ -51,7 +52,11 @@ type Approval =
 
 function cleanupItems(manifest: ModuleManifest) {
   if (manifest.id === argusModuleId)
-    return ["系统监控模块文件、本地引擎、缓存和运行日志", "系统监控模块保存的设置和本机历史记录"];
+    return [
+      "系统监控模块文件、本地引擎、缓存和运行日志",
+      "系统监控模块保存的设置和本机历史记录",
+      "已安装的增强数据服务，Windows 将请求管理员授权",
+    ];
   if (manifest.id === CS2_MODULE_ID)
     return ["CS2 模块文件、本地引擎、缓存和运行日志", "CS2 模块保存的路径授权、界面选项和其他设置"];
   if (manifest.id === FINANCE_WORKBENCH)
@@ -139,6 +144,7 @@ function InstalledModuleDetail({
           <EmptyState icon={<AppIcon icon="layout-grid" />} message="此模块没有额外权限。" />
         )}
       </section>
+      {manifest.id === argusModuleId && <MonitorEnhancedData location="settings" />}
       <section
         className="flex flex-wrap justify-end gap-2 border-t border-divider pt-3"
         aria-label="模块操作"
@@ -476,6 +482,11 @@ export function ModuleManager({
             {approval.record.manifest.id === CS2_MODULE_ID && (
               <p className="mt-2 text-sm">
                 保留你选择的 .dem、成品目录、工作目录及其中的视频和其他文件。
+              </p>
+            )}
+            {approval.record.manifest.id === argusModuleId && (
+              <p className="mt-2 text-sm">
+                如果已开启增强数据，Windows 会请求管理员授权以卸载磁盘采集服务。
               </p>
             )}
           </>

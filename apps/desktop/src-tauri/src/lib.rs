@@ -1,6 +1,7 @@
 mod ai;
 mod database;
 mod desktop;
+mod disk_service;
 mod finance;
 mod module_engine;
 mod module_runtime;
@@ -15,6 +16,7 @@ pub fn run() {
         .manage(ai::AiState::default())
         .manage(module_runtime::ModuleState::default())
         .manage(module_engine::EngineState::default())
+        .manage(disk_service::DiskOperations::default())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         // 包协议只用于不透明 iframe，禁止在有权限的顶层 WebView 打开。
@@ -153,6 +155,9 @@ pub fn run() {
             module_runtime::install_module,
             module_runtime::module_discard,
             module_runtime::uninstall_module,
+            disk_service::disk_enhanced_status,
+            disk_service::disk_enhanced_enable,
+            disk_service::disk_enhanced_disable,
             module_runtime::module_finish_uninstall,
             module_runtime::module_revoke,
             module_runtime::module_storage_read,

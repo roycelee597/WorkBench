@@ -83,14 +83,17 @@ async function readList(): Promise<ModuleList> {
   return { ...result, modules: modules.map(validatedModule), pending: [...pending] };
 }
 
-async function uninstall(id: string) {
+async function uninstall(id: string, interactive = true) {
   if (id === generalModuleId || id === "general") throw new Error("综合工作台不可卸载");
   const ongoing = removals.get(id);
   if (ongoing) return ongoing;
   // 立即关闭写入口，只有已经执行的事务可以结束。队列中尚未执行的写入会被拒绝。
   removed.add(id);
   const cleanup = sequence(id, async () => {
-    await invoke("uninstall_module", { id });
+    await invoke("uninstall_module", {
+      id,
+      ...(id === argusModuleId && interactive && { confirmDiskRemoval: true }),
+    });
     await (await moduleDataLayer()).moduleCleanup.purgeSharedData(id);
     if (id === FINANCE_WORKBENCH) {
       const { financeHost } = await import("../core/finance/finance-host");
@@ -112,7 +115,7 @@ export const moduleApi = {
   start() {
     startup ??= (async () => {
       const { pending } = await readList();
-      await Promise.allSettled(pending.map(uninstall));
+      await Promise.allSettled(pending.map((id) => uninstall(id, false)));
       return readList();
     })().finally(() => {
       startup = undefined;

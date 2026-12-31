@@ -402,7 +402,8 @@ mod tests {
                     .collect::<Vec<_>>();
                 json!({
                     "pid": pid, "threadCount": 16, "handleCount": 223,
-                    "ioBytesPerSecond": 19234.5, "processType": "application",
+                    "ioBytesPerSecond": 19234.5, "diskReadKiBps": 4321.0,
+                    "diskWriteKiBps": 543.0, "processType": "application",
                     "applicationPid": pid, "windows": windows,
                 })
             })
@@ -420,6 +421,8 @@ mod tests {
                 assert_eq!(row["threadCount"], 16);
                 assert_eq!(row["handleCount"], 223);
                 assert_eq!(row["ioBytesPerSecond"], 19234.5);
+                assert_eq!(row["diskReadKiBps"], 4321.0);
+                assert_eq!(row["diskWriteKiBps"], 543.0);
                 pids.push(row["pid"].as_u64().unwrap());
             }
         }

@@ -1,6 +1,6 @@
 # 系统监控
 
-系统监控是 WorkBench 随附的可卸载模块。模块和引擎版本均为 0.6.0。安装标识 `com.royce.workbench.argus` 和 `storage`、`engine` 权限沿用原值，宿主按版本原位更新。六个页面均使用 WorkBench 的本机数据采集，模块和界面采用 MIT 许可证。
+系统监控是 WorkBench 随附的可卸载模块。模块和引擎版本均为 0.7.0。安装标识 `com.royce.workbench.argus` 和 `storage`、`engine` 权限沿用原值，宿主按版本原位更新。六个页面均使用 WorkBench 的本机数据采集，模块和界面采用 MIT 许可证。
 
 ## 实时数据来源
 
@@ -34,13 +34,37 @@
 
 「按应用」分成可折叠的应用、后台进程和 Windows 进程。有可见任务栏窗口的程序归入应用，没有独立任务栏窗口的辅助子进程沿父进程关系归入对应程序。系统目录下的系统组件、服务宿主和内核进程归入 Windows 进程，其余归入后台进程。应用行合计所属进程的可用读数，展开先列出窗口标题，再列出进程。进程页搜索匹配应用、文件名、PID 和窗口标题。独立工作线程约每两秒用 `EnumWindows` 检查可见顶级窗口、所有者和窗口扩展样式，通过 DWM 排除被隐藏的窗口。窗口标题只用于当前界面，不写入历史库、运行日志或模块偏好。[Windows 任务栏](https://learn.microsoft.com/windows/win32/shell/taskbar) · [DWM 窗口属性](https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute)
 
-表格默认显示名称、PID、CPU、内存、磁盘读取、磁盘写入、I/O、GPU、网络、线程、句柄。通过工具栏的「列」按钮或右键表头可显示类型、映像名称、父进程 ID、描述、公司名称、文件版本、映像路径、启动时间、运行时长和架构，也可恢复默认列。名称列始终显示，名称排序把拉丁字母排在汉字前，简体中文按拼音排序。视图、显示列及默认关闭的「隐藏系统进程」开关保存在模块存储，开关在四种视图生效。
+表格默认显示名称、PID、CPU、内存、磁盘读取、磁盘写入、I/O、GPU、网络、线程、句柄。通过工具栏的「列」按钮或右键表头可显示类型、映像名称、父进程 ID、描述、公司名称、文件版本、映像路径、启动时间、运行时长和架构，也可恢复默认列。名称列始终显示，名称排序把拉丁字母排在汉字前，简体中文按拼音排序。视图、显示列及默认关闭的「隐藏系统进程」开关保存在模块存储，开关在四种视图生效。读取已存的偏好时，空数组、仅含名称、含未知列或格式无效的列配置恢复为默认列，其他偏好仍按原有规则加载。
 
 「分布」沿用应用分组和筛选。矩形面积表示 CPU 或内存读数，可单独看一项，也可左右或上下同时查看。较小的项目合并为「其他」。矩形沿用相邻读数的相对顺序，悬停时暂停重排并显示名称、数值和进程数。选中应用块可打开只读详情。系统开启「减少动态效果」时停用过渡。
 
 进入可见范围的进程、连接和启动项按需读取程序信息。引擎用 PID 和创建时间核对进程身份，从 Windows 启动项记录解析启动程序。文件描述、公司名称和文件版本来自 Windows 版本资源，映像路径和架构按需读取。图标由 Windows Shell 读取并用内置编码器生成 PNG。WebView2 子进程沿父进程链查找最近的非 WebView2 祖先，使用对应应用的图标，在名称旁标出所属应用。权限不足或文件信息缺失时显示自绘备用图标。服务的表头提供状态筛选，底部汇总运行与总数。启动默认按名称排序，表头提供位置筛选，底部汇总启用与总数。
 
 程序信息优先通过常驻会话的独立工作线程批量读取。会话不可用时，每隔至少 2 秒发起一次限时批量请求，让分页和进程详情优先读取。图标、版本、映像路径和架构走按需程序信息请求。模块顶层缓存结果和查询不到的记录，切换标签保留缓存，程序条目和身份别名各至多 512 条。会话引擎分别缓存至多 256 个身份和 256 个可执行文件结果。模块只传进程身份或启动项标识。
+
+## 增强数据服务
+
+逐进程「磁盘读取」「磁盘写入」需要按需安装的增强数据服务。默认不安装，尚未获得有效读数时显示「—」。表头提示如何开启增强数据，I/O 列仍显示磁盘、网络及其他操作的合计速率。进入系统监控，在宿主页头选择「开启增强数据」，阅读确认框后选择「继续并授权」，由 Windows 显示 UAC。模块 iframe 沿用 `sandbox="allow-scripts allow-forms"`，安装和卸载只由宿主界面发起。WorkBench 主程序、系统监控引擎及其他模块继续用普通权限运行。
+
+宿主读取随附官方包中的服务程序，与构建时固定的 SHA-256 核对。提权后先在受保护位置校验待安装的文件，再从受保护的目标位置注册服务。Windows 服务名称为 `WorkBenchDisk.<实例标识>`。服务程序与安装记录位于系统的 Program Files 下 `WorkBenchDisk/<实例标识>/`，管理员和 SYSTEM 拥有写入权限。隔离实例只使用自己的服务名和目录。模块更新后，若宿主登记的摘要与当前安装记录不同，实时引擎跳过旧服务，界面显示「重新授权增强数据」。重新授权后可用新版本继续读取。
+
+服务用 `LocalSystem` 运行，并通过 SCM 的 `SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO` 将申请的特权限制为 `SeSystemProfilePrivilege`。Windows 可能仍保留自身要求的 `SeChangeNotifyPrivilege`。Windows 对非管理员且非受信任计算主体的内核追踪额外要求授予系统追踪提供程序和会话 GUID 的访问，当前实现用受限特权的系统服务，免去对共享提供程序永久委派权限。服务按需启动，安装用户仅获得启动及查询状态的权限。没有有效请求约 15 秒后，服务退出并释放追踪会话。[SystemTraceProvider 的访问条件](https://learn.microsoft.com/windows/win32/etw/configuring-and-starting-a-systemtraceprovider-session) · [服务所需特权](https://learn.microsoft.com/windows/win32/api/winsvc/ns-winsvc-service_required_privileges_infow)
+
+服务用 `StartTraceW` 启动有独立名称和 GUID 的实时系统追踪会话，只订阅磁盘 I/O，跳过系统配置事件，使用有界缓冲区，不生成追踪文件。启动前用 `QueryAllTracesW` 枚举上次崩溃可能留下的会话，核对当前实例的完整会话名、GUID、采集模式及句柄后才清理。`OpenTraceW` 与 `ProcessTrace` 消费读写完成事件。根据事件中的发起线程 ID 和响应时间还原发起时刻，结合 `OpenThread`、`GetThreadTimes`、`GetProcessIdOfThread` 及 `GetProcessTimes` 校验归属。累计计数按 PID 和创建时间配对，按相邻快照差值计算每秒速率。无权核对、线程已退出或标识复用时，无法可靠归属的事件跳过。读数反映 Windows 记录且可以识别归属的磁盘请求，与应用的缓存访问和总 I/O 读数可能不同。出现事件丢失时会丢弃不完整基线并重新开始计数。正常停止时用 `ControlTraceW` 停止会话，再通过 `CloseTrace` 结束消费线程。[实时 ETW 会话](https://learn.microsoft.com/windows/win32/api/evntrace/nf-evntrace-starttracew) · [枚举 ETW 会话](https://learn.microsoft.com/windows/win32/api/evntrace/nf-evntrace-queryalltracesw) · [磁盘读写事件字段](https://learn.microsoft.com/windows/win32/etw/diskio-typegroup1)
+
+命名管道使用 `PIPE_REJECT_REMOTE_CLIENTS`，ACL 只授予安装用户 SID 和 SYSTEM。管道接受固定大小和版本的快照请求，限制请求频率，无效请求直接断开。响应只带采样批次标识、时间戳、进程标识及累计字节数。服务给安装用户授予进程的 `PROCESS_QUERY_LIMITED_INFORMATION`，方便普通权限客户端用 `QueryFullProcessImageNameW` 核对服务映像。客户端验证 SCM 和管道报告的 PID 一致，并核对实际映像路径。路径读取失败或不匹配时停止本轮读取。查询服务和读取管道在旁路线程完成，单次等待最多 2 秒。服务不可用、超时或缺少相邻读数时保留其他实时指标，磁盘两列留空。后台十秒历史采样继续按原有方式运行。[命名管道安全性](https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights) · [进程访问权限](https://learn.microsoft.com/windows/win32/procthread/process-security-and-access-rights)
+
+可在模块管理的系统监控设置中选择「关闭增强数据」，并确认 Windows 管理员授权。卸载系统监控模块时，宿主也会先尝试卸载当前实例的服务。取消 UAC 后，宿主保留「重试卸载增强数据」提示，下次打开应用时可继续操作。
+
+### 卸载 WorkBench 和手动清理
+
+NSIS 完整卸载时，如果检测到正式服务或实例目录，Windows 会请求管理员授权。卸载钩子核对受保护的正式服务程序，将它复制到只有管理员和 SYSTEM 可写的临时目录，再运行 `uninstall-package`。如果用户取消授权或清理失败，卸载程序会提示手动清理并继续卸载。MSI 完整卸载通过 Windows Installer 的提权动作清理正式服务和目录，失败时在交互界面提示手动清理，并写入已启用的安装日志，卸载继续。同一种安装包的升级或覆盖安装保留服务，由 WorkBench 检查是否需要重新授权。从 MSI 切换到 NSIS 时，Tauri 会先发起一次完整的 MSI 卸载，该步骤可能清理服务，需在切换后重新开启。隔离验收实例使用模块设置中的「关闭增强数据」。
+
+若已经卸载 WorkBench 而对应服务仍在，使用管理员身份打开 PowerShell。正式实例的服务名为 `WorkBenchDisk.com.royce.workbench`。清理一个验收实例时，改用与验收配置完全一致的标识。
+
+1. 执行 `sc.exe qc WorkBenchDisk.com.royce.workbench`，确认服务的可执行文件位于 Program Files 的 `WorkBenchDisk/com.royce.workbench/` 下。
+2. 执行 `sc.exe stop WorkBenchDisk.com.royce.workbench`。使用 `sc.exe query WorkBenchDisk.com.royce.workbench` 检查状态，等服务显示 `STOPPED` 后再执行 `sc.exe delete WorkBenchDisk.com.royce.workbench`。若删除后服务仍显示等待删除，关闭服务管理窗口后再查询。
+3. 打开步骤 1 确认的实例目录，删除 `workbench-disk-service.exe` 和 `install.txt`，再删除该空目录。相邻实例各有自己的目录。
 
 ## 连接与端口
 
@@ -82,11 +106,11 @@
 
 ## 依赖许可
 
-历史引擎沿用 `sqlx` 0.8.6（MIT 或 Apache-2.0）及 `tokio` 1.54.1（MIT）。SQLite 核心处于公有领域。实时 DXGI 绑定和连接页继续使用 `windows` 0.62.2 以及 `windows-sys`，均为 MIT 或 Apache-2.0。程序信息复用现有的 `windows-sys`，启用图形、窗口和 Shell 接口，无新增第三方依赖。
+历史引擎沿用 `sqlx` 0.8.6（MIT 或 Apache-2.0）及 `tokio` 1.54.1（MIT）。SQLite 核心处于公有领域。实时 DXGI 绑定和连接页继续使用 `windows` 0.62.2 以及 `windows-sys`，均为 MIT 或 Apache-2.0。增强数据服务复用 `windows-sys` 获取 ETW、SCM、文件及命名管道接口，无新增第三方依赖。
 
 ## 手动验收
 
-1. 在仓库根目录执行 `uv run --no-project --python 3.12 python engines/cs2/scripts/prepare_module_check.py monitorproc01`。如果后缀已用过，换一个新的。
+1. 在仓库根目录执行 `uv run --no-project --python 3.12 python engines/cs2/scripts/prepare_module_check.py monitordisk01`。如果后缀已用过，换一个新的。
 2. 用生成的隔离配置执行 `pnpm --filter desktop tauri dev --config <配置路径>`，确认窗口标题含「CS2 验收」。
 3. 进入系统监控的历史页，观察数据出现。关窗缩到托盘，等待约 30 秒再打开，确认该时段有记录。
 4. 从验收 WorkBench 的托盘菜单退出，等待几十秒后用同一隔离配置重启。查看间隔留白，并点击曲线上有数据的点确认整机和进程详情。
@@ -101,6 +125,9 @@
 13. 在进程页切换四种视图。展开三类分组和具体应用，检查应用读数合计、只读窗口行、辅助进程和 WebView2 的归属。使用合成标题验证搜索，以免真实标题进入记录。
 14. 用「列」按钮或右键表头调整列，在三种表格视图间切换并检查列配置。切换「隐藏系统进程」，关闭并重开隔离模块，确认视图、列和过滤开关已记住。
 15. 在「分布」中切换 CPU 和内存，分别试左右、上下排列。观察相邻样本之间的布局，悬停检查数值和选中行为。在 1280×800 和 900×600 以深浅主题查看四种视图。
-16. 在同一台 Windows 机器上，用独立隔离目录对照 0.5.0 和当前版本的默认进程页。两版都保持 1280×800 和同一主题，各测三轮 30 秒。合计 WorkBench、WebView2 和引擎 CPU 耗时，将占整机的中位数用于对比。实时采样的字节测量只记录每轮字节总数、最大分片和采样间隔。
+16. 确认隔离实例初次进入系统监控时磁盘两列显示「—」。在宿主页头选择「开启增强数据」，确认对话框写明只采集逐进程磁盘字节数，再授权 UAC。查询名称带当前验收标识的服务及其安装目录，核对账户、服务特权配置、目录 ACL 与管道 ACL。使用隔离测试确认普通用户无法替换服务文件、远程客户端无法接入，发送格式错误的管道请求会断开。
+17. 在隔离目录内使用合成文件产生磁盘活动，等两次有效采样。对照资源监视器查看「磁盘读取」「磁盘写入」的数量级，记录统计结果时只保留聚合量。停止隔离服务后确认进程页仍正常显示。离开进程页并关闭进程详情，等 15 秒以上，确认按需服务退出。
+18. 在同一台 Windows 机器上，用独立隔离目录对照 0.6.0 和当前版本的默认进程页。两版都保持 1280×800 和同一主题，各测三轮 30 秒。分别记录 WorkBench、WebView2、引擎的 CPU 总耗时，以及增强服务本身的 CPU 和内存。只记录采样字节总数、最大分片和间隔。
+19. 在隔离实例的设置里关闭增强数据，确认服务和实例目录已删除。另一次验收可通过卸载系统监控触发清理，首次取消 UAC，再通过「重试卸载增强数据」完成清理。验收结束前核对隔离服务及目录都已删除。
 
 验收截图仅保存在本机仓库的 `dist/`。截图前收起真实窗口标题行，或使用合成窗口数据。

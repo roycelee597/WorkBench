@@ -4,6 +4,8 @@ use serde_json::Value;
 #[cfg(windows)]
 mod connections;
 #[cfg(windows)]
+mod disk_client;
+#[cfg(windows)]
 mod inventory;
 #[cfg(windows)]
 mod performance;

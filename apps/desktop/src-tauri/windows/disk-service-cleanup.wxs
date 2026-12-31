@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <Feature Id="WorkBenchDiskServiceCleanup" Display="hidden" Level="1" />
+    <Binary Id="WbDiskCleanup"
+            SourceFile="$(sys.SOURCEFILEDIR)../../../../engines/argus/target/release/argus_engine.dll" />
+    <CustomAction Id="WorkBenchRemoveDiskService"
+                  BinaryKey="WbDiskCleanup"
+                  DllEntry="WorkBenchDiskCleanup"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="WorkBenchRemoveDiskService" Before="RemoveFiles">
+        Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND ProductName="WorkBench"
+      </Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

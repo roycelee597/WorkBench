@@ -11,6 +11,7 @@ import { financeMethods, subscribeFinanceModule } from "./finance-methods";
 import { FINANCE_WORKBENCH } from "../core/finance/finance-target";
 import { subscribeCs2Drop } from "./cs2-drop";
 import { MonitorAutostartPrompt } from "./MonitorAutostartPrompt";
+import { MonitorEnhancedData } from "./MonitorEnhancedData";
 import { createMonitorSession } from "./monitor-session";
 
 type Notice = { title: string; body?: string };
@@ -242,6 +243,9 @@ function ModuleSession({
         subtitle={caption && caption !== name ? caption : undefined}
       />
       {id === argusModuleId && native && !failed && <MonitorAutostartPrompt />}
+      {id === argusModuleId && native && !failed && record.grants.includes("engine") && (
+        <MonitorEnhancedData location="view" />
+      )}
       {notice && (
         <div
           role="status"

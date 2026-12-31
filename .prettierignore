@@ -3,6 +3,7 @@ node_modules/
 **/dist/
 **/target/
 **/src-tauri/gen/
+apps/desktop/src-tauri/windows/disk-service-cleanup.wxs
 pnpm-lock.yaml
 AGENTS.md
 ARCHITECTURE.md

@@ -62,6 +62,11 @@ pub(crate) fn only_main(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub(crate) fn bundled_monitor_package(app: &AppHandle) -> Result<PathBuf, String> {
+    official::package_path(app, &official::ARGUS)
+}
+
 pub(crate) fn local_path(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
@@ -231,7 +236,11 @@ pub fn module_discard(
 }
 
 #[tauri::command]
-pub async fn uninstall_module(window: WebviewWindow, id: String) -> Result<(), String> {
+pub async fn uninstall_module(
+    window: WebviewWindow,
+    id: String,
+    confirm_disk_removal: Option<bool>,
+) -> Result<(), String> {
     only_main(&window)?;
     let app = window.app_handle().clone();
     let should_cleanup = app
@@ -252,6 +261,9 @@ pub async fn uninstall_module(window: WebviewWindow, id: String) -> Result<(), S
         crate::finance::close_reader(&app).await;
     }
     async_runtime::spawn_blocking(move || {
+        if id == ARGUS_ID {
+            crate::disk_service::remove(&app, confirm_disk_removal == Some(true))?;
+        }
         app.state::<ModuleState>()
             .with_store(|store| store.cleanup_native(&id))
     })

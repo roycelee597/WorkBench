@@ -37,6 +37,21 @@ function tableRows(kind: string) {
   return [...screen.getByRole("table").querySelectorAll(`[data-row-kind="${kind}"]`)];
 }
 
+it("磁盘读数不可用时提示开启增强数据，空闲读数为零时仍正常显示", () => {
+  const row = { name: "Sample.exe", pid: 200 };
+  const view = render(<Page rows={[row]} initialView="list" />);
+  const readHeader = () => screen.getByRole("columnheader", { name: "磁盘读取" });
+  expect(readHeader().getAttribute("title")).toBe("需要开启增强数据");
+  expect(screen.getByRole("columnheader", { name: "I/O" }).getAttribute("title")).toContain(
+    "包含磁盘、网络和其他读写",
+  );
+  view.rerender(
+    <Page rows={[{ ...row, diskReadKiBps: 0, diskWriteKiBps: 0 }]} initialView="list" />,
+  );
+  expect(readHeader().getAttribute("title")).toBeNull();
+  expect(within(tableRows("process")[0] as HTMLElement).getAllByText("0 KiB/s")).toHaveLength(2);
+});
+
 it("按应用分类汇总进程，展开时先显示窗口，搜索也匹配合成窗口标题", () => {
   const rows: ProcessRow[] = [
     {
